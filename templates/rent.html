@@ -1,0 +1,29 @@
+{% if section=="documents" %}<h2>Documents</h2>{% else %}
+<h2>Loyers</h2>
+{% for m in pending %}<article><h3>{{ m.label }} · {{ m.tenant_name }}</h3>
+Mois incomplet du {{ m.period_start.format("%d/%m/%Y") }} au {{ m.period_end.format("%d/%m/%Y") }}. Confirmez les montants convenus.
+<form action="/partial" method="post" class="fields">
+<input type="hidden" name="lease_id" value="{{ m.lease_id }}"><input type="hidden" name="start" value="{{ m.period_start }}"><input type="hidden" name="end" value="{{ m.period_end }}">
+<label>Loyer (€)<input name="rent" inputmode="decimal" required></label>
+<label>Charges (€)<input name="charges" inputmode="decimal" required></label>
+<label>Échéance<input name="due_on" type="date" required></label><button>Confirmer</button></form></article>{% endfor %}
+{% endif %}
+{% for d in dues %}
+<article id="due-{{ d.id }}">
+<header><strong>{{ d.label }} · {{ d.tenant_name }}</strong>
+{% if section=="rent" %}<mark {% if d.late(today) %}class="late"{% endif %}>{{ d.status(today) }}</mark>{% endif %}</header>
+<p>{{ d.period_start.format("%d/%m/%Y") }} – {{ d.period_end.format("%d/%m/%Y") }}</p>
+{% if section=="rent" %}
+<div class="fields"><span>Attendu<b>{{ self.money(d.expected) }} €</b></span><span>Reçu<b>{{ self.money(d.paid) }} €</b></span><span>Solde<b>{{ self.money(d.balance()) }} €</b></span><span>Échéance<b>{{ d.due_on.format("%d/%m/%Y") }}</b></span></div>
+{% endif %}
+{% if d.issued %}<a href="/receipts/{{ d.id }}">Quittance · Télécharger PDF</a>
+{% else if d.balance()==0 %}<form action="/receipts/{{ d.id }}" method="post"><button>Émettre la quittance</button></form>
+{% else if d.balance()>0 %}
+<details><summary>Enregistrer un paiement</summary><form action="/payments" method="post" class="fields">
+<input name="due_id" type="hidden" value="{{ d.id }}">
+<label>Montant (€)<input name="amount" required inputmode="decimal" value="{{ self.money(d.balance()) }}"></label>
+<label>Reçu le<input name="received_on" type="date" required max="{{ today }}" value="{{ today }}"></label>
+<label>Référence unique<input name="external_reference" required maxlength="200"></label><button>Confirmer le crédit</button></form></details>
+{% else %}Rapprochement manuel nécessaire.{% endif %}
+</article>
+{% else %}{% if section=="documents" %}<p>Aucune quittance émise. Retrouvez les paiements complets dans les loyers.</p>{% else %}<p>Aucune échéance enregistrée. Les mois complets apparaissent automatiquement à partir du début du bail.</p>{% endif %}{% endfor %}

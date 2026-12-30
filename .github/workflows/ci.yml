@@ -40,6 +40,6 @@ jobs:
           target/release/property-management > /tmp/property-management-ci.log 2>&1 &
           app_pid=$!
           trap 'kill "$app_pid" || true; cat /tmp/property-management-ci.log' EXIT
-          scripts/smoke-test.sh
+          TEST_BASE_URL=http://127.0.0.1:8080 scripts/smoke-test.sh
       - name: Build OCI image
         run: docker build -t property-management:ci .

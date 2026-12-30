@@ -1,2 +1,65 @@
-:root { font-family: system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:#172b32; background:#f3f5f4; font-size:15px; line-height:1.55; --accent:#176353; --border:#dce4e1; }
-*{box-sizing:border-box} body{margin:0} header{background:#173f43;color:#fff;padding:1.8rem 0 2.8rem} .container{max-width:1180px;padding:0 24px;margin:auto} h1{font-size:clamp(1.7rem,4vw,2.4rem);margin:.1rem 0;font-weight:650;letter-spacing:-.03em} header p{margin:0;color:#d9ebe7} .eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.15em} main{transform:translateY(-1.4rem)} .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}.metrics article,.panel{background:#fff;border:1px solid var(--border);border-radius:14px;padding:18px;box-shadow:0 2px 6px #173f4308}.metrics span{display:block;color:#56706b;font-size:.85rem}.metrics strong{display:block;font-size:1.45rem;font-weight:650;margin-top:8px;white-space:nowrap} .panel{margin-bottom:16px} h2{font-size:1.25rem;font-weight:650;letter-spacing:-.02em;margin:0 0 .45rem} .muted,small{color:#56706b;font-size:.9rem} .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:770px;font-size:.9rem}td,th{text-align:left;padding:.8rem .55rem;border-bottom:1px solid var(--border)}th{font-size:.76rem;letter-spacing:.04em;text-transform:uppercase;color:#46605b} .badge{background:#eef6f1;color:#206452;padding:.22rem .6rem;border-radius:20px;white-space:nowrap;display:inline-block} .empty{color:#77908a;text-align:center;padding:2rem}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.grid .panel{margin:0}.items{list-style:none;padding:0;margin:0 0 1rem}.items li{padding:.65rem 0;border-bottom:1px solid var(--border)}small{display:block}details{border-top:1px solid var(--border);padding-top:.75rem}summary{cursor:pointer;color:var(--accent);font-weight:600}label{display:block;margin:.75rem 0;font-size:.88rem;font-weight:550}input,select{margin-top:.25rem;display:block;width:100%;font:inherit;padding:.6rem .7rem;border:1px solid #c0d0cb;border-radius:7px;background:#fff;color:inherit}button{background:var(--accent);border:0;color:#fff;border-radius:8px;padding:.65rem .95rem;font:inherit;font-weight:600;cursor:pointer}button:focus,a:focus,input:focus,select:focus{outline:2px solid #2e9c85;outline-offset:2px}a{color:var(--accent);font-weight:600}.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}.next{margin-top:16px}.next ul{margin:.5rem 0;padding-left:1.2rem}footer{text-align:center;color:#56706b;font-size:.8rem;margin:18px 0}@media(max-width:850px){.metrics{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}}@media(max-width:420px){.container{padding:0 12px}.metrics{gap:7px}.metrics article{padding:12px}.metrics strong{font-size:1.12rem}.panel{padding:14px}}
+:root {
+  font: 16px/1.5 system-ui,sans-serif;
+  color: #193334;
+  background: #f3f6f5;
+  --accent: #096958;
+  --line: #d7e2df;
+}
+* { box-sizing: border-box }
+body { margin: 0; display: grid; grid-template-columns: 15rem 1fr; min-height: 100vh }
+aside { background: #112f33; color: white; padding: 2rem 1rem }
+aside strong { display: block; padding: .6rem; font-size: 1.1rem }
+aside nav { display: grid; margin-top: 2rem; gap: .3rem }
+nav a { padding: .7rem .9rem; border-radius: .6rem }
+aside a { color: #c9ded9 }
+aside a:hover, aside [aria-current] { background: #25504e; color: white }
+main { width: 100%; max-width: 76rem; margin: 0 auto; padding: 2.7rem 4vw; min-width: 0; overflow-wrap: anywhere }
+h1,h2,h3 { letter-spacing: -.035em; line-height: 1.25; margin: 1.1rem 0 }
+h1 { font-size: clamp(1.7rem,3vw,2.25rem) }
+h2 { font-size: 1.4rem }
+p { color: #526669; margin: .75rem 0 }
+a,summary { color: var(--accent); font-weight: 600; cursor: pointer; text-decoration: none }
+a:hover,summary:hover { text-decoration: underline }
+.grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit,minmax(min(18rem,100%),1fr)) }
+.metrics { grid-template-columns: repeat(4,1fr) }
+article,.card,.panel,.row,.metrics a {
+  display: block; background: white; padding: 1.4rem; border-radius: 1rem;
+  border: 1px solid var(--line); box-shadow: 0 3px 6px #14363306; margin-bottom: .85rem;
+}
+.card,.metrics > * { font-weight: 400; color: #475f61; margin: 0 }
+.card h2,b { color: #173a39 }
+.card:hover,.row:hover,:target { border-color: var(--accent); text-decoration: none }
+.metrics b { font-size: clamp(1.2rem,2vw,1.7rem); margin-top: .6rem }
+.metrics article:nth-child(2) b { color: var(--accent) }
+.metrics article:nth-child(3) b { color: #a84125 }
+header,.row,.tabs,.fields { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap }
+header,.row { justify-content: space-between }
+main > header,.tabs { margin-bottom: 1rem }
+.tabs { gap: .25rem; border-bottom: 1px solid var(--line); padding-bottom: .7rem }
+.tabs [aria-current],mark { background: #dcf4ea; color: #075646 }
+mark { font-weight: 600; padding: .3rem .7rem; font-size: .85rem; border-radius: 2rem }
+.late { color: #9e3519; background: #ffebe2 }
+.fields { align-items: end; margin: .85rem 0 }
+.fields > :is(span,label) { flex: 1 1 9rem; min-width: 0 }
+.fields span,label { color: #476062; font-size: .92rem }
+b,label { display: block }
+b { font-size: 1rem }
+.panel { max-width: 42rem }
+input,select,button,.button { padding: .72rem .95rem; font: inherit; border-radius: .6rem; border: 1px solid var(--line) }
+input,select { width: 100%; display: block; margin-top: .35rem; background: white; font-size: 1rem; color: #173a39 }
+label,details { margin: .85rem 0 }
+.fields label { margin: 0 }
+button,.button { background: var(--accent); cursor: pointer; font-weight: 600; color: white; border: 0 }
+.secondary { background: #ecf2f1; color: var(--accent) }
+button:hover,.button:hover { background: #164441; color: white; text-decoration: none }
+@media(max-width:1050px) { .metrics { grid-template-columns: repeat(2,1fr) } }
+@media(max-width:760px) {
+  body { display: block }
+  aside { padding: .65rem }
+  aside nav { margin: .5rem 0 0; display: flex; flex-wrap: wrap; font-size: .88rem }
+  nav a { padding: .55rem }
+  main { padding: 1rem }
+  .metrics { gap: .5rem }
+  article,.panel,.metrics a { padding: 1rem }
+  .tabs { font-size: .9rem }
+}

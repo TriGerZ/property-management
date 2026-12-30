@@ -4,13 +4,13 @@
 
 A private, single-user application with a French responsive UI and French tenant-facing receipts, but English code, comments, logs and documentation. No tenant accounts, role management or multi-tenant infrastructure. Apply KISS, SOLID, DRY and YAGNI: one modular deployable application and PostgreSQL. Local Docker Compose first; no additional paid service. The host must be running for local automated processing. A future Kubernetes deployment can reuse the same OCI image and use Argo CD for GitOps. Do not introduce Kubernetes resources in the MVP.
 
-## Initial scope
+## MVP 0.2
 
 - Properties and leases, keeping personal assets and SCI accounting distinct. No real data in the repository.
 - Explicit rent dues in cents (base rent plus charges). Enter and review pro-rated amounts, revisions and adjustments rather than inventing them from a date.
 - Payments: confirmed bank credit, stable source reference, reconciliation to a specific lease and period. Never allocate ambiguous or duplicate transactions. Partial payment does not qualify for a full rent receipt.
 - Receipts: generate an immutable PDF, issue idempotently and export it. Send only after recipient verification and consent. No automated sending until the real workflow is verified with test data.
-- Documents: metadata and SHA-256, with original documents archived in private iCloud Drive. The application must not store bank or portal passwords. LoDaWeb and KALLIA integrations depend on a valid authenticated session and portal availability; retain a manual import fallback.
+- Documents list issued PDF receipts. External archives and imports are deferred. The application must not store bank or portal passwords. LoDaWeb and KALLIA integrations depend on a valid authenticated session and portal availability; retain a manual import fallback.
 
 ## Technical decisions
 
@@ -30,8 +30,10 @@ A private, single-user application with a French responsive UI and French tenant
 5. Personal property and SCI records remain distinct; import must never move a private document into a shared folder.
 6. Import failure: no partially validated payment or file.
 
-## Current limitations
+## Scheduling and settlement
 
-The first increment implements server-rendered HTML, PostgreSQL, manual payment reconciliation and PDF generation. Bank ingestion, syndic document collection, iCloud archival, tax reporting, and receipt sending are not implemented. No real bank access or automated sending is enabled. The current immutable PDF is stored in PostgreSQL for the MVP; replace this with an iCloud/file archive adapter and a durable reference/hash before integrating real documents.
+Saving a lease and visiting the dashboard or rent pages fills missing full months. No scheduler process is required. PostgreSQL supplies the business date. Lease dates are inclusive. Days 29–31 fall on the last day of shorter full months. Partial months require explicit rent, charges and deadline, including a lease that starts and ends in one incomplete month. The server verifies the exact pending interval under a lease lock. The unique lease/start constraint handles concurrent schedule refreshes.
 
-The PostgreSQL 18.7 smoke test passed using fictitious data: create a property, lease and rent due, reject duplicate and partial receipt issuance, issue an immutable PDF after full payment, verify origin enforcement and the dashboard. The Docker and remote CI checks must be verified before running with real data.
+Existing dues are snapshots. A lease edit affects only missing months. An edit that would exclude any existing due is rejected. Enter a known mid-month end before that month is generated. Correcting a recorded period and reconciling excess payments require separate review. Payment and issuance share a due lock. A unique payment reference prevents replay and the receipt primary key permits one stored PDF per due.
+
+The dashboard counts credits against the month of the period start. A balance becomes late the day after the deadline. The final credit date distinguishes a late settlement from an open arrear. Document lists read the same ledger as the rent pages.

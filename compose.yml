@@ -3,6 +3,7 @@ services:
     image: postgres:18
     environment:
       POSTGRES_DB: property_management
+      TZ: Europe/Paris
       POSTGRES_USER: property_manager
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:

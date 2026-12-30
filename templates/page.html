@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestion locative</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><aside><strong>⌂ &nbsp; Gestion locative</strong>
+{% if demo %}<mark>Démonstration</mark>{% endif %}
+<nav><a href="/">Tableau de bord</a><a href="/properties">Biens</a><a href="/rent">Loyers</a><a href="/documents">Documents</a><a href="/settings">Paramètres</a></nav></aside>
+<main>
+{% if property.id > 0 %}
+<a href="/properties">← Biens</a><h1>{{ property.label }}</h1>
+<nav class="tabs"><a href="/properties/{{ property.id }}/overview">Aperçu</a><a href="/properties/{{ property.id }}/leases">Baux</a><a href="/properties/{{ property.id }}/rent">Loyers</a><a href="/properties/{{ property.id }}/documents">Documents</a></nav>
+{% endif %}
+{% if section=="" %}
+<header><h1>Tableau de bord</h1><b>{{ today.format("%m / %Y") }}</b></header>
+<div class="grid metrics">
+<article>Attendu<b>{{ self.money(expected) }} €</b></article>
+<article>Encaissé<b>{{ self.money(received) }} €</b></article>
+<article>En retard<b>{{ self.money(late) }} €</b></article>
+<a href="/properties">Biens vacants<b>{{ vacant }}</b></a></div>
+<p>Échéances du mois, hors périodes à confirmer.</p>
+<h2>Actions prioritaires</h2>
+{% if clear %}<p>Aucune action en attente.</p>{% endif %}
+{% if profile.name.is_empty() %}<p><a href="/settings">Configurer le bailleur</a> pour ajouter un bien.</p>
+{% else if properties.is_empty() %}<a href="/properties/new">Ajouter votre premier bien</a>{% endif %}
+{% if !pending.is_empty() %}<p><a href="/rent">Périodes à confirmer ({{ pending.len() }})</a></p>{% endif %}
+{% for d in dues %}{% if d.late(today) || d.balance() < 0 || (d.balance()==0 && !d.issued) %}
+<a class="row" href="/rent#due-{{ d.id }}"><b>{{ d.label }}</b> {{ d.tenant_name }} · {{ d.period_start.format("%m/%Y") }}
+<span>{% if d.balance()==0 %}Émettre la quittance{% else %}{{ d.status(today) }} · {{ self.money(d.balance()) }} €{% endif %} →</span></a>
+{% endif %}{% endfor %}
+{% for p in properties %}{% if !p.occupied %}<a class="row" href="/properties/{{ p.id }}/leases">{{ p.label }} · Bien vacant <span>Voir les baux →</span></a>{% endif %}{% endfor %}
+{% else if section=="properties" %}
+<header><h1>Biens</h1><a class="button" href="/properties/new">+ Nouveau bien</a></header>
+<div class="grid">{% for p in properties %}<a class="card" href="/properties/{{ p.id }}/overview">
+{% include "summary.html" %}</a>{% else %}<p>Aucun bien. Ajoutez un logement pour créer un bail.</p>{% endfor %}</div>
+{% else if section=="overview" %}
+<article>{% let p=property %}{% include "summary.html" %}
+<p>Bailleur · {% if p.use_profile %}{{ profile.name }} · {{ profile.address }} {{ profile.email }} {{ profile.phone }}{% else %}{{ p.landlord_name }}{% endif %}</p>
+<a href="/properties/{{ p.id }}/edit">Modifier le bien</a></article>
+{% else if section=="properties/new" || section=="edit" %}
+{% let p=property %}
+<h1>{% if p.id==0 %}Nouveau bien{% else %}Modifier le bien{% endif %}</h1>
+{% if profile.name.is_empty() && p.id==0 %}<a href="/settings">Renseignez d’abord le nom du bailleur dans les paramètres.</a>
+{% else %}
+<form class="panel" method="post" action="/properties">
+<input type="hidden" name="id" value="{{ p.id }}">
+<label>Nom du bien<input name="label" required maxlength="200" value="{{ p.label }}" placeholder="Studio des Lilas"></label>
+<label>Adresse<input name="address" required maxlength="200" value="{{ p.address }}"></label>
+<details {% if p.id>0 %}open{% endif %}><summary>Informations complémentaires</summary>
+<label>Type de bien<input name="kind" value="{{ p.kind }}" placeholder="Appartement"></label>
+<div class="fields"><label>Surface (m²)<input name="surface" type="number" step=".01" min=".01" value="{{ p.surface }}"></label>
+<label>Pièces<input name="rooms" type="number" min="1" value="{{ p.rooms }}"></label></div>
+<label>Détention<select name="ownership"><option value="personal">En propre</option><option value="sci" {% if p.ownership=="sci" %}selected{% endif %}>SCI</option></select></label></details>
+<button>Enregistrer le bien</button></form>{% endif %}
+{% else if section=="leases" %}
+<header><h2>Baux</h2><a class="button" href="/properties/{{ property.id }}/lease">+ Nouveau bail</a></header>
+{% for l in leases %}<article><mark>{{ l.status }}</mark><h2>{{ l.tenant_name }}</h2>
+{{ l.start_on }} → {% if l.end_on.is_empty() %}sans date de fin{% else %}{{ l.end_on }}{% endif %}
+<p>{{ self.money(l.rent_cents) }} € + {{ self.money(l.charges_cents) }} € de charges
+{% if l.charge_type=="flat" %}au forfait{% else if l.charge_type=="provisions" %}en provisions{% endif %}</p>
+<p>{% if l.due_day.is_empty() %}Complétez le bail pour activer les échéances.{% else %}Exigible le {{ l.due_day }} · Dépôt {{ l.deposit }} €{% endif %}</p>
+<a href="/properties/{{ property.id }}/lease?edit={{ l.id }}">Modifier le bail</a></article>
+{% else %}<p>Aucun bail enregistré pour ce bien.</p>{% endfor %}
+{% else if section=="lease" %}{% include "lease.html" %}
+{% else if section=="rent" || section=="documents" %}{% include "rent.html" %}
+{% else if section=="settings" %}
+<h1>Paramètres</h1><form class="panel" action="/settings" method="post"><h2>Coordonnées du bailleur</h2>
+<p>Le nom sera repris sur les quittances des nouveaux biens.</p>
+<label>Nom ou raison sociale<input name="name" required maxlength="200" value="{{ profile.name }}"></label>
+<label>Adresse<input name="address" value="{{ profile.address }}"></label>
+<label>Courriel<input type="email" name="email" value="{{ profile.email }}"></label>
+<label>Téléphone<input type="tel" name="phone" value="{{ profile.phone }}"></label>
+<button>Enregistrer</button>{% if saved %} Coordonnées enregistrées. <a href="/properties/new">Ajouter un bien</a>{% endif %}</form>
+{% endif %}
+{% if unscheduled>0 %}<p><a href="/properties">Baux à compléter pour activer les loyers ({{ unscheduled }})</a></p>{% endif %}
+</main></body></html>

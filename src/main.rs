@@ -21,13 +21,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!().run(&pool).await?;
     let app = Router::new()
-        .route("/", get(web::dashboard))
+        .route("/", get(web::page))
         .route("/style.css", get(web::style))
         .route("/livez", get(|| async { "OK" }))
         .route("/readyz", get(web::ready))
-        .route("/properties", post(web::create_property))
-        .route("/leases", post(web::create_lease))
-        .route("/dues", post(web::create_due))
+        .route("/app.js", get(web::script))
+        .route("/properties", get(web::page).post(web::property))
+        .route("/properties/new", get(web::page))
+        .route("/properties/{id}", get(web::detail))
+        .route("/properties/{id}/{section}", get(web::detail))
+        .route("/leases", post(web::lease))
+        .route("/rent", get(web::page))
+        .route("/partial", post(web::partial))
+        .route("/documents", get(web::page))
+        .route("/settings", get(web::page).post(web::settings))
         .route("/payments", post(web::create_payment))
         .route(
             "/receipts/{id}",

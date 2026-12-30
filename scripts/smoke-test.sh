@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run against a fresh test database only, never on real data.
 set -euo pipefail
-base="${TEST_BASE_URL:-http://127.0.0.1:8080}"
+base="${TEST_BASE_URL:?Set a disposable test URL}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 for attempt in $(seq 1 40); do
@@ -18,9 +18,22 @@ post() {
     exit 1
   fi
 }
-post 303 /properties 'label=Appartement+test&address=1+rue+Exemple&landlord_name=Bailleur+test&ownership=personal'
-post 303 /leases 'property_id=1&tenant_name=Locataire+test&bank_reference=TEST-LOYER&start_on=2025-01-01&rent=900&charges=100'
-post 303 /dues 'lease_id=1&period_start=2025-01-01&period_end=2025-01-31&due_on=2025-01-05&rent=900&charges=100'
+post 303 /settings 'name=Bailleur+test&address=&phone=&email='
+post 303 /properties 'id=0&label=Appartement+test&address=1+rue+Exemple&kind=Studio&rooms=1&surface=20&ownership=personal'
+lease='id=0&property_id=1&tenant_name=Locataire+test&tenant_email=&kind=empty&charge_type=flat&due_day=31&deposit=900&rent=900&charges=100'
+post 303 /leases "$lease&start_on=2024-01-15&end_on=2024-03-10"
+post 400 /leases "$lease&start_on=2024-02-01&end_on="
+for i in 1 2; do
+  curl -fsS "$base/rent" > "$tmp/rent"
+  grep -q '29/02/2024' "$tmp/rent"
+  [[ $(grep -c 'id="due-' "$tmp/rent") == 1 ]]
+  [[ $(grep -c 'action="/partial"' "$tmp/rent") == 2 ]]
+done
+partial='lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50'
+post 303 /partial "$partial"
+post 400 /partial "$partial"
+post 303 /partial 'lease_id=1&start=2024-03-01&end=2024-03-10&due_on=2024-03-05&rent=300&charges=20'
+post 400 /partial 'lease_id=1&start=2024-02-01&end=2024-02-29&due_on=2024-02-01&rent=300&charges=20'
 post 303 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
 post 400 /receipts/1 ''
 post 409 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
@@ -28,13 +41,15 @@ post 303 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&
 post 303 /receipts/1 ''
 curl -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
 head -c 5 "$tmp/receipt.pdf" | grep -q '^%PDF-'
+post 303 /leases "id=1&property_id=1&tenant_name=Locataire+modifie&tenant_email=&kind=furnished&charge_type=provisions&due_day=1&deposit=900&rent=1000&charges=99&start_on=2024-01-15&end_on=2024-03-10"
+post 303 /settings "name=Autre+nom&address=&phone=&email="
 post 303 /receipts/1 ''
 curl -fsS "$base/receipts/1" -o "$tmp/receipt2.pdf"
 cmp "$tmp/receipt.pdf" "$tmp/receipt2.pdf"
 post 400 /payments 'due_id=1&external_reference=TEST-003&received_on=2025-01-07&amount=10'
-post 400 /dues 'lease_id=1&period_start=2025-01-10&period_end=2025-01-25&due_on=2025-01-15&rent=100&charges=0'
+post 404 /dues 'lease_id=1&period_start=2025-01-10&period_end=2025-01-25&due_on=2025-01-15&rent=100&charges=0'
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://untrusted.example' -d 'label=untrusted' "$base/properties")" == 403 ]]
-curl -fsS "$base/" -o "$tmp/dashboard.html"
-grep -q 'Appartement test' "$tmp/dashboard.html"
-grep -q 'Télécharger PDF' "$tmp/dashboard.html"
+curl -fsS "$base/documents" -o "$tmp/documents.html"
+grep -q 'Appartement test' "$tmp/documents.html"
+grep -q 'Télécharger PDF' "$tmp/documents.html"
 echo 'End-to-end flow passed: property, lease, rent due, payments, idempotent receipt and origin validation.'

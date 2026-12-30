@@ -102,6 +102,14 @@ When finished, stop the development DB with:
 docker compose -p property-management-dev -f compose.yml -f compose.dev.yml down
 ```
 
+### Upgrading to 0.2
+
+Back up the existing database before deploying. Startup applies the additive SQLx migration. No fixture runs at startup. Existing property owners, rent periods, payments, bank references and archived PDFs stay in place. Enter the shared landlord in **Paramètres** for new properties. For each older lease, verify the dates and monthly amounts and supply its type, charge mode, deadline and deposit under **Biens → Baux**. Saving fills uncovered full months from the start of the lease through the current month. Existing records take precedence for every calendar month they touch. Review historical gaps before activating a lease.
+
+### Isolated demo
+
+Run `bash scripts/demo.sh` from the repository root. Open <http://127.0.0.1:8082> in a modern browser with JavaScript enabled for the lease wizard. The standalone Compose file has its own network, database service and PostgreSQL tmpfs. The seed checks the database name and skips a populated portfolio. It creates four fictional properties with a paid, partial, unpaid and vacant example. Use `docker compose -p portfolio-demo -f compose.demo.yml down` to remove the demo. Its data disappears when PostgreSQL stops.
+
 ### 5. Tests
 
 Run in the IDE terminal before committing:
@@ -112,16 +120,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-Unit tests exercise amount parsing, partial and full settlement, overpayments and receipt generation. The integration smoke test requires **a fresh, disposable PostgreSQL database**, never your real application data; it uses fixed sample rows and asserts their IDs. GitHub Actions creates this database automatically. For a local end-to-end run, stop the debugger and packaged app first, then use a **new disposable project name** (choose a different suffix on subsequent runs):
-
-```sh
-docker compose stop app
-docker compose -p property-management-test-01 up --build -d
-bash scripts/smoke-test.sh
-docker compose -p property-management-test-01 down
-```
-
-On Windows run the smoke test in Git Bash or WSL with the Docker integration enabled. The distinct Compose project creates a separate test database and preserves your main database. The test script waits for readiness and uses only fictitious input. Delete only explicitly designated test volumes when needed.
+Run `bash scripts/integration.sh` for the HTTP/PostgreSQL test. It builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, then removes the test stack. The regular app and demo can stay running. Windows developers can use Git Bash or WSL with Docker integration. CI supplies its disposable URL directly to `scripts/smoke-test.sh`, which writes fixed test rows and requires an empty database. Never point it at a live instance.
 
 The app's `/livez` and `/readyz` endpoints return status for process and DB readiness, respectively.
 
@@ -130,7 +129,7 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | Path | Purpose |
 | --- | --- |
 | `src/rent.rs` | Domain model and settlement rules, pure Rust |
-| `src/web.rs` | HTTP handlers, SQLx queries and dashboard rendering |
+| `src/web.rs` | HTTP handlers, SQLx queries and page rendering |
 | `src/receipt.rs` | French receipt PDF generation |
 | `src/main.rs` | Configuration, migrations, runtime and router |
 | `migrations/` | Versioned PostgreSQL schema |

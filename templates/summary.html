@@ -1,0 +1,5 @@
+<mark>{% if p.occupied %}Occupé{% else %}Vacant{% endif %}</mark>
+<h2>{{ p.label }}</h2><p>{{ p.address }}</p>
+{% if p.kind.is_empty() %}Type à préciser{% else %}{{ p.kind }}{% endif %}
+{% if !p.surface.is_empty() %} · {{ p.surface }} m²{% endif %}
+{% if !p.rooms.is_empty() %} · {{ p.rooms }} p.{% endif %}
