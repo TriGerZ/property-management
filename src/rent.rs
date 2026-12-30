@@ -1,4 +1,4 @@
-//! Montants en centimes d'euro ; aucun flottant ni calcul implicite.
+//! Amounts in euro cents; no floating-point or implicit arithmetic.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settlement {
@@ -8,7 +8,7 @@ pub enum Settlement {
     Overpaid { excess_cents: u64 },
 }
 
-/// Une échéance capture les montants réellement dus pour une période.
+/// A rent due records the actual amount owed for a period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RentDue {
     pub rent_cents: u64,

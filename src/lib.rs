@@ -1,2 +1,2 @@
-//! Règles de gestion indépendantes de la base et des intégrations externes.
+//! Business rules independent of the database and external integrations.
 pub mod rent;

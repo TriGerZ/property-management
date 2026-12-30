@@ -490,7 +490,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gestion-immobiliere"
+name = "property-management"
 version = "0.1.0"
 dependencies = [
  "askama",

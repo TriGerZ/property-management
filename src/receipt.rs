@@ -1,4 +1,4 @@
-//! Génération déterministe d'une quittance PDF. Les octets émis sont archivés.
+//! Deterministic rent receipt PDF generation. Issued bytes are archived.
 use encoding_rs::WINDOWS_1252;
 use pdf_writer::{Content, Name, Pdf, Rect, Ref, Str};
 

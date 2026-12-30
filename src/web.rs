@@ -8,7 +8,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use chrono::{Local, NaiveDate};
-use gestion_immobiliere::rent::{RentDue, Settlement};
+use property_management::rent::{RentDue, Settlement};
 use serde::Deserialize;
 use sqlx::{FromRow, PgPool};
 
@@ -72,7 +72,7 @@ impl IntoResponse for AppError {
             Self::Invalid(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
             Self::Missing => (StatusCode::NOT_FOUND, "Élément introuvable").into_response(),
             Self::Database(e) => {
-                tracing::warn!(kind=?e.as_database_error().and_then(|x| x.code()), "Erreur de base de données");
+                tracing::warn!(kind=?e.as_database_error().and_then(|x| x.code()), "Database operation failed");
                 (
                     StatusCode::CONFLICT,
                     "Opération non enregistrée. Vérifiez les références et les doublons.",
@@ -80,7 +80,7 @@ impl IntoResponse for AppError {
                     .into_response()
             }
             Self::Template(e) => {
-                tracing::warn!(%e, "Erreur de rendu");
+                tracing::warn!(%e, "Template rendering failed");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             }
         }

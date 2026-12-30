@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug Property Management",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--locked", "--bin", "property-management"],
+        "filter": { "name": "property-management", "kind": "bin" }
+      },
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "env": { "BIND_ADDR": "127.0.0.1:8080" },
+      "terminal": "integrated"
+    }
+  ]
+}

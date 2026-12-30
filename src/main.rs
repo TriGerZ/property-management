@@ -36,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(axum::middleware::from_fn(web::local_only))
         .with_state(pool);
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    tracing::info!(%bind, "Application locale démarrée");
+    tracing::info!(%bind, "Local application started");
     axum::serve(listener, app).await?;
     Ok(())
 }

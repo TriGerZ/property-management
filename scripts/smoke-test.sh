@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exécuter uniquement sur une base de test vierge, jamais sur les données réelles.
+# Run against a fresh test database only, never on real data.
 set -euo pipefail
 base="${TEST_BASE_URL:-http://127.0.0.1:8080}"
 tmp="$(mktemp -d)"
@@ -37,4 +37,4 @@ post 400 /dues 'lease_id=1&period_start=2025-01-10&period_end=2025-01-25&due_on=
 curl -fsS "$base/" -o "$tmp/dashboard.html"
 grep -q 'Appartement test' "$tmp/dashboard.html"
 grep -q 'Télécharger PDF' "$tmp/dashboard.html"
-echo 'Parcours complet validé : propriété, bail, échéance, paiements, quittance idempotente et contrôle d’origine.'
+echo 'End-to-end flow passed: property, lease, rent due, payments, idempotent receipt and origin validation.'

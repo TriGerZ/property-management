@@ -2,13 +2,13 @@ services:
   db:
     image: postgres:18
     environment:
-      POSTGRES_DB: gestion
-      POSTGRES_USER: gestion
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Configurer POSTGRES_PASSWORD dans .env}
+      POSTGRES_DB: property_management
+      POSTGRES_USER: property_manager
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U gestion -d gestion"]
+      test: ["CMD-SHELL", "pg_isready -U property_manager -d property_management"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -16,7 +16,7 @@ services:
   app:
     build: .
     environment:
-      DATABASE_URL: postgresql://gestion:${POSTGRES_PASSWORD:?Configurer POSTGRES_PASSWORD dans .env}@db:5432/gestion
+      DATABASE_URL: postgresql://property_manager:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/property_management
       BIND_ADDR: 0.0.0.0:8080
     ports:
       - "127.0.0.1:8080:8080"
