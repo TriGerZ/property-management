@@ -1,0 +1,45 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: gestion_test
+          POSTGRES_USER: gestion_test
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd 'pg_isready -U gestion_test -d gestion_test'
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://gestion_test:local_ci_only@127.0.0.1:5432/gestion_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust tools
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Format
+        run: cargo +stable fmt --all -- --check
+      - name: Lint
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo +stable test --locked --all-targets
+      - name: Build
+        run: cargo +stable build --locked --release
+      - name: Integration PostgreSQL
+        run: |
+          target/release/gestion-immobiliere > /tmp/gestion-ci.log 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" || true; cat /tmp/gestion-ci.log' EXIT
+          scripts/smoke-test.sh
+      - name: Build OCI image
+        run: docker build -t gestion-immobiliere:ci .

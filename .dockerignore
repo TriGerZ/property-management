@@ -1,0 +1,10 @@
+.git
+.github
+target
+.env
+.env.*
+data
+*.db
+*.sqlite*
+*.pem
+*.key
