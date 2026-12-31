@@ -106,11 +106,11 @@ jobs:
       - name: Unit tests and coverage
         shell: bash
         run: |
-          cargo llvm-cov --locked --lib --bins --no-report
           mkdir -p "$RUNNER_TEMP/coverage"
           exclude_dependencies='(^|/)\.?(cargo)/(registry|git)/'
+          # Generate LCOV directly so cargo-llvm-cov clears stale coverage profiles.
+          cargo llvm-cov --locked --lib --bins --ignore-filename-regex "$exclude_dependencies" --lcov --output-path "$RUNNER_TEMP/coverage/lcov.info"
           cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --summary-only | tee "$RUNNER_TEMP/coverage/summary.txt"
-          cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --lcov --output-path "$RUNNER_TEMP/coverage/lcov.info"
           cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --html --output-dir "$RUNNER_TEMP/coverage"
           {
             echo '## Rust unit-test coverage'
