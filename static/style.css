@@ -1184,3 +1184,19 @@ details[open]>*:last-child {
 .payment-receipt-action .btn {
   max-width: 100%;
 }
+
+.lease-error {
+  border: 1px solid var(--color-danger);
+  border-left: 4px solid var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  margin-bottom: 1rem;
+  overflow-wrap: anywhere;
+}
+.lease-error h3 { margin-top: 0; }
+.lease-error p:last-child { margin-bottom: 0; }
+.lease-availability { margin: 0.75rem 0; }
+.lease-availability h4 { margin: 0 0 0.35rem; }
+.lease-availability ul { margin: 0 0 0.75rem; padding-left: 1.25rem; }

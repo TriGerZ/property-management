@@ -19,7 +19,18 @@ if (form) {
   }
 
   function update() {
-    fields.end_on.min = fields.start_on.value;
+    const choice = fields.free_window.selectedOptions[0];
+    const min = choice?.dataset.min ?? "";
+    const max = choice?.dataset.max ?? "";
+    const chosen = fields.free_window.value !== "";
+    fields.start_on.disabled = !chosen;
+    fields.end_on.disabled = !chosen;
+    fields.start_on.min = min;
+    fields.start_on.max = max;
+    fields.end_on.min = [min, fields.start_on.value].sort().at(-1);
+    fields.end_on.max = max;
+    fields.end_on.required = max !== "";
+    fields.free_window.setCustomValidity(chosen ? "" : "Choisissez une période disponible.");
     const [rent, charges] = amountFields.map(field => {
       const amount = cents(field.value);
       field.setCustomValidity(field.value !== "" && amount === null ? "Montant invalide ou trop élevé." : "");
@@ -41,6 +52,7 @@ if (form) {
       const review = document.querySelector("#review");
       review.replaceChildren();
       for (const field of form.querySelectorAll("label input, select")) {
+        if (field === fields.free_window) continue;
         const line = document.createElement("p");
         const value = field.selectedOptions?.[0]?.textContent ?? field.value;
         line.textContent = field.labels[0].firstChild.textContent + " · " + (value || "—");
@@ -71,8 +83,26 @@ if (form) {
       next.click();
     }
   };
-  form.onsubmit = event => { if (index !== 3) event.preventDefault(); };
+  form.noValidate = true;
+  form.onsubmit = event => {
+    if (index !== 3) {
+      event.preventDefault();
+      return;
+    }
+    update();
+    for (let i = 0; i < 3; i++) {
+      for (const field of steps[i].querySelectorAll("input,select")) {
+        if (!field.checkValidity()) {
+          event.preventDefault();
+          show(i, false);
+          field.reportValidity();
+          return;
+        }
+      }
+    }
+  };
   document.querySelector("#monthly-total").hidden = false;
   update();
-  show(0, false);
+  show(Number(form.dataset.initialStep) || 0, false);
+  document.querySelector("#lease-error")?.focus();
 }

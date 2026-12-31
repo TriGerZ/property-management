@@ -14,8 +14,10 @@ use crate::receipt;
 
 mod dues;
 mod http;
+mod availability;
 mod validation;
 
+use availability::{OccupiedPeriod, Window, free_windows};
 use dues::{Due, RentSummary, summarize_dues};
 pub use http::{AppError, local_only};
 use http::{Result, pdf_download};
@@ -160,7 +162,7 @@ pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -
     Ok(property_url(id, "overview"))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct LeaseForm {
     id: i64,
     property_id: i64,
@@ -168,15 +170,43 @@ pub struct LeaseForm {
     tenant_email: String,
     tenant_postal_address: Option<String>,
     kind: String,
-    start_on: NaiveDate,
+    start_on: String,
     end_on: String,
     rent: String,
     charges: String,
     charge_type: String,
-    due_day: i32,
+    due_day: String,
     deposit: String,
 }
-pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Result<Redirect> {
+impl LeaseForm {
+    fn postal_address(&self) -> &str {
+        self.tenant_postal_address.as_deref().unwrap_or_default()
+    }
+}
+pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Result<Response> {
+    let (message, step) = match save_lease(&pool, &f).await {
+        Ok(None) => return Ok(property_url(f.property_id, "leases").into_response()),
+        Ok(Some(period)) => (format!(
+            "Impossible d’enregistrer ce bail : une location occupe déjà la période {}. Choisissez une période disponible ou renseignez la fin du bail précédent si le locataire est parti.",
+            period.label()
+        ), 1),
+        Err(AppError::Invalid(message)) if f.property_id > 0 && f.id >= 0 => {
+            let step = if message.contains("Date") || message.contains("dates") || message.contains("fin précède") || message.contains("Type de bail") {
+                1
+            } else {
+                0
+            };
+            (message.to_owned(), step)
+        }
+        Err(error) => return Err(error),
+    };
+    let id = f.property_id;
+    let q = PageQuery { edit: (f.id > 0).then_some(f.id), ..PageQuery::default() };
+    let html = render_with_draft(pool, "lease", Some(id), None, q, Some((f, message, step))).await?;
+    Ok((StatusCode::BAD_REQUEST, html).into_response())
+}
+
+async fn save_lease(pool: &PgPool, f: &LeaseForm) -> Result<Option<OccupiedPeriod>> {
     let rent = cents(&f.rent)?;
     let charges = cents(&f.charges)?;
     check_due(rent, charges)?;
@@ -189,15 +219,17 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
         return Err(AppError::Invalid("Type de bail invalide"));
     }
     let charge_type = valid_charge_type(&f.charge_type)?;
-    if !(1..=31).contains(&f.due_day) {
-        return Err(AppError::Invalid("Jour d’échéance invalide"));
-    }
+    let due_day = f.due_day.parse::<i32>()
+        .ok().filter(|day| (1..=31).contains(day))
+        .ok_or(AppError::Invalid("Jour d’échéance invalide"))?;
     let tenant_email = bounded_text(&f.tenant_email, 254)?;
     let tenant_postal_address = f
         .tenant_postal_address
         .as_deref()
         .map(|address| bounded_text(address, 200))
         .transpose()?;
+    let start = f.start_on.parse::<NaiveDate>()
+        .map_err(|_| AppError::Invalid("Date de début invalide."))?;
     let end = if f.end_on.is_empty() {
         None
     } else {
@@ -207,7 +239,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
                 .map_err(|_| AppError::Invalid("Date de fin invalide"))?,
         )
     };
-    if end.is_some_and(|e| e < f.start_on) {
+    if end.is_some_and(|e| e < start) {
         return Err(AppError::Invalid("La fin précède le début du bail."));
     }
     let mut tx = pool.begin().await?;
@@ -215,18 +247,19 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
         .bind(f.property_id)
         .fetch_one(&mut *tx)
         .await?;
-    let overlap: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM leases WHERE property_id=$1 AND id<>$2
-         AND daterange(start_on,end_on,'[]') && daterange($3,$4,'[]'))",
+    let overlap: Option<OccupiedPeriod> = sqlx::query_as(
+        "SELECT start_on,end_on FROM leases WHERE property_id=$1 AND id<>$2
+         AND daterange(start_on,end_on,'[]') && daterange($3,$4,'[]') ORDER BY start_on LIMIT 1",
     )
     .bind(f.property_id)
     .bind(f.id)
-    .bind(f.start_on)
+    .bind(start)
     .bind(end)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    if overlap {
-        return Err(AppError::Invalid("Un bail couvre déjà cette période."));
+    if overlap.is_some() {
+        tx.rollback().await?;
+        return Ok(overlap);
     }
     let statement = if f.id == 0 {
         "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address)
@@ -243,13 +276,13 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
         .bind(f.property_id)
         .bind(tenant_name)
         .bind(tenant_email)
-        .bind(f.kind)
-        .bind(f.start_on)
+        .bind(&f.kind)
+        .bind(start)
         .bind(end)
         .bind(rent)
         .bind(charges)
         .bind(charge_type)
-        .bind(f.due_day)
+        .bind(due_day)
         .bind(deposit)
         .bind(f.id)
         .bind(tenant_postal_address)
@@ -260,7 +293,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
         ))?;
     insert_months(&mut tx, Some(lease_id)).await?;
     tx.commit().await?;
-    Ok(property_url(f.property_id, "leases"))
+    Ok(None)
 }
 
 async fn schedule(pool: &PgPool) -> Result<()> {
@@ -380,6 +413,47 @@ fn adjacent_month(date: NaiveDate, offset: i32) -> NaiveDate {
         .unwrap_or(date)
 }
 impl Page {
+    fn lease_input(&self) -> LeaseForm {
+        if let Some((form, _, _)) = &self.lease_draft {
+            return form.clone();
+        }
+        let edit = &self.edit;
+        LeaseForm {
+            id: edit.id,
+            property_id: self.property.id,
+            tenant_name: edit.tenant_name.clone(),
+            tenant_email: edit.tenant_email.clone(),
+            tenant_postal_address: Some(edit.tenant_postal_address.clone()),
+            kind: edit.kind.clone(),
+            start_on: edit.start_on.clone(),
+            end_on: edit.end_on.clone(),
+            rent: if edit.id > 0 { self.money(edit.rent_cents) } else { String::new() },
+            charges: self.money(edit.charges_cents),
+            charge_type: edit.charge_type.clone(),
+            due_day: edit.due_day.clone(),
+            deposit: edit.deposit.clone(),
+        }
+    }
+
+    fn lease_error(&self) -> &str {
+        self.lease_draft.as_ref().map_or("", |(_, message, _)| message.as_str())
+    }
+
+    fn lease_step(&self) -> usize {
+        self.lease_draft.as_ref().map_or(0, |(_, _, step)| *step)
+    }
+
+    fn selected_window(&self, form: &LeaseForm) -> usize {
+        let start = if form.start_on.is_empty() { Some(self.today) } else { form.start_on.parse().ok() };
+        if let Some(index) = self.availability.iter().position(|window| start.is_some_and(|date| window.contains(date))) {
+            index + 1
+        } else if self.availability.len() == 1 && form.start_on.is_empty() {
+            1
+        } else {
+            0
+        }
+    }
+
     fn all_actions_resolved(&self) -> bool {
         self.section.is_empty()
             && !self.properties.is_empty()
@@ -450,6 +524,9 @@ struct Page {
     property: Property,
     leases: Vec<Lease>,
     edit: Lease,
+    lease_draft: Option<(LeaseForm, String, usize)>,
+    availability: Vec<Window>,
+    occupied_periods: Vec<OccupiedPeriod>,
     dues: Vec<Due>,
     tasks: Vec<Due>,
     payments: Vec<Payment>,
@@ -519,6 +596,17 @@ async fn render(
     id: Option<i64>,
     due_id: Option<i64>,
     q: PageQuery,
+) -> Result<Html<String>> {
+    render_with_draft(pool, section, id, due_id, q, None).await
+}
+
+async fn render_with_draft(
+    pool: PgPool,
+    section: &str,
+    id: Option<i64>,
+    due_id: Option<i64>,
+    q: PageQuery,
+    lease_draft: Option<(LeaseForm, String, usize)>,
 ) -> Result<Html<String>> {
     let (today, demo): (NaiveDate, bool) =
         sqlx::query_as("SELECT current_date,current_database()='portfolio_demo'")
@@ -593,6 +681,14 @@ async fn render(
             );
         }
     }
+    let occupied_periods = if section == "lease" {
+        sqlx::query_as::<_, OccupiedPeriod>(
+            "SELECT start_on,end_on FROM leases WHERE property_id=$1 AND id<>$2 ORDER BY start_on",
+        ).bind(id).bind(edit.id).fetch_all(&pool).await?
+    } else {
+        vec![]
+    };
+    let availability = free_windows(&occupied_periods);
     let mut dues = vec![];
     let mut pending = vec![];
     let mut unscheduled = 0;
@@ -690,6 +786,9 @@ async fn render(
             property,
             leases,
             edit,
+            lease_draft,
+            availability,
+            occupied_periods,
             dues,
             tasks,
             payments,
