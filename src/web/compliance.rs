@@ -117,11 +117,12 @@ struct Contract {
     revision: i64,
     today: NaiveDate,
     keys_returned_on: Option<NaiveDate>,
+    start_on: NaiveDate,
 }
 
 async fn contract(db: &mut sqlx::PgConnection, id: i64) -> Result<Contract> {
     Ok(sqlx::query_as("SELECT l.id,l.property_id,l.tenant_name,p.label property_label,p.ownership property_ownership,coalesce(l.kind,'') kind,coalesce(charge_type,'') charge_type,rent_cents,deposit_cents,qualifying_share,advance_months,signed_on,energy_class,
-    coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today,l.keys_returned_on FROM leases l JOIN properties p ON p.id=l.property_id WHERE l.id=$1")
+    coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today,l.keys_returned_on,l.start_on FROM leases l JOIN properties p ON p.id=l.property_id WHERE l.id=$1")
         .bind(id).fetch_one(db).await?)
 }
 
@@ -219,6 +220,32 @@ pub async fn save(
             ));
         }
     }
+    // A previous actual repayment cannot silently become an obligation again.
+    let previous_repayment: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT coalesce(facts->>'deposit_state',''),coalesce(facts->>'deposit_returned_on',''),coalesce(facts->>'deposit_returned_amount',''),coalesce(facts->>'deposit_reference','') FROM lease_reviews WHERE id=$1",
+    )
+    .bind(lease.revision)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((state, date, amount, reference)) = previous_repayment
+        && state == "returned"
+        && [
+            "deposit_state",
+            "deposit_returned_on",
+            "deposit_returned_amount",
+            "deposit_reference",
+        ]
+        .into_iter()
+        .zip([state, date, amount, reference])
+        .any(|(key, previous)| facts.get(key).map_or("", String::as_str) != previous)
+        && facts
+            .get("deposit_correction_reason")
+            .is_none_or(|v| v.trim().is_empty())
+    {
+        return Err(AppError::Invalid(
+            "Une restitution a déjà été enregistrée. Indiquez le motif de la correction.",
+        ));
+    }
     facts.remove("deposit_keys");
     normalize_conditions(&mut facts, lease.keys_returned_on.is_some());
     if !facts.get("deposit_state").is_none_or(String::is_empty) {
@@ -229,7 +256,13 @@ pub async fn save(
             ));
         };
         if facts.get("deposit_state").is_some_and(|v| v == "returned")
-            && !repayment_verified(&facts, lease.keys_returned_on, lease.today, balance)?
+            && !repayment_verified(
+                &facts,
+                lease.keys_returned_on,
+                lease.start_on,
+                lease.today,
+                balance,
+            )?
         {
             return Err(AppError::Invalid(
                 "Indiquez le remboursement intégral réellement effectué, sa date et son justificatif.",
@@ -919,6 +952,7 @@ fn reported_deposit_balance(facts: &Facts) -> Result<Option<u64>> {
 fn repayment_verified(
     facts: &Facts,
     keys: Option<NaiveDate>,
+    lease_start: NaiveDate,
     today: NaiveDate,
     balance: u64,
 ) -> Result<bool> {
@@ -929,7 +963,7 @@ fn repayment_verified(
         .map(|v| cents(v).map(|amount| amount as u64))
         .transpose()?;
     Ok(keys.is_some()
-        && day.is_some_and(|day| day <= today)
+        && day.is_some_and(|day| day >= lease_start && day <= today)
         && amount == Some(balance)
         && facts
             .get("deposit_reference")
@@ -1035,6 +1069,21 @@ fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
         "text",
         &[],
     )?;
+    let correction = s.input(
+        "deposit_correction_reason",
+        "Motif si vous corrigez une restitution déjà enregistrée",
+        "text",
+        &[],
+    )?;
+    if !correction.is_empty() {
+        s.note(format!(
+            "Motif de la dernière correction : {correction}. Le contrôle précédent reste conservé."
+        ));
+    }
+    // A new correction must carry its own reason, not silently replay an old one.
+    if let Some(field) = s.group.fields.last_mut() {
+        field.value.clear();
+    }
     checklist_if(
         &mut s,
         Stage::LandlordSaleOrOccupationNotice,
@@ -1064,9 +1113,20 @@ fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
                 s.note("Aucun solde à restituer d’après ces déclarations.");
             } else if current_deposit_confirmation(facts, lease.keys_returned_on)
                 && state == "returned"
-                && repayment_verified(facts, lease.keys_returned_on, lease.today, balance)?
+                && repayment_verified(
+                    facts,
+                    lease.keys_returned_on,
+                    lease.start_on,
+                    lease.today,
+                    balance,
+                )?
             {
-                s.note("Restitution intégrale déclarée effectuée. Aucun rappel de remboursement.");
+                s.note(format!(
+                    "Restitution intégrale déclarée effectuée le {} : {} € · Justificatif : {}. Aucun rappel de remboursement.",
+                    date(facts.get("deposit_returned_on").map_or("", String::as_str))?.map(|day| day.format("%d/%m/%Y").to_string()).unwrap_or_default(),
+                    crate::receipt::money(balance as i64),
+                    facts.get("deposit_reference").map_or("", String::as_str),
+                ));
             } else if current_deposit_confirmation(facts, lease.keys_returned_on)
                 && state == "pending"
             {
@@ -1128,6 +1188,7 @@ mod tests {
             revision: 1,
             today: date("2026-12-31").unwrap().unwrap(),
             keys_returned_on: date("2026-11-30").unwrap(),
+            start_on: date("2025-01-01").unwrap().unwrap(),
         }
     }
 
@@ -1299,9 +1360,38 @@ mod tests {
         facts.insert("deposit_returned_on".into(), "2026-12-28".into());
         facts.insert("deposit_returned_amount".into(), "90".into());
         facts.insert("deposit_reference".into(), "virement fictif".into());
-        assert!(repayment_verified(&facts, keys, today, 9_000).unwrap());
+        assert!(
+            repayment_verified(
+                &facts,
+                keys,
+                date("2025-01-01").unwrap().unwrap(),
+                today,
+                9_000
+            )
+            .unwrap()
+        );
+        facts.insert("deposit_returned_on".into(), "2024-01-01".into());
+        assert!(
+            !repayment_verified(
+                &facts,
+                keys,
+                date("2025-01-01").unwrap().unwrap(),
+                today,
+                9_000
+            )
+            .unwrap()
+        );
         facts.insert("deposit_returned_on".into(), "2027-01-01".into());
-        assert!(!repayment_verified(&facts, keys, today, 9_000).unwrap());
+        assert!(
+            !repayment_verified(
+                &facts,
+                keys,
+                date("2025-01-01").unwrap().unwrap(),
+                today,
+                9_000
+            )
+            .unwrap()
+        );
     }
 
     #[test]

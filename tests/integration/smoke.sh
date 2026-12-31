@@ -911,11 +911,15 @@ for month in 2024-01 2025-02; do
   grep -Fq 'Dépôt à restituer · Audit history' "$tmp/response"
 done
 post 400 "/leases/$audit_lease/review" "revision=$audit_revision&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=returned&deposit_returned_on=9999-12-31&deposit_returned_amount=100&deposit_reference=Fake"
+post 400 "/leases/$audit_lease/review" "revision=$audit_revision&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=returned&deposit_returned_on=2023-12-31&deposit_returned_amount=100&deposit_reference=Before+lease"
 post 303 "/leases/$audit_lease/review" "revision=$audit_revision&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=returned&deposit_returned_on=2024-01-20&deposit_returned_amount=100&deposit_reference=Fictional+bank+proof"
 get 200 "/leases/$audit_lease/review"
 grep -Fq 'Restitution intégrale déclarée effectuée' "$tmp/response"
 get 200 /
 assert_absent "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response"
+audit_completed=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$audit_lease")
+post 400 "/leases/$audit_lease/review" "revision=$audit_completed&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=pending"
+[[ $(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$audit_lease") == "$audit_completed" ]]
 # Legacy conflicting known facts are preserved in the previous immutable review.
 sql "INSERT INTO lease_reviews(lease_id,facts) VALUES($audit_lease,'{\"keys\":\"2024-01-14\",\"same\":\"yes\",\"received\":\"100\",\"deductions\":\"0\",\"deposit_keys\":\"2024-01-15\",\"deposit_state\":\"pending\"}')"
 legacy_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$audit_lease")
