@@ -582,7 +582,7 @@ post 400 "/rent/$src/reconciliation" 'resolved_on=2024-02-21&note=Replay'
 [[ $(sql "SELECT expected||'|'||paid FROM rent_ledger WHERE id=$src") == "$old_totals" ]]
 post 400 /payments "due_id=$src&external_reference=HELD-RESOLVED&amount=1&received_on=2024-02-05"
 get 200 "/rent?filter=reconciliation"
-assert_absent "href=\"/rent/$src#reconciliation\""
+assert_absent "href=\"/rent/$src#reconciliation\"" "$tmp/response"
 get 200 "/rent/$src"
 grep -Fq 'Régularisation enregistrée hors application' "$tmp/response"
 get 200 "/receipts/$src"
@@ -630,11 +630,23 @@ grep -Fq 'Solde à vérifier : 396,00 €' "$tmp/response"
 [[ $(sql "SELECT end_on FROM leases WHERE id=$exit_lease") == 2024-12-15 ]]
 # Fresh protected review for an unissued partially paid period. These requests
 # are deliberately crafted to bypass the UI; the due lock must reject each.
+nov_payment=$(sql "SELECT id FROM payments WHERE external_reference='EXIT-CREDIT'")
+post 303 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=correct&amount=110&received_on=2024-11-05&reason=Historical+correction"
+post 303 "/rent/$nov/request" 'requested_on=2024-11-06&consent=yes&delivered_on=&channel='
+post 400 /leases "$edit_nov"
 nov_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
 [[ -n "$nov_key" ]]
 post 303 /leases "$edit_nov&confirm_reconciliation=true&exit_key=$nov_key"
-nov_payment=$(sql "SELECT id FROM payments WHERE external_reference='EXIT-CREDIT'")
-[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$nov") == 10000 ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$nov") == 11000 ]]
+get 200 "/rent/$nov"
+grep -Fq 'Historique des corrections' "$tmp/response"
+grep -Fq 'Historical correction' "$tmp/response"
+grep -Fq 'Coordonnées conservées pour cette échéance' "$tmp/response"
+grep -Fq 'Demandée le 06/11/2024' "$tmp/response"
+grep -Fq 'Accord pour courriel recueilli' "$tmp/response"
+assert_absent "action=\"/rent/$nov/identity\"" "$tmp/response"
+assert_absent "action=\"/rent/$nov/request\"" "$tmp/response"
+assert_absent "action=\"/payments/$nov_payment/corrections\"" "$tmp/response"
 [[ $(sql "SELECT NOT issued AND reconciliation_required FROM rent_ledger WHERE id=$nov") == t ]]
 protected_http_operations() {
   post 400 /payments "due_id=$nov&external_reference=INVALID-HELD-NEW&amount=892&received_on=2024-11-06"
@@ -653,10 +665,10 @@ protected_http_operations() {
 protected_http_operations
 post 303 "/rent/$nov/reconciliation" 'resolved_on=2024-11-20&note=Example+external+final+account'
 protected_http_operations
-[[ $(sql "SELECT NOT issued AND reconciliation_required AND paid=10000 FROM rent_ledger WHERE id=$nov") == t ]]
+[[ $(sql "SELECT NOT issued AND reconciliation_required AND paid=11000 FROM rent_ledger WHERE id=$nov") == t ]]
 [[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$nov_payment") == 0 ]]
-[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$nov_payment") == 0 ]]
-[[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$nov") == 0 ]]
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$nov_payment") == 1 ]]
+[[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$nov AND requested_on='2024-11-06' AND email_agreed") == 1 ]]
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='INVALID-HELD-NEW'") == 0 ]]
 post 400 /leases "id=$exit_lease&$exit_terms&end_on=2024-11-16"
 grep -Fq 'Cette version ne permet pas de modifier à nouveau les dates' "$tmp/response"

@@ -15,7 +15,7 @@
 </form>
 {% endif %}
 <p>Aucune nouvelle opération ne peut être enregistrée sur ce décompte initial.</p><a class="btn" href="/properties/{{ d.property_id }}/leases">Consulter les locations</a></section>
-{% else %}{% include "history.html" %}{% endif %}
+{% endif %}{% include "history.html" %}
 {% if !d.charge_type_known && !d.issued %}<p class="callout warning">Mode des charges non historisé. Les nouveaux documents indiqueront simplement « Charges », sans supposer de forfait ni de provisions. Les documents déjà archivés restent inchangés.</p>{% endif %}
 <section class="panel" id="payment-history"><h2>Versements enregistrés</h2><p class="muted small">Un reçu de paiement partiel atteste uniquement le versement concerné. Le PDF généré est archivé, sans téléchargement ni envoi automatique. Signez-le avant transmission.</p>
 {% for tx in payments %}<div class="movement-row" id="payment-{{ tx.payment_id }}"><div><strong>{{ tx.received_on.format("%d/%m/%Y") }}</strong><small>{{ tx.external_reference }}</small></div><strong>{{ self.display_money(tx.amount_cents) }} €</strong>
@@ -29,7 +29,7 @@
 <p>La quittance est gratuite sur demande après règlement intégral. Aucun envoi depuis l’application.</p>
 {% if !d.delivered.is_empty() %}
 <p>Demandée le {{ self.date_label(d.requested) }} · remise signée le {{ self.date_label(d.delivered) }} {% if d.channel=="email" %}par courriel avec accord{% else %}sur papier{% endif %}.</p>
-{% else if d.reconciliation_required %}<p>Suivi suspendu pour ce décompte initial. Rapprochez les justificatifs de sortie.</p>{% else %}
+{% else if d.reconciliation_required %}{% if !d.requested.is_empty() %}<p>Demandée le {{ self.date_label(d.requested) }} · {% if d.consent %}Accord pour courriel recueilli{% else %}Accord pour courriel non confirmé{% endif %}.</p>{% endif %}<p>Suivi suspendu pour ce décompte initial. Rapprochez les justificatifs de sortie.</p>{% else %}
 <form method="post" action="/rent/{{ d.id }}/request">
 <label>Date de demande<input type="date" name="requested_on" value="{{ d.requested }}" max="{{ today }}" required></label>
 <label>Accord explicite pour le courriel<select name="consent"><option value="no">Non ou inconnu</option><option value="yes" {% if d.consent %}selected{% endif %}>Oui, accord recueilli</option></select></label>
