@@ -10,12 +10,14 @@ VALUES (1,'2024-01-15','2024-02-14','2024-01-15',10000,500);
 INSERT INTO payments(due_id,external_reference,received_on,amount_cents) VALUES(1,'old','2024-01-15',10500);
 INSERT INTO receipts(due_id,issued_on,pdf) VALUES(1,'2024-01-15','archived');
 \i migrations/0002_portfolio.sql
+\i migrations/0003_receipt_details.sql
 DO $$
 BEGIN
  ASSERT NOT EXISTS (SELECT FROM pending_periods);
  ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
  ASSERT EXISTS (SELECT FROM rent_ledger WHERE issued AND paid=expected);
- ASSERT EXISTS (SELECT FROM properties WHERE NOT use_profile AND landlord_name='Owner');
+ ASSERT EXISTS (SELECT FROM properties WHERE NOT use_profile AND landlord_name='Owner' AND landlord_address='');
+ ASSERT EXISTS (SELECT FROM leases WHERE tenant_postal_address='');
  UPDATE leases SET due_day=4;
  ASSERT (SELECT count(*) FROM pending_periods)=1;
  ASSERT EXISTS (SELECT FROM pending_periods WHERE period_start='2024-03-01' AND partial);

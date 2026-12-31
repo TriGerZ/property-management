@@ -12,17 +12,17 @@ BEGIN
         RETURN;
     END IF;
 
-    INSERT INTO landlord(name,address,email,phone)
-    VALUES ('Lou Fable','1 place Imaginaire, Ville-Rêve','lou@example.invalid','');
+    INSERT INTO landlord(name,address,email,phone,receipt_city)
+    VALUES ('Lou Fable','1 place Imaginaire, Ville-Rêve','lou@example.invalid','','Ville-Rêve');
 
-    INSERT INTO properties(label,address,kind,surface,rooms,ownership,use_profile,landlord_name)
+    INSERT INTO properties(label,address,kind,surface,rooms,ownership,use_profile,landlord_name,landlord_address)
     VALUES
-        ('Les Amandiers','7 allée des Nuages, Ville-Rêve','Appartement',54.50,3,'personal',true,'Lou Fable'),
-        ('Maison Azur','2 rue du Ciel, Port-Lune','Maison',95,5,'personal',true,'Lou Fable'),
-        ('Studio Iris','9 impasse du Songe, Ville-Rêve','Studio',24,1,'personal',true,'Lou Fable'),
-        ('Le Belvédère','8 quai des Brumes, Port-Lune','Appartement',43,2,'personal',true,'Lou Fable'),
-        ('Les Terrasses','3 avenue des Étoiles, Port-Lune','Appartement',62,3,'sci',false,'SCI Imaginaire'),
-        ('Les Érables','11 passage du Levant, Ville-Rêve','Appartement',38,2,'personal',true,'Lou Fable');
+        ('Les Amandiers','7 allée des Nuages, Ville-Rêve','Appartement',54.50,3,'personal',true,'Lou Fable',''),
+        ('Maison Azur','2 rue du Ciel, Port-Lune','Maison',95,5,'personal',true,'Lou Fable',''),
+        ('Studio Iris','9 impasse du Songe, Ville-Rêve','Studio',24,1,'personal',true,'Lou Fable',''),
+        ('Le Belvédère','8 quai des Brumes, Port-Lune','Appartement',43,2,'personal',true,'Lou Fable',''),
+        ('Les Terrasses','3 avenue des Étoiles, Port-Lune','Appartement',62,3,'sci',false,'SCI Imaginaire','3 place des Lunes, Port-Lune'),
+        ('Les Érables','11 passage du Levant, Ville-Rêve','Appartement',38,2,'personal',true,'Lou Fable','');
 
     INSERT INTO leases(
         property_id,tenant_name,tenant_email,bank_reference,start_on,end_on,

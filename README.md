@@ -45,7 +45,7 @@ Open <http://localhost:8080>. The app binds only to localhost. Do not expose it 
 - Configure landlord details once in **Paramètres**. Add a property, open **Locations**, and review the three-step lease form before saving. List joint tenants together as they should appear on the receipt.
 - **Tableau de bord** totals rent periods starting in the selected month (the current one by default). Receipts of money count towards the period they settle. Outstanding late balances from earlier months remain in the priority list.
 - **Loyers** generates full calendar months through today from the lease. Confirm amounts and deadlines for incomplete months separately. Record each confirmed credit with its unique reference.
-- **Documents** lists issued PDF receipts, also available from each property. Issue a receipt after exact settlement. Repeat downloads return the archived bytes.
+- **Documents** lists issued PDF receipts, also available from each property. Issue a receipt after exact settlement, verify the landlord and tenant details, and sign it before transmission. See the [official-model receipt reference](docs/rent-receipts.md). Repeat downloads return the archived bytes.
 - Existing properties retain their own landlord names. Complete legacy leases before enabling scheduling. Read the [upgrade notes](docs/development.md#upgrading-to-02) before deployment.
 
 Bank, syndic and iCloud integrations, diagnostics, automatic IRL adjustments, contract generation and sending remain deferred.

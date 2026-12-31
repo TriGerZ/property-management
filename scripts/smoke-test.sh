@@ -18,7 +18,7 @@ post() {
     exit 1
   fi
 }
-post 303 /settings 'name=Bailleur+test&address=&phone=&email='
+post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
 post 303 /properties 'id=0&label=Appartement+test&address=1+rue+Exemple&kind=Studio&rooms=1&surface=20&ownership=personal'
 lease='id=0&property_id=1&tenant_name=Locataire+test&tenant_email=&kind=empty&charge_type=flat&due_day=31&deposit=900&rent=900&charges=100'
 post 303 /leases "$lease&start_on=2024-01-15&end_on=2024-03-10"
@@ -39,11 +39,15 @@ post 400 /receipts/1 ''
 post 409 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
 grep -q 'Cette référence de paiement existe déjà' "$tmp/response"
 post 303 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&amount=100'
+post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=&phone=&email='
+post 400 /receipts/1 ''
+grep -q 'lieu d’établissement' "$tmp/response"
+post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
 post 303 /receipts/1 ''
 curl -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
 head -c 5 "$tmp/receipt.pdf" | grep -q '^%PDF-'
 post 303 /leases "id=1&property_id=1&tenant_name=Locataire+modifie&tenant_email=&kind=furnished&charge_type=provisions&due_day=1&deposit=900&rent=1000&charges=99&start_on=2024-01-15&end_on=2024-03-10"
-post 303 /settings "name=Autre+nom&address=&phone=&email="
+post 303 /settings "name=Autre+nom&address=3+rue+Fictive&receipt_city=Autre+ville&phone=&email="
 post 303 /receipts/1 ''
 curl -fsS "$base/receipts/1" -o "$tmp/receipt2.pdf"
 cmp "$tmp/receipt.pdf" "$tmp/receipt2.pdf"

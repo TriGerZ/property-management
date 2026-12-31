@@ -1,38 +1,200 @@
-//! Deterministic rent receipt PDF generation. Issued bytes are archived.
+//! Deterministic French rent receipt PDFs. Issued bytes are archived unchanged.
 use encoding_rs::WINDOWS_1252;
 use pdf_writer::{Content, Name, Pdf, Rect, Ref, Str};
 
 pub struct Receipt<'a> {
     pub landlord: &'a str,
+    pub landlord_address: &'a str,
     pub tenant: &'a str,
+    pub tenant_postal_address: &'a str,
     pub address: &'a str,
     pub period_start: &'a str,
     pub period_end: &'a str,
+    pub paid_on: &'a str,
     pub issued_on: &'a str,
+    pub issued_at: &'a str,
+    pub charge_type: &'a str,
     pub rent_cents: i64,
     pub charges_cents: i64,
+    pub demo: bool,
 }
 
 pub fn money(cents: i64) -> String {
-    format!("{}.{:02} EUR", cents / 100, cents % 100)
+    format!("{},{:02} €", cents / 100, cents % 100)
 }
 
+fn number(n: u64) -> String {
+    const SMALL: [&str; 20] = [
+        "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix",
+        "onze", "douze", "treize", "quatorze", "quinze", "seize", "dix-sept", "dix-huit",
+        "dix-neuf",
+    ];
+    if n < 20 {
+        return SMALL[n as usize].into();
+    }
+    if n < 100 {
+        let tens = n / 10;
+        let rest = n % 10;
+        let base = match tens {
+            2 => "vingt",
+            3 => "trente",
+            4 => "quarante",
+            5 => "cinquante",
+            6 | 7 => "soixante",
+            _ => "quatre-vingt",
+        };
+        let suffix = if tens == 7 || tens == 9 {
+            10 + rest
+        } else {
+            rest
+        };
+        return match suffix {
+            0 if tens == 8 => "quatre-vingts".into(),
+            0 => base.into(),
+            1 if tens < 7 => format!("{base} et un"),
+            11 if tens == 7 => "soixante et onze".into(),
+            _ => format!("{base}-{}", number(suffix)),
+        };
+    }
+    if n < 1000 {
+        let hundreds = n / 100;
+        let rest = n % 100;
+        let base = if hundreds == 1 {
+            "cent".into()
+        } else {
+            format!(
+                "{} cent{}",
+                number(hundreds),
+                if rest == 0 { "s" } else { "" }
+            )
+        };
+        return if rest == 0 {
+            base
+        } else {
+            format!("{base} {}", number(rest))
+        };
+    }
+    if n < 1_000_000 {
+        let thousands = n / 1000;
+        let rest = n % 1000;
+        let base = if thousands == 1 {
+            "mille".into()
+        } else {
+            let words = number(thousands);
+            let words = if words.ends_with("cents") || words.ends_with("vingts") {
+                words.trim_end_matches('s')
+            } else {
+                &words
+            };
+            format!("{words} mille")
+        };
+        return if rest == 0 {
+            base
+        } else {
+            format!("{base} {}", number(rest))
+        };
+    }
+    let (unit, label) = if n >= 1_000_000_000 {
+        (1_000_000_000, "milliard")
+    } else {
+        (1_000_000, "million")
+    };
+    let count = n / unit;
+    let rest = n % unit;
+    let base = format!(
+        "{} {label}{}",
+        number(count),
+        if count > 1 { "s" } else { "" }
+    );
+    if rest == 0 {
+        base
+    } else {
+        format!("{base} {}", number(rest))
+    }
+}
+
+fn money_words(cents: u64) -> String {
+    let euros = cents / 100;
+    let fraction = cents % 100;
+    let de = if euros >= 1_000_000 && euros.is_multiple_of(1_000_000) {
+        " d'"
+    } else {
+        " "
+    };
+    let mut result = format!(
+        "{}{de}euro{}",
+        number(euros),
+        if euros > 1 { "s" } else { "" }
+    );
+    if fraction > 0 {
+        result.push_str(&format!(
+            " et {} centime{}",
+            number(fraction),
+            if fraction > 1 { "s" } else { "" }
+        ));
+    }
+    result
+}
+
+// Conservative Helvetica width estimates in thousandths of an em. Keep every
+// line within the A4 content width, including long names and unbroken words.
+fn glyph_width(ch: char) -> usize {
+    match ch {
+        ' ' | '.' | ',' | ':' | ';' | '!' | '\'' | 'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' => 450,
+        'm' | 'w' | 'M' | 'W' | 'Œ' | 'œ' | 'Æ' | 'æ' | '@' | '—' | '…' => 1000,
+        ch if ch.is_uppercase() => 850,
+        ch if ch.is_alphabetic() || ch.is_ascii_digit() => 700,
+        _ => 1000,
+    }
+}
 fn text_lines(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
+    let mut used = 0;
     for word in text.split_whitespace() {
-        if !current.is_empty() && current.chars().count() + word.chars().count() + 1 > width {
+        let word_width = word.chars().map(glyph_width).sum::<usize>();
+        if !current.is_empty() && used + glyph_width(' ') + word_width > width {
             lines.push(std::mem::take(&mut current));
+            used = 0;
         }
         if !current.is_empty() {
             current.push(' ');
+            used += glyph_width(' ');
         }
-        current.push_str(word);
+        for ch in word.chars() {
+            if used + glyph_width(ch) > width {
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            current.push(ch);
+            used += glyph_width(ch);
+        }
     }
     if !current.is_empty() {
         lines.push(current);
     }
     lines
+}
+
+struct Line {
+    text: String,
+    size: f32,
+    bold: bool,
+    gap: f32,
+}
+
+fn block(lines: &mut Vec<Line>, text: &str, bold: bool, gap: f32) {
+    for line in text_lines(text, 46_000) {
+        lines.push(Line {
+            text: line,
+            size: 10.5,
+            bold,
+            gap: 0.0,
+        });
+    }
+    if let Some(last) = lines.last_mut() {
+        last.gap = gap;
+    }
 }
 
 pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
@@ -43,31 +205,118 @@ pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
     if r.rent_cents < 0 || r.charges_cents < 0 || total <= 0 {
         return Err("Montant invalide");
     }
-    let fields = [
-        format!("Bailleur : {}", r.landlord),
-        format!("Locataire : {}", r.tenant),
-        format!("Logement : {}", r.address),
-        format!("Période : du {} au {}", r.period_start, r.period_end),
-        format!("Loyer hors charges : {}", money(r.rent_cents)),
-        format!("Charges : {}", money(r.charges_cents)),
-        format!("Total reçu : {}", money(total)),
-        "Le bailleur reconnaît avoir reçu le paiement intégral du loyer et des charges pour la période indiquée.".into(),
-        format!("Émis le {}", r.issued_on),
-    ];
-    let mut lines = vec!["QUITTANCE DE LOYER".to_string(), String::new()];
-    for field in fields {
-        lines.extend(text_lines(&field, 75));
-        lines.push(String::new());
+    if [
+        r.landlord,
+        r.landlord_address,
+        r.tenant,
+        r.tenant_postal_address,
+        r.address,
+        r.issued_at,
+        r.issued_on,
+        r.paid_on,
+        r.period_start,
+        r.period_end,
+    ]
+    .iter()
+    .any(|value| value.trim().is_empty())
+    {
+        return Err(
+            "Complétez les coordonnées du bailleur, du locataire et le lieu d’établissement avant de générer la quittance.",
+        );
     }
-    if lines.len() > 35 {
-        return Err("Texte trop long pour la quittance");
+
+    let mut lines = vec![Line {
+        text: "QUITTANCE DE LOYER".into(),
+        size: 22.0,
+        bold: true,
+        gap: 8.0,
+    }];
+    if r.demo {
+        block(&mut lines, "DÉMONSTRATION - DOCUMENT FICTIF", true, 6.0);
     }
+    block(
+        &mut lines,
+        &format!("Période : du {} au {}", r.period_start, r.period_end),
+        true,
+        12.0,
+    );
+    block(&mut lines, "BAILLEUR", true, 1.0);
+    block(&mut lines, r.landlord, false, 1.0);
+    block(&mut lines, r.landlord_address, false, 8.0);
+    block(&mut lines, "LOCATAIRE(S)", true, 1.0);
+    block(&mut lines, r.tenant, false, 1.0);
+    block(&mut lines, r.tenant_postal_address, false, 8.0);
+    block(&mut lines, "LOGEMENT LOUÉ", true, 1.0);
+    block(&mut lines, r.address, false, 10.0);
+    block(
+        &mut lines,
+        "Le bailleur atteste que les sommes dues pour la période ci-dessus ont été intégralement réglées, sans renoncer à ses autres droits.",
+        false,
+        10.0,
+    );
+
+    block(&mut lines, "DÉTAIL DU RÈGLEMENT", true, 4.0);
+    block(
+        &mut lines,
+        &format!("Loyer hors charges : {}", money(r.rent_cents)),
+        false,
+        2.0,
+    );
+    let charge_label = match r.charge_type {
+        "provisions" => "Provision pour charges",
+        "flat" => "Forfait de charges",
+        _ => "Charges",
+    };
+    block(
+        &mut lines,
+        &format!("{charge_label} : {}", money(r.charges_cents)),
+        false,
+        4.0,
+    );
+    block(
+        &mut lines,
+        &format!("Total reçu : {}", money(total)),
+        true,
+        2.0,
+    );
+    block(
+        &mut lines,
+        &format!("En lettres : {}", money_words(total as u64)),
+        false,
+        6.0,
+    );
+    block(
+        &mut lines,
+        &format!("Date du dernier paiement : {}", r.paid_on),
+        false,
+        5.0,
+    );
+    block(
+        &mut lines,
+        &format!("Établi à {}, le {}", r.issued_at, r.issued_on),
+        false,
+        10.0,
+    );
+    block(
+        &mut lines,
+        "Signature du bailleur ou de son mandataire :",
+        true,
+        50.0,
+    );
+    block(
+        &mut lines,
+        "Cette quittance remplace les reçus de paiements partiels pour la même période. À conserver par le locataire pendant trois ans. Loi du 6 juillet 1989, articles 7-1 et 21.",
+        false,
+        0.0,
+    );
+
     let mut pdf = Pdf::new();
     let catalog = Ref::new(1);
     let pages = Ref::new(2);
     let page = Ref::new(3);
     let font = Ref::new(4);
-    let stream = Ref::new(5);
+    let bold_font = Ref::new(5);
+    let stream = Ref::new(6);
     pdf.catalog(catalog).pages(pages);
     pdf.pages(pages).kids([page]).count(1);
     pdf.page(page)
@@ -76,22 +325,31 @@ pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
         .contents(stream)
         .resources()
         .fonts()
-        .pair(Name(b"F1"), font);
+        .pair(Name(b"F1"), font)
+        .pair(Name(b"F2"), bold_font);
     pdf.type1_font(font)
         .base_font(Name(b"Helvetica"))
         .encoding_predefined(Name(b"WinAnsiEncoding"));
+    pdf.type1_font(bold_font)
+        .base_font(Name(b"Helvetica-Bold"))
+        .encoding_predefined(Name(b"WinAnsiEncoding"));
     let mut content = Content::new();
-    for (i, line) in lines.iter().enumerate() {
-        let (encoded, _, errors) = WINDOWS_1252.encode(line);
+    let mut y = 790.0;
+    for line in &lines {
+        if y < 45.0 {
+            return Err("Texte trop long pour la quittance");
+        }
+        let (encoded, _, errors) = WINDOWS_1252.encode(&line.text);
         if errors {
             return Err("Caractères non pris en charge dans la quittance");
         }
         content
             .begin_text()
-            .set_font(Name(b"F1"), if i == 0 { 20.0 } else { 11.0 })
-            .next_line(45.0, 790.0 - i as f32 * 20.0)
+            .set_font(Name(if line.bold { b"F2" } else { b"F1" }), line.size)
+            .next_line(48.0, y)
             .show(Str(&encoded))
             .end_text();
+        y -= line.size + 3.5 + line.gap;
     }
     pdf.stream(stream, &content.finish());
     Ok(pdf.finish())
@@ -100,31 +358,77 @@ pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn creates_pdf_with_euro_amounts() {
-        let r = Receipt {
-            landlord: "Exemple Bailleur",
-            tenant: "Locataire Démo",
-            address: "1 rue Exemple",
+    fn example() -> Receipt<'static> {
+        Receipt {
+            landlord: "SCI Imaginaire",
+            landlord_address: "1 place Imaginaire, Ville-Rêve",
+            tenant: "Alix Mirage et Camille Songe",
+            tenant_postal_address: "7 allée des Nuages, Ville-Rêve",
+            address: "7 allée des Nuages, Ville-Rêve",
             period_start: "01/01/2027",
             period_end: "31/01/2027",
-            issued_on: "05/01/2027",
+            paid_on: "05/01/2027",
+            issued_on: "07/01/2027",
+            issued_at: "Ville-Rêve",
+            charge_type: "provisions",
             rent_cents: 90_000,
             charges_cents: 10_000,
-        };
-        let pdf = generate(&r).unwrap();
-        assert!(pdf.starts_with(b"%PDF-"));
-        assert_eq!(money(100_000), "1000.00 EUR");
-        let content = String::from_utf8_lossy(&pdf).to_ascii_lowercase();
-        let total_hex = WINDOWS_1252
-            .encode("Total reçu : 1000.00 EUR")
-            .0
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        assert!(content.contains(&total_hex));
-        if let Ok(path) = std::env::var("RECEIPT_TEST_OUT") {
-            std::fs::write(path, pdf).unwrap();
+            demo: true,
         }
+    }
+    #[test]
+    fn creates_pdf_with_official_model_fields() {
+        let pdf = generate(&example()).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert_eq!(money(100_000), "1000,00 €");
+        if let Ok(path) = std::env::var("RECEIPT_TEST_OUT") {
+            std::fs::write(path, &pdf).unwrap();
+        }
+        let content = String::from_utf8_lossy(&pdf).to_ascii_lowercase();
+        for field in [
+            "SCI Imaginaire",
+            "1 place Imaginaire, Ville-Rêve",
+            "Alix Mirage et Camille Songe",
+            "7 allée des Nuages, Ville-Rêve",
+            "Période : du 01/01/2027 au 31/01/2027",
+            "Loyer hors charges : 900,00 €",
+            "Provision pour charges : 100,00 €",
+            "Total reçu : 1000,00 €",
+            "En lettres : mille euros",
+            "Date du dernier paiement : 05/01/2027",
+            "Établi à Ville-Rêve, le 07/01/2027",
+            "Signature du bailleur ou de son mandataire :",
+            "DÉMONSTRATION - DOCUMENT FICTIF",
+        ] {
+            let hex = WINDOWS_1252
+                .encode(field)
+                .0
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            let literal = format!("({})", field.to_ascii_lowercase());
+            assert!(
+                content.contains(&hex) || content.contains(&literal),
+                "missing {field}"
+            );
+        }
+    }
+    #[test]
+    fn rejects_incomplete_identity() {
+        let mut r = example();
+        r.landlord_address = "";
+        assert!(generate(&r).is_err());
+    }
+    #[test]
+    fn french_amounts_are_unambiguous() {
+        assert_eq!(money_words(7101), "soixante et onze euros et un centime");
+        assert_eq!(money_words(8000), "quatre-vingts euros");
+        assert_eq!(
+            money_words(8150),
+            "quatre-vingt-un euros et cinquante centimes"
+        );
+        assert_eq!(money_words(20_000), "deux cents euros");
+        assert_eq!(money_words(8_000_000), "quatre-vingt mille euros");
+        assert_eq!(money_words(100_000_000), "un million d'euros");
     }
 }
