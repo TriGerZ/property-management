@@ -127,6 +127,15 @@ assert_absent() {
     return 1
   fi
 }
+# Generation returns an HTML detail page, never the PDF endpoint.
+issue_document() {
+  local route="$1" target="$2" actual
+  actual="$(request -sS -o "$tmp/response" -w '%{http_code} %{redirect_url}' -H "Origin: $base" -d '' "$base$route")"
+  [[ "$actual" == "303 $base$target" ]]
+  get 200 "${target%%#*}"
+  grep -Fq "href=\"$route\"" "$tmp/response"
+  assert_absent "action=\"$route\"" "$tmp/response"
+}
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
 [[ $(request -fsS -H "X-Integration-Test-Token: $token" "$base/integration-check") == property-management:disposable-ready ]]
 post 303 /properties 'id=0&label=Appartement+test&address=1+rue+Exemple&kind=Studio&rooms=1&surface=20&ownership=personal'
@@ -174,7 +183,7 @@ expect_race_pair '303,303'
 [[ $(sql 'SELECT count(*) FROM payment_receipts WHERE payment_id=1') == 1 ]]
 request -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt.pdf"
 head -c 5 "$tmp/partial-receipt.pdf" | grep -q '^%PDF-'
-post 303 /payment-receipts/1 ''
+issue_document /payment-receipts/1 "/rent/1#payment-1"
 request -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt-duplicate.pdf"
 cmp "$tmp/partial-receipt.pdf" "$tmp/partial-receipt-duplicate.pdf"
 request -fsS "$base/" -o "$tmp/partial-dashboard-after.html"
@@ -201,10 +210,10 @@ request -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
 head -c 5 "$tmp/receipt.pdf" | grep -q '^%PDF-'
 post 303 /leases "id=1&property_id=1&tenant_name=Locataire+modifie&tenant_email=&kind=furnished&charge_type=provisions&due_day=1&deposit=900&rent=1000&charges=99&start_on=2024-01-15&end_on=2024-03-10"
 post 303 /settings "name=Autre+nom&address=3+rue+Fictive&receipt_city=Autre+ville&phone=&email="
-post 303 /receipts/1 ''
+issue_document /receipts/1 "/rent/1#receipt-action"
 request -fsS "$base/receipts/1" -o "$tmp/receipt2.pdf"
 cmp "$tmp/receipt.pdf" "$tmp/receipt2.pdf"
-post 303 /payment-receipts/1 ''
+issue_document /payment-receipts/1 "/rent/1#payment-1"
 request -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt-after-full.pdf"
 cmp "$tmp/partial-receipt.pdf" "$tmp/partial-receipt-after-full.pdf"
 post 400 "/payment-receipts/$final_payment_id" ''
@@ -216,7 +225,7 @@ post 404 /dues 'lease_id=1&period_start=2025-01-10&period_end=2025-01-25&due_on=
 [[ "$(request -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://untrusted.example' -d 'label=untrusted' "$base/properties")" == 403 ]]
 request -fsS "$base/documents" -o "$tmp/documents.html"
 grep -q 'Appartement test' "$tmp/documents.html"
-grep -q 'Télécharger PDF' "$tmp/documents.html"
+grep -q 'Télécharger la quittance' "$tmp/documents.html"
 # Archived document listing must identify the original printed recipient,
 # even after the lease name (and issuer profile) have been edited.
 [[ $(grep -o 'Locataire test' "$tmp/documents.html" | wc -l) -eq 2 ]]
@@ -235,7 +244,7 @@ grep -q 'id="tasks-heading"' "$tmp/dashboard.html"
 grep -q '/rent?month=2024-02&amp;filter=received' "$tmp/dashboard.html"
 request -fsS "$base/rent?month=2024-02&filter=paid" -o "$tmp/filtered.html"
 [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/filtered.html" | wc -l) -eq 1 ]]
-grep -q 'Quittance PDF' "$tmp/filtered.html"
+grep -q 'Télécharger la quittance' "$tmp/filtered.html"
 request -fsS "$base/rent/1" -o "$tmp/detail.html"
 grep -q 'TEST-001' "$tmp/detail.html"
 grep -q 'TEST-002' "$tmp/detail.html"
@@ -270,10 +279,10 @@ if [[ "$race_second" == 303 ]]; then
 else
   [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$jan") == 0 ]]
 fi
-post 303 "/receipts/$jan" ''
+issue_document "/receipts/$jan" "/rent/$jan#receipt-action"
 [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$jan") == 1 ]]
 request -fsS "$base/receipts/$jan" -o "$tmp/jan.pdf"
-post 303 "/receipts/$jan" ''
+issue_document "/receipts/$jan" "/rent/$jan#receipt-action"
 request -fsS "$base/receipts/$jan" -o "$tmp/jan-retry.pdf"
 cmp "$tmp/jan.pdf" "$tmp/jan-retry.pdf"
 
@@ -286,7 +295,7 @@ if [[ "$race_first" == 303 ]]; then
   [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$feb") == 1 ]]
   [[ $(sql "SELECT count(*) || ':' || sum(amount_cents) FROM payments WHERE due_id=$feb") == 1:100000 ]]
   request -fsS "$base/receipts/$feb" -o "$tmp/feb.pdf"
-  post 303 "/receipts/$feb" ''
+  issue_document "/receipts/$feb" "/rent/$feb#receipt-action"
   request -fsS "$base/receipts/$feb" -o "$tmp/feb-retry.pdf"
   cmp "$tmp/feb.pdf" "$tmp/feb-retry.pdf"
 else
