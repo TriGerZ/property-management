@@ -18,11 +18,22 @@ UPDATE leases SET charge_type='provisions';
 \i migrations/0006_due_charge_type.sql
 \i migrations/0007_ledger_history.sql
 \i migrations/0008_lease_reviews.sql
+\i migrations/0009_financial_tracking.sql
+\i migrations/0010_protected_departures.sql
+INSERT INTO receipt_requests(due_id,requested_on,email_agreed,delivered_on,channel)
+VALUES(1,'2024-01-15',true,'2024-01-16','email');
+\i migrations/0011_document_delivery.sql
 DO $$
 BEGIN
  ASSERT NOT EXISTS (SELECT FROM pending_periods);
+ ASSERT EXISTS (SELECT FROM leases WHERE financial_tracking AND tracking_start_on IS NULL);
+ ASSERT EXISTS (SELECT FROM payments WHERE external_reference='old' AND amount_cents=10500 AND received_on='2024-01-15');
+ ASSERT NOT EXISTS (SELECT FROM rent_dues WHERE reconciliation_required);
+ ASSERT EXISTS (SELECT FROM leases WHERE departure_on IS NULL AND keys_returned_on IS NULL);
  ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived' AND tenant_name_at_issue IS NULL);
  ASSERT NOT EXISTS (SELECT FROM payment_receipts);
+ ASSERT EXISTS (SELECT FROM receipt_requests WHERE due_id=1 AND requested_on='2024-01-15' AND delivered_on='2024-01-16' AND signed_confirmed AND channel='email');
+ ASSERT NOT EXISTS (SELECT FROM payment_receipt_deliveries);
  ASSERT EXISTS (SELECT FROM payment_receipt_ledger WHERE payment_id=1 AND final_receipt_issued AND NOT receipt_eligible);
  ASSERT EXISTS (SELECT FROM rent_ledger WHERE issued AND paid=expected AND NOT charge_type_known);
  ASSERT EXISTS (SELECT FROM rent_dues WHERE charge_type IS NULL);
@@ -49,5 +60,20 @@ BEGIN
  ASSERT EXISTS (SELECT FROM payment_receipt_ledger WHERE external_reference='ORDER-2' AND paid_to_date=7000 AND receipt_eligible);
  ASSERT EXISTS (SELECT FROM payment_receipt_ledger WHERE external_reference='ORDER-FINAL' AND paid_to_date=10500 AND NOT receipt_eligible);
 
+END $$;
+-- A version-8 refund has no verified date. The migration must preserve its
+-- allocation, receipt bytes and unknown date; it must not use the revision timestamp.
+INSERT INTO payments(due_id,external_reference,received_on,amount_cents)
+VALUES (2,'LEGACY-REFUND','2024-03-07',1500);
+INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason)
+SELECT id,2,2,1000,received_on,'refund','Legacy refund' FROM payments WHERE external_reference='LEGACY-REFUND';
+\i migrations/0012_payment_proration.sql
+DO $$
+BEGIN
+ ASSERT EXISTS (SELECT FROM payment_changes WHERE kind='refund' AND refund_on IS NULL AND refund_cents IS NULL);
+ ASSERT EXISTS (SELECT FROM allocated_payments WHERE external_reference='LEGACY-REFUND' AND amount_cents=1000 AND received_on='2024-03-07');
+ ASSERT EXISTS (SELECT FROM payments WHERE external_reference='LEGACY-REFUND' AND amount_cents=1500);
+ ASSERT NOT EXISTS (SELECT FROM leases WHERE partial_terms_known);
+ ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
 END $$;
 ROLLBACK;

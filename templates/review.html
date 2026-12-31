@@ -11,6 +11,8 @@
 <header class="header"><div><h1>Obligations du bail</h1><p class="muted">{{ lease.tenant_name }}</p></div></header>
 <p>Résidence principale en métropole, hors régimes particuliers. Ce contrôle repose sur vos déclarations. Il ne modifie ni le bail, ni les loyers, ni les documents.</p>
 {% if lease.revision>0 %}<p role="status">Dernier contrôle enregistré · n° {{ lease.revision }}</p>{% endif %}
+{% include "form-error.html" %}
+{% if draft.active() %}<p class="muted">Les alertes ci-dessous correspondent au dernier contrôle enregistré. Enregistrez les données corrigées pour les recalculer.</p>{% endif %}
 {% if groups.len()>1 %}
 <section class="panel review-context" aria-labelledby="lease-context-heading">
 <h2 id="lease-context-heading">Données déjà renseignées</h2>
@@ -39,7 +41,7 @@
 {% if group.fields.is_empty() %}
 <section class="panel"><h2>{{ group.title }}</h2>{% for note in group.notes %}<p>{{ note }}</p>{% endfor %}</section>
 {% else %}
-<details class="panel review-section" id="review-group-{{ loop.index }}" name="review-sections">
+<details class="panel review-section" id="review-group-{{ loop.index }}" {% if group.reopened %}open{% endif %} {% if !draft.active() %}name="review-sections"{% endif %}>
 <summary><span>{{ group.title }}</span><span class="badge {% if !group.priority.is_empty() %}danger{% else if group.pending>0 %}warning{% else %}neutral{% endif %}">{% if !group.priority.is_empty() %}Prioritaire{% else if group.pending>0 %}{{ group.pending }} réponse(s) à vérifier{% else if group.indication_count()>0 %}{{ group.indication_count() }} indication(s){% else %}Détails{% endif %}</span></summary>
 {% if !group.priority.is_empty() %}<ul class="review-notes">{% for note in group.priority %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
 {% if !group.notes.is_empty() %}<ul class="review-notes">{% for note in group.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}

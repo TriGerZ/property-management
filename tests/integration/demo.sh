@@ -16,7 +16,8 @@ sql() {
 [[ $(sql 'SELECT count(*) FROM properties') == 6 ]]
 [[ $(sql 'SELECT count(*) FROM leases') == 8 ]]
 [[ $(sql 'SELECT count(*) FROM rent_dues') -ge 50 ]]
-[[ $(sql 'SELECT count(*) FROM receipts') -ge 40 ]]
+receipt_count=$(sql 'SELECT count(*) FROM receipts')
+[[ "$receipt_count" -ge 40 ]] || { echo "Expected at least 40 seeded receipt PDFs, got $receipt_count" >&2; exit 1; }
 [[ $(sql "SELECT count(*) FROM pending_periods WHERE partial") == 1 ]]
 [[ $(sql "SELECT count(*) FROM rent_ledger WHERE period_start >= date_trunc('month',current_date) AND paid=expected AND NOT issued") == 1 ]]
 [[ $(sql "SELECT count(*) FROM rent_ledger WHERE period_start >= date_trunc('month',current_date) AND paid>0 AND paid<expected") == 1 ]]
@@ -35,6 +36,7 @@ curl --noproxy '*' -fsS --max-time 30 "$base/" -o "$tmp/dashboard"
 grep -q 'Démonstration · données fictives' "$tmp/dashboard"
 grep -q 'Quittance à générer' "$tmp/dashboard"
 grep -q 'Reçu à générer' "$tmp/dashboard"
+grep -q 'Reçu à remettre' "$tmp/dashboard"
 grep -q 'Périodes à confirmer' "$tmp/dashboard"
 grep -q 'Trop-perçu' "$tmp/dashboard"
 curl --noproxy '*' -fsS --max-time 30 "$base/properties?filter=vacant" -o "$tmp/vacant"
@@ -45,6 +47,18 @@ curl --noproxy '*' -fsS --max-time 30 "$base/documents" -o "$tmp/documents"
 grep -q 'Télécharger la quittance' "$tmp/documents"
 grep -q 'Reçus de paiement partiel' "$tmp/documents"
 grep -q 'Remplacé par la quittance' "$tmp/documents"
+grep -q 'Remise non renseignée (historique)' "$tmp/documents"
+# Newly issued current partial receipt is pending; imported archive rows are unknown.
+[[ $(sql 'SELECT count(*) FROM receipt_requests WHERE delivered_on IS NULL') == 0 ]]
+[[ $(sql 'SELECT count(*) FROM payment_receipt_deliveries WHERE delivered_on IS NULL') == 1 ]]
+# A superseded historical partial receipt cannot become newly pending merely by
+# saving consent. The fixture has no recorded handover; reject a blank attempt.
+superseded=$(sql 'SELECT payment_id FROM payment_receipt_ledger WHERE receipt_issued AND final_receipt_issued')
+[[ "$superseded" =~ ^[0-9]+$ ]]
+[[ $(curl --noproxy '*' -sS --max-time 30 -o "$tmp/rejected" -w '%{http_code}' \
+  -H "Origin: $base" -d 'consent=yes&delivered_on=&channel=' "$base/payment-receipts/$superseded/delivery") == 400 ]]
+grep -q 'remise réellement effectuée' "$tmp/rejected"
+[[ $(sql 'SELECT count(*) FROM payment_receipt_deliveries WHERE delivered_on IS NULL') == 1 ]]
 
 id=$(sql "SELECT id FROM properties WHERE label='Les Amandiers'")
 curl --noproxy '*' -fsS --max-time 30 "$base/properties/$id/leases" -o "$tmp/leases"

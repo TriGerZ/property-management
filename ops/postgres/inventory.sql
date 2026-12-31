@@ -30,3 +30,11 @@ SELECT name, jsonb_array_length(coalesce(rows, '[]'::jsonb)),
     encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex')
 FROM reviews ORDER BY name;
 \endif
+
+-- Delivery tracking was introduced separately; old archives have no partial delivery table.
+SELECT to_regclass('public.payment_receipt_deliveries') IS NOT NULL AS has_deliveries \gset
+\if :has_deliveries
+WITH tracking AS (SELECT jsonb_agg(to_jsonb(t) ORDER BY payment_id) AS rows FROM payment_receipt_deliveries t)
+SELECT 'payment_receipt_deliveries', jsonb_array_length(coalesce(rows, '[]'::jsonb)),
+    encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex') FROM tracking;
+\endif

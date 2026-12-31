@@ -46,13 +46,17 @@ fn router(pool: PgPool) -> Router {
             "/leases/{id}/review",
             get(web::compliance::review).post(web::compliance::save),
         )
-        .route("/rent/{id}/request", post(web::compliance::request))
+        .route("/rent/{id}/request", post(web::delivery::request))
         .route("/rent", get(web::page))
         .route("/rent/{id}", get(web::due_detail))
         .route("/partial", post(web::partial))
         .route("/documents", get(web::page))
         .route("/settings", get(web::page).post(web::settings))
         .route("/rent/{id}/identity", post(web::confirm_identity))
+        .route(
+            "/rent/{id}/reconciliation",
+            post(web::confirm_reconciliation),
+        )
         .route("/payments/{id}/corrections", post(web::correct_payment))
         .route("/payments", post(web::create_payment))
         .route(
@@ -63,6 +67,14 @@ fn router(pool: PgPool) -> Router {
             "/payment-receipts/{id}",
             get(web::download_payment_receipt).post(web::issue_payment_receipt),
         )
+        .route(
+            "/payment-receipts/{id}/delivery",
+            post(web::delivery::partial_delivery),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            pool.clone(),
+            web::recover_forms,
+        ))
         .layer(axum::middleware::from_fn(web::local_only))
         .with_state(pool)
 }

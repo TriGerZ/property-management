@@ -70,6 +70,7 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       }
       await leaseField("start_on").fill("2024-05-01");
       await leaseField("end_on").fill("2024-05-31");
+      await leaseField("tracking_mode").selectOption("start");
       await wizard.getByRole("button", { name: "Continuer" }).click();
       await leaseField("rent").fill("750");
       await leaseField("charges").fill("50");

@@ -29,7 +29,18 @@ if (form) {
     fields.start_on.max = max;
     fields.end_on.min = [min, fields.start_on.value].sort().at(-1);
     fields.end_on.max = max;
-    fields.end_on.required = max !== "";
+    fields.end_on.required = max !== "" || fields.archived?.value === "yes";
+    if (fields.tracking_start_on) {
+      fields.tracking_start_on.min = fields.start_on.value;
+      fields.tracking_start_on.max = fields.end_on.value;
+      const mode = fields.tracking_mode.value;
+      const cutoff = fields.tracking_start_on.value;
+      const oldLease = fields.start_on.value && fields.start_on.value.slice(0, 7) < form.dataset.today.slice(0, 7);
+      const needsChoice = mode === "" && !cutoff && fields.archived.value !== "yes" && oldLease;
+      fields.tracking_mode.setCustomValidity(needsChoice ? "Choisissez le début du suivi financier." : "");
+      fields.tracking_start_on.required = mode === "date";
+      fields.tracking_start_on.setCustomValidity(mode === "start" && cutoff ? "Effacez la date ou choisissez un suivi à partir de cette date." : "");
+    }
     fields.free_window.setCustomValidity(chosen ? "" : "Choisissez une période disponible.");
     const [rent, charges] = amountFields.map(field => {
       const amount = cents(field.value);
@@ -72,7 +83,11 @@ if (form) {
       for (const field of form.querySelectorAll("label input, select")) {
         if (field === fields.free_window || field.closest("#qualifying-share-label")?.hidden) continue;
         const line = document.createElement("p");
-        const value = field.selectedOptions?.[0]?.textContent ?? field.value;
+        if (field === fields.tracking_start_on && !field.value) continue;
+        const value = field === fields.tracking_mode && !field.value
+          ? (fields.tracking_start_on.value ? "À partir de la date choisie"
+            : fields.archived.value === "yes" ? "Aucun · historique inconnu" : "Depuis le début du bail")
+          : field.selectedOptions?.[0]?.textContent ?? field.value;
         line.textContent = field.labels[0].firstChild.textContent + " · " + (value || "—");
         review.append(line);
       }
@@ -135,6 +150,9 @@ if (form) {
   show(Number(form.dataset.initialStep) || 0, false);
   document.querySelector("#lease-error")?.focus();
 }
+
+// Focus the server-rendered error summary after a rejected form.
+document.querySelector("#form-error")?.focus();
 
 // The server still validates all facts and rejects unrecognized keys. JS
 // only reduces irrelevant questions; no-JS users can review and save them.

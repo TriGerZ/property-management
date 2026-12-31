@@ -1,0 +1,394 @@
+//! Recover known form submissions without changing error status or write guards.
+use super::{
+    AppError, Form, Html, PageQuery, PgPool, Result, State, Template, compliance,
+    render_with_form_draft,
+};
+use axum::{
+    body::{Body, to_bytes},
+    extract::{FromRequest, Request},
+    http::{StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use std::{borrow::Borrow, collections::BTreeMap};
+
+// The original handler deserializes and validates the exact same request.
+const FORM_LIMIT: usize = 2 * 1024 * 1024;
+const DRAFT_VALUE_LIMIT: usize = 1024;
+
+#[derive(Clone, Copy)]
+pub(super) struct ErrorMessage(pub &'static str);
+
+#[derive(Default)]
+pub(super) struct Draft {
+    pub message: &'static str,
+    pub uncertain: bool,
+    kind: &'static str,
+    id: i64,
+    pub back: String,
+    values: BTreeMap<String, String>,
+}
+impl Draft {
+    #[cfg(test)]
+    pub(super) fn test_reconciliation(id: i64) -> Self {
+        Target::Reconciliation(id).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("resolved_on".into(), "2024-01-01".into()),
+                ("note".into(), "FICTIVE NOTE".into()),
+            ]),
+        )
+    }
+
+    pub fn active(&self) -> bool {
+        !self.message.is_empty()
+    }
+    pub fn matches(&self, kind: &str, id: impl Borrow<i64>) -> bool {
+        self.kind == kind && self.id == *id.borrow()
+    }
+    pub fn value(&self, name: &str, fallback: impl ToString) -> String {
+        self.values
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| fallback.to_string())
+    }
+    pub fn scoped(
+        &self,
+        kind: &str,
+        id: impl Borrow<i64>,
+        name: &str,
+        fallback: impl ToString,
+    ) -> String {
+        if self.matches(kind, id) {
+            self.value(name, fallback)
+        } else {
+            fallback.to_string()
+        }
+    }
+    pub fn partial(&self, id: impl Borrow<i64>, start: impl ToString, end: impl ToString) -> bool {
+        self.matches("partial", id)
+            && self.value("start", "") == start.to_string()
+            && self.value("end", "") == end.to_string()
+    }
+    pub fn partial_proposal(
+        &self,
+        id: impl Borrow<i64>,
+        start: impl ToString,
+        end: impl ToString,
+        proposed: impl Borrow<bool>,
+        version: &str,
+    ) -> bool {
+        let expected = if *proposed.borrow() { version } else { "" };
+        self.partial(id, start, end) && self.value("proposal_revision", "") == expected
+    }
+    pub fn correction(&self, id: impl Borrow<i64>, revision: impl Borrow<i64>, kind: &str) -> bool {
+        // Never reapply values from a stale revision to a fresh revision.
+        self.matches("correction", id)
+            && self.value("revision", "") == revision.borrow().to_string()
+            && self.value("kind", "") == kind
+    }
+    pub fn retained(
+        &self,
+        name: &str,
+        fallback: impl ToString,
+        applicable: impl Borrow<bool>,
+    ) -> String {
+        if *applicable.borrow() {
+            self.value(name, fallback)
+        } else {
+            fallback.to_string()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Settings,
+    Property,
+    Payment,
+    Partial,
+    Review(i64),
+    Correction(i64),
+    Identity(i64),
+    Request(i64),
+    Reconciliation(i64),
+    Receipt(i64),
+    PaymentReceipt(i64),
+    PartialDelivery(i64),
+}
+
+fn rent_path(id: i64) -> String {
+    if id > 0 {
+        format!("/rent/{id}")
+    } else {
+        "/rent".into()
+    }
+}
+
+impl Target {
+    fn parse(path: &str) -> Option<Self> {
+        let id = |s: &str| s.parse::<i64>().ok().filter(|n| *n > 0);
+        match path.split('/').collect::<Vec<_>>().as_slice() {
+            ["", "settings"] => Some(Self::Settings),
+            ["", "properties"] => Some(Self::Property),
+            ["", "payments"] => Some(Self::Payment),
+            ["", "partial"] => Some(Self::Partial),
+            ["", "leases", n, "review"] => Some(Self::Review(id(n)?)),
+            ["", "payments", n, "corrections"] => Some(Self::Correction(id(n)?)),
+            ["", "rent", n, "identity"] => Some(Self::Identity(id(n)?)),
+            ["", "rent", n, "request"] => Some(Self::Request(id(n)?)),
+            ["", "rent", n, "reconciliation"] => Some(Self::Reconciliation(id(n)?)),
+            ["", "receipts", n] => Some(Self::Receipt(id(n)?)),
+            ["", "payment-receipts", n] => Some(Self::PaymentReceipt(id(n)?)),
+            ["", "payment-receipts", n, "delivery"] => Some(Self::PartialDelivery(id(n)?)),
+            _ => None,
+        }
+    }
+    fn draft(self, message: &'static str, mut values: BTreeMap<String, String>) -> Draft {
+        // Existing server-owned controls access these values; unknown keys never render.
+        values.retain(|key, value| key.len() <= 100 && value.len() <= DRAFT_VALUE_LIMIT);
+        let numeric = |key: &str| {
+            values
+                .get(key)
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|n| *n >= 0)
+        };
+        let (kind, id, back) = match self {
+            Self::Settings => ("settings", 0, "/settings".into()),
+            Self::Property => {
+                let n = numeric("id").unwrap_or(-1);
+                (
+                    "property",
+                    n,
+                    if n == 0 {
+                        "/properties/new".into()
+                    } else if n < 0 {
+                        "/properties".into()
+                    } else {
+                        format!("/properties/{n}/edit")
+                    },
+                )
+            }
+            Self::Payment => {
+                let n = numeric("due_id").unwrap_or(0);
+                ("payment", n, rent_path(n))
+            }
+            Self::Partial => ("partial", numeric("lease_id").unwrap_or(0), "/rent".into()),
+            Self::Review(n) => ("review", n, format!("/leases/{n}/review")),
+            Self::Correction(n) => ("correction", n, rent_path(numeric("due_id").unwrap_or(0))),
+            Self::Identity(n) => ("identity", n, rent_path(n)),
+            Self::Request(n) => ("request", n, rent_path(n)),
+            Self::Reconciliation(n) => ("reconciliation", n, rent_path(n)),
+            Self::Receipt(n) => ("receipt", n, rent_path(n)),
+            Self::PaymentReceipt(n) => ("payment_receipt", n, "/rent".into()),
+            Self::PartialDelivery(n) => ("partial_delivery", n, "/rent".into()),
+        };
+        Draft {
+            message,
+            uncertain: false,
+            kind,
+            id,
+            back,
+            values,
+        }
+    }
+    async fn restore(self, pool: PgPool, mut draft: Draft) -> Result<Html<String>> {
+        if matches!(self, Self::Property) && draft.id < 0 {
+            return Err(AppError::Missing);
+        }
+        let section = match self {
+            Self::Settings => "settings",
+            Self::Property if draft.id == 0 => "properties/new",
+            Self::Property => "edit",
+            Self::Partial => "rent",
+            Self::Review(n) => return compliance::review_with_draft(pool, n, draft).await,
+            _ => "due",
+        };
+        let property = (section == "edit").then_some(draft.id);
+        let due_id = match self {
+            Self::Payment
+            | Self::Identity(_)
+            | Self::Request(_)
+            | Self::Reconciliation(_)
+            | Self::Receipt(_) => Some(draft.id),
+            Self::Correction(_) => draft
+                .values
+                .get("due_id")
+                .and_then(|v| v.parse::<i64>().ok()),
+            Self::PaymentReceipt(n) | Self::PartialDelivery(n) => {
+                let due: i64 = sqlx::query_scalar(
+                    "SELECT due_id FROM payment_receipt_ledger WHERE payment_id=$1 AND (NOT $2 OR receipt_issued)",
+                )
+                .bind(n)
+                .bind(matches!(self, Self::PartialDelivery(_)))
+                .fetch_one(&pool)
+                .await?;
+                draft.back = if matches!(self, Self::PartialDelivery(_)) {
+                    format!("/rent/{due}#payment-delivery-{n}")
+                } else {
+                    rent_path(due)
+                };
+                Some(due)
+            }
+            _ => None,
+        };
+        if section == "due" && due_id.is_none_or(|id| id <= 0) {
+            return Err(AppError::Missing);
+        }
+        render_with_form_draft(pool, section, property, due_id, PageQuery::default(), draft).await
+    }
+}
+
+#[derive(Template)]
+#[template(path = "form-failure.html")]
+struct FailurePage {
+    draft: Draft,
+}
+
+pub async fn recover_forms(State(pool): State<PgPool>, request: Request, next: Next) -> Response {
+    let target = if request.method() == axum::http::Method::POST {
+        Target::parse(request.uri().path())
+    } else {
+        None
+    };
+    let Some(target) = target else {
+        return next.run(request).await;
+    };
+    if !request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(';').next() == Some("application/x-www-form-urlencoded"))
+    {
+        return next.run(request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = to_bytes(body, FORM_LIMIT).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let response = next
+        .run(Request::from_parts(parts, Body::from(bytes.clone())))
+        .await;
+    let status = response.status();
+    if !matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::CONFLICT
+            | StatusCode::UNPROCESSABLE_ENTITY
+            | StatusCode::NOT_FOUND
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::INTERNAL_SERVER_ERROR
+    ) {
+        return response;
+    }
+    if response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html"))
+    {
+        return response;
+    }
+    let copy = Request::builder()
+        .method(axum::http::Method::POST)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(bytes))
+        .expect("known valid request");
+    let values = Form::<BTreeMap<String, String>>::from_request(copy, &())
+        .await
+        .map(|Form(v)| v)
+        .unwrap_or_default();
+    let message = response.extensions().get::<ErrorMessage>().map(|v| v.0).unwrap_or("Vérifiez les champs saisis, notamment les dates, les montants et les choix obligatoires.");
+    let draft = target.draft(message, values);
+    // A lost connection at commit time can leave the mutation outcome unknown.
+    // Do not invite a replay or preserve inputs as a ready-to-submit form.
+    if status.is_server_error() {
+        let uncertain = Draft {
+            message: "Impossible de confirmer le résultat. Rechargez les données enregistrées et vérifiez le résultat avant de réessayer.",
+            uncertain: true,
+            back: draft.back,
+            ..Draft::default()
+        };
+        return match (FailurePage { draft: uncertain }).render() {
+            Ok(html) => (status, Html(html)).into_response(),
+            Err(_) => response,
+        };
+    }
+    let fallback = Draft {
+        message: draft.message,
+        back: draft.back.clone(),
+        ..Draft::default()
+    };
+    match target.restore(pool, draft).await {
+        Ok(html) => (status, html).into_response(),
+        Err(_) => match (FailurePage { draft: fallback }).render() {
+            Ok(html) => (status, Html(html)).into_response(),
+            Err(_) => response,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_is_scoped_to_the_original_form_target_and_revision() {
+        let values = BTreeMap::from([
+            ("due_id".into(), "12".into()),
+            ("revision".into(), "3".into()),
+            ("kind".into(), "correct".into()),
+            ("amount".into(), "invalide".into()),
+        ]);
+        let draft = Target::Correction(7).draft("Saisie invalide", values);
+        assert_eq!(draft.back, "/rent/12");
+        assert!(draft.correction(7_i64, 3_i64, "correct"));
+        assert!(!draft.correction(7_i64, 4_i64, "correct"));
+        assert!(!draft.correction(7_i64, 3_i64, "reverse"));
+        assert_eq!(draft.scoped("payment", 7_i64, "amount", "900"), "900");
+        assert_eq!(
+            draft.retained("amount", "900", draft.correction(7_i64, 3_i64, "correct")),
+            "invalide"
+        );
+    }
+
+    #[test]
+    fn partial_recovery_never_reuses_stale_proposal_values() {
+        let fields = |revision: &str| {
+            Target::Partial.draft(
+                "Saisie invalide",
+                BTreeMap::from([
+                    ("lease_id".into(), "7".into()),
+                    ("start".into(), "2024-01-15".into()),
+                    ("end".into(), "2024-01-31".into()),
+                    ("proposal_revision".into(), revision.into()),
+                ]),
+            )
+        };
+        let matching = |draft: &Draft, proposed: bool, version: &str| {
+            draft.partial_proposal(7_i64, "2024-01-15", "2024-01-31", proposed, version)
+        };
+        assert!(matching(&fields("12"), true, "12"));
+        assert!(!matching(&fields("12"), true, "13"));
+        assert!(!matching(&fields("12"), false, "13"));
+        assert!(!matching(&fields(""), true, "13"));
+        assert!(matching(&fields(""), false, "13"));
+    }
+
+    #[test]
+    fn canonical_destinations_and_bounded_values() {
+        let draft = Target::Property.draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("id".into(), "https://bad.invalid".into()),
+                ("label".into(), "x".repeat(DRAFT_VALUE_LIMIT + 1)),
+            ]),
+        );
+        assert_eq!(draft.back, "/properties");
+        assert_eq!(draft.value("label", ""), "");
+        assert!(Target::parse("/leases/3/review").is_some());
+        assert!(Target::parse("/leases/0/review").is_none());
+        assert!(Target::parse("/leases").is_none());
+        assert!(Target::parse("/rent/12/reconciliation").is_some());
+    }
+}
