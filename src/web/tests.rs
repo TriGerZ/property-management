@@ -737,7 +737,7 @@ async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
     for form in forms {
         assert!(matches!(
             save_lease(&pool, &form).await,
-            Err(AppError::Invalid(_))
+            Err(LeaseSaveError::Validation(AppError::Invalid(_), _) | LeaseSaveError::Other(AppError::Invalid(_)))
         ));
     }
 }

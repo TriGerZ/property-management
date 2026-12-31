@@ -15,7 +15,8 @@
 
 {% if !occupied_periods.is_empty() %}
 <div class="lease-availability"><h4>Périodes déjà occupées</h4>
-<ul>{% for period in occupied_periods %}<li>{{ period.label() }}</li>{% endfor %}</ul></div>
+<ul>{% for period in occupied_periods %}<li>{{ period.label() }}</li>{% endfor %}</ul>
+{% if self.has_open_lease() %}<p>Une location n’a pas de fin renseignée : seules les périodes antérieures restent disponibles. Pour créer une nouvelle location après celle-ci, <a href="/properties/{{ property.id }}/leases">renseignez sa date de fin dans les locations</a> si le locataire est parti.</p>{% endif %}</div>
 {% endif %}
 <label {% if occupied_periods.is_empty() %}hidden{% endif %}>Période disponible<select name="free_window" aria-describedby="lease-date-help" required>
 <option value="" {% if selected == 0 %}selected{% endif %}>Choisir une période disponible</option>
@@ -23,6 +24,7 @@
 <option value="{{ loop.index }}" data-min="{{ window.min() }}" data-max="{{ window.max() }}" {% if selected == loop.index %}selected{% endif %}>{{ window.label() }}</option>
 {% endfor %}
 </select></label>
+<noscript><p>Choisissez une période disponible et saisissez les dates correspondantes. Les dates seront vérifiées à l’enregistrement.</p></noscript>
 <p id="lease-date-help">{% if !occupied_periods.is_empty() %}Choisissez une période disponible avant de saisir les dates. Si elle est limitée, une date de fin est obligatoire.{% else %}La date de fin est facultative.{% endif %}</p>
 {% if availability.is_empty() %}<p>Aucune période disponible. Vérifiez les dates des locations existantes.</p>{% endif %}
 <div class="fields"><label>Début du bail<input type="date" name="start_on" value="{{ l.start_on }}" aria-describedby="lease-date-help" required></label>

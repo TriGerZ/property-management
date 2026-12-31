@@ -183,64 +183,79 @@ impl LeaseForm {
         self.tenant_postal_address.as_deref().unwrap_or_default()
     }
 }
+#[derive(Clone, Copy, Debug)]
+enum LeaseStep {
+    Tenants = 0,
+    Dates = 1,
+    Financial = 2,
+}
+
+#[derive(Debug)]
+enum LeaseSaveError {
+    Validation(AppError, LeaseStep),
+    Other(AppError),
+}
+impl From<AppError> for LeaseSaveError {
+    fn from(error: AppError) -> Self {
+        Self::Other(error)
+    }
+}
+impl From<sqlx::Error> for LeaseSaveError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Other(error.into())
+    }
+}
+fn at_step<T>(result: Result<T>, step: LeaseStep) -> std::result::Result<T, LeaseSaveError> {
+    result.map_err(|error| LeaseSaveError::Validation(error, step))
+}
+
 pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Result<Response> {
     let (message, step) = match save_lease(&pool, &f).await {
         Ok(None) => return Ok(property_url(f.property_id, "leases").into_response()),
         Ok(Some(period)) => (format!(
             "Impossible d’enregistrer ce bail : une location occupe déjà la période {}. Choisissez une période disponible ou renseignez la fin du bail précédent si le locataire est parti.",
             period.label()
-        ), 1),
-        Err(AppError::Invalid(message)) if f.property_id > 0 && f.id >= 0 => {
-            let step = if message.contains("Date") || message.contains("dates") || message.contains("fin précède") || message.contains("Type de bail") {
-                1
-            } else {
-                0
-            };
-            (message.to_owned(), step)
-        }
-        Err(error) => return Err(error),
+        ), LeaseStep::Dates),
+        Err(LeaseSaveError::Validation(AppError::Invalid(message), step)) if f.property_id > 0 && f.id >= 0 => (message.to_owned(), step),
+        Err(LeaseSaveError::Validation(error, _) | LeaseSaveError::Other(error)) => return Err(error),
     };
     let id = f.property_id;
     let q = PageQuery { edit: (f.id > 0).then_some(f.id), ..PageQuery::default() };
-    let html = render_with_draft(pool, "lease", Some(id), None, q, Some((f, message, step))).await?;
+    let html = render_with_draft(pool, "lease", Some(id), None, q, Some((f, message, step as usize))).await?;
     Ok((StatusCode::BAD_REQUEST, html).into_response())
 }
 
-async fn save_lease(pool: &PgPool, f: &LeaseForm) -> Result<Option<OccupiedPeriod>> {
-    let rent = cents(&f.rent)?;
-    let charges = cents(&f.charges)?;
-    check_due(rent, charges)?;
-    let tenant_name = required(&f.tenant_name)?;
-    let deposit = cents(&f.deposit)?;
+async fn save_lease(pool: &PgPool, f: &LeaseForm) -> std::result::Result<Option<OccupiedPeriod>, LeaseSaveError> {
+    let rent = at_step(cents(&f.rent), LeaseStep::Financial)?;
+    let charges = at_step(cents(&f.charges), LeaseStep::Financial)?;
+    at_step(check_due(rent, charges), LeaseStep::Financial)?;
+    let tenant_name = at_step(required(&f.tenant_name), LeaseStep::Tenants)?;
+    let deposit = at_step(cents(&f.deposit), LeaseStep::Financial)?;
     if f.id < 0 || f.property_id <= 0 {
-        return Err(AppError::Invalid("Bien ou bail invalide"));
+        return Err(AppError::Invalid("Bien ou bail invalide").into());
     }
     if !matches!(f.kind.as_str(), "empty" | "furnished" | "other") {
-        return Err(AppError::Invalid("Type de bail invalide"));
+        return Err(LeaseSaveError::Validation(AppError::Invalid("Type de bail invalide"), LeaseStep::Dates));
     }
-    let charge_type = valid_charge_type(&f.charge_type)?;
+    let charge_type = at_step(valid_charge_type(&f.charge_type), LeaseStep::Financial)?;
     let due_day = f.due_day.parse::<i32>()
         .ok().filter(|day| (1..=31).contains(day))
-        .ok_or(AppError::Invalid("Jour d’échéance invalide"))?;
-    let tenant_email = bounded_text(&f.tenant_email, 254)?;
-    let tenant_postal_address = f
-        .tenant_postal_address
-        .as_deref()
-        .map(|address| bounded_text(address, 200))
-        .transpose()?;
+        .ok_or(LeaseSaveError::Validation(AppError::Invalid("Jour d’échéance invalide"), LeaseStep::Financial))?;
+    let tenant_email = at_step(bounded_text(&f.tenant_email, 254), LeaseStep::Tenants)?;
+    let tenant_postal_address = at_step(f.tenant_postal_address.as_deref().map(|address| bounded_text(address, 200)).transpose(), LeaseStep::Tenants)?;
     let start = f.start_on.parse::<NaiveDate>()
-        .map_err(|_| AppError::Invalid("Date de début invalide."))?;
+        .map_err(|_| LeaseSaveError::Validation(AppError::Invalid("Date de début invalide."), LeaseStep::Dates))?;
     let end = if f.end_on.is_empty() {
         None
     } else {
         Some(
             f.end_on
                 .parse::<NaiveDate>()
-                .map_err(|_| AppError::Invalid("Date de fin invalide"))?,
+                .map_err(|_| LeaseSaveError::Validation(AppError::Invalid("Date de fin invalide"), LeaseStep::Dates))?,
         )
     };
     if end.is_some_and(|e| e < start) {
-        return Err(AppError::Invalid("La fin précède le début du bail."));
+        return Err(LeaseSaveError::Validation(AppError::Invalid("La fin précède le début du bail."), LeaseStep::Dates));
     }
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT id FROM properties WHERE id=$1 FOR UPDATE")
@@ -288,9 +303,7 @@ async fn save_lease(pool: &PgPool, f: &LeaseForm) -> Result<Option<OccupiedPerio
         .bind(tenant_postal_address)
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or(AppError::Invalid(
-            "Ces dates excluent une échéance existante.",
-        ))?;
+        .ok_or(LeaseSaveError::Validation(AppError::Invalid("Ces dates excluent une échéance existante."), LeaseStep::Dates))?;
     insert_months(&mut tx, Some(lease_id)).await?;
     tx.commit().await?;
     Ok(None)
@@ -437,6 +450,10 @@ impl Page {
 
     fn lease_error(&self) -> &str {
         self.lease_draft.as_ref().map_or("", |(_, message, _)| message.as_str())
+    }
+
+    fn has_open_lease(&self) -> bool {
+        self.occupied_periods.iter().any(|period| period.end_on.is_none())
     }
 
     fn lease_step(&self) -> usize {
