@@ -3,16 +3,27 @@
 set -euo pipefail
 umask 077
 command -v gpg >/dev/null || { echo 'GnuPG (gpg) is required for the encrypted recovery fixture.' >&2; exit 1; }
-[[ $# == 3 && -s "$1" && -s "$2" && "$3" =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ $# == 4 && -s "$1" && -s "$2" && "$3" =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ "$4" == property-management:ci || "$4" == property-management:demo ]]
 sandbox=$(mktemp -d)
 legacy_project="pm-test-legacy-$(openssl rand -hex 12)"
 legacy=''
 recovered=''
-cleanup() {
+recovery_app=''
+discard_fixture() {
+  [[ -z "$recovery_app" ]] || docker rm -f "$recovery_app" >/dev/null
+  recovery_app=''
   [[ -z "$legacy" ]] || docker rm -fv "$legacy" >/dev/null
+  legacy=''
   if [[ "$recovered" =~ ^pm-recovered-[a-f0-9]{24}$ ]]; then
     docker compose -p "$recovered" -f compose.yml down -v >/dev/null
   fi
+  recovered=''
+}
+cleanup() {
+  local status=$?
+  if (( status != 0 )) && [[ -n "$recovery_app" ]]; then docker logs "$recovery_app" >&2 || true; fi
+  discard_fixture
   rm -rf -- "$sandbox"
 }
 trap cleanup EXIT
@@ -24,15 +35,22 @@ export BACKUP_RECIPIENT POSTGRES_ADMIN_PASSWORD POSTGRES_PASSWORD
 BACKUP_RECIPIENT=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="fpr" {print $10; exit}')
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
 POSTGRES_ADMIN_PASSWORD=$(openssl rand -hex 32)
-legacy=$(docker run --pull=never --detach --rm --network none --tmpfs /var/lib/postgresql \
-  --label "com.docker.compose.project=$legacy_project" --label com.docker.compose.service=db \
-  --env POSTGRES_DB=property_management --env POSTGRES_USER=property_manager \
-  --env "POSTGRES_PASSWORD=$POSTGRES_PASSWORD" --env "PGPASSWORD=$POSTGRES_PASSWORD" \
-  --env 'POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256' "$3")
-for _ in {1..60}; do
-  if docker exec "$legacy" pg_isready -h 127.0.0.1 -U property_manager -d property_management >/dev/null; then break; fi
-  sleep 1
-done
+legacy_sql() {
+  docker exec -i "$legacy" psql -XqAtw -h 127.0.0.1 -U property_manager -d property_management -v ON_ERROR_STOP=1 "$@"
+}
+start_legacy() {
+  legacy=$(docker run --pull=never --detach --rm --network none --tmpfs /var/lib/postgresql \
+    --label "com.docker.compose.project=$legacy_project" --label com.docker.compose.service=db \
+    --env POSTGRES_DB=property_management --env POSTGRES_USER=property_manager \
+    --env "POSTGRES_PASSWORD=$POSTGRES_PASSWORD" --env "PGPASSWORD=$POSTGRES_PASSWORD" \
+    --env 'POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256' "$1")
+  for _ in {1..60}; do
+    if docker exec "$legacy" pg_isready -h 127.0.0.1 -U property_manager -d property_management >/dev/null; then break; fi
+    sleep 1
+  done
+  [[ "$(legacy_sql -c 'SELECT current_database()')" == property_management ]]
+}
+start_legacy "$3"
 docker exec -i "$legacy" pg_restore -w -h 127.0.0.1 -U property_manager -d property_management \
   --single-transaction --exit-on-error --no-owner --no-acl < "$1"
 op=(bash scripts/portfolio-backup.sh)
@@ -61,3 +79,137 @@ archive2=$("${op[@]}" save "$recovered")
 "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/unchanged"
 cmp "$2" "$sandbox/unchanged"
 echo 'Encrypted legacy upgrade and restricted-owner backup passed without changing the source.'
+
+# Reuse a real PDF from the synthetic current fixture to exercise a historical
+# archive without inventing a new receipt during migration.
+archive_hex=$(legacy_sql -c "SELECT encode(pdf,'hex') FROM receipts ORDER BY due_id LIMIT 1")
+[[ "$archive_hex" =~ ^[[:xdigit:]]+$ ]]
+discard_fixture
+
+# True early releases differed in schema as well as owner rights. Populate
+# their exact migration files and SQLx SHA-384 ledger, then run the packaged app
+# to apply all later migrations to the restored database.
+for version in 1 2 3; do
+  legacy_project="pm-test-legacy-$(openssl rand -hex 12)"
+  start_legacy "$3"
+  legacy_sql <<'SQL'
+CREATE TABLE _sqlx_migrations (
+    version bigint PRIMARY KEY,
+    description text NOT NULL,
+    installed_on timestamptz NOT NULL DEFAULT now(),
+    success boolean NOT NULL,
+    checksum bytea NOT NULL,
+    execution_time bigint NOT NULL
+);
+SQL
+  for migration in 1 2 3; do
+    (( migration <= version )) || break
+    file=$(printf 'migrations/%04d_' "$migration")
+    matches=("$file"*.sql)
+    [[ ${#matches[@]} == 1 && -f "${matches[0]}" ]]
+    file=${matches[0]}
+    description=${file##*/}
+    description=${description#*_}
+    description=${description%.sql}
+    description=${description//_/ }
+    [[ "$description" =~ ^[a-zA-Z0-9\ ]+$ ]]
+    checksum=$(openssl dgst -sha384 -r "$file" | awk '{print $1}')
+    [[ "$checksum" =~ ^[[:xdigit:]]{96}$ ]]
+    {
+      printf 'BEGIN;\n'
+      cat "$file"
+      printf "\nINSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES (%s,'%s',true,decode('%s','hex'),0);\nCOMMIT;\n" "$migration" "$description" "$checksum"
+    } | legacy_sql
+    case "$migration" in
+      1)
+        legacy_sql <<SQL
+INSERT INTO properties(label,address,landlord_name,ownership)
+VALUES('Historical fixture','Fictional address','Fictional owner','personal');
+INSERT INTO leases(property_id,tenant_name,bank_reference,start_on,end_on,rent_cents,charges_cents)
+VALUES(1,'Fictional tenant','EARLY-LEASE','2024-01-01','2024-01-31',10000,500);
+INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents)
+VALUES(1,'2024-01-01','2024-01-31','2024-01-05',10000,500);
+INSERT INTO payments(due_id,external_reference,received_on,amount_cents)
+VALUES(1,'EARLY-CREDIT','2024-01-05',10500);
+INSERT INTO receipts(due_id,issued_on,pdf)
+VALUES(1,'2024-01-05',decode('$archive_hex','hex'));
+SQL
+        ;;
+      2)
+        legacy_sql -c "INSERT INTO landlord(name,address,email,phone) VALUES('Fictional profile','Fictional address','','')"
+        ;;
+      3)
+        legacy_sql -c "UPDATE landlord SET receipt_city='Fictional city'"
+        ;;
+    esac
+  done
+
+  "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/early-before"
+  grep -q '^receipts|1|' "$sandbox/early-before"
+  if (( version >= 2 )); then
+    grep -q '^landlord|1|' "$sandbox/early-before"
+  else
+    if grep -q '^landlord|' "$sandbox/early-before"; then echo 'Inventoried a table before its migration.' >&2; exit 1; fi
+  fi
+  if grep -q '^payment_receipts|' "$sandbox/early-before"; then echo 'Inventoried payment receipts before migration 4.' >&2; exit 1; fi
+
+  archive=$("${op[@]}" save "$legacy_project" --legacy)
+  recovered=$("${op[@]}" restore "$archive")
+  [[ "$recovered" =~ ^pm-recovered-[a-f0-9]{24}$ ]]
+  "${op[@]}" inventory "$recovered" > "$sandbox/early-after"
+  cmp "$sandbox/early-before" "$sandbox/early-after"
+
+  expected_hash=$(legacy_sql -c "SELECT encode(sha256(pdf),'hex') FROM receipts WHERE due_id=1")
+  recovery_app=$(docker run --pull=never --detach \
+    --network "${recovered}_default" --publish 127.0.0.1::8080 \
+    --env "DATABASE_URL=postgresql://property_manager:$POSTGRES_PASSWORD@db:5432/property_management" \
+    --env BIND_ADDR=0.0.0.0:8080 "$4")
+  base="http://$(docker port "$recovery_app" 8080/tcp)"
+  [[ "$base" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+  for _ in {1..60}; do
+    if curl --noproxy '*' -fsS --max-time 2 "$base/readyz" >/dev/null 2>&1; then break; fi
+    sleep 1
+  done
+  curl --noproxy '*' -fsS --max-time 10 "$base/readyz" >/dev/null
+  curl --noproxy '*' -fsS --max-time 10 "$base/receipts/1" -o "$sandbox/early.pdf"
+  [[ "$(openssl dgst -sha256 -r "$sandbox/early.pdf" | awk '{print $1}')" == "$expected_hash" ]]
+
+  target=$(docker compose -p "$recovered" -f compose.yml ps -q db)
+  actual=$(docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 <<'SQL'
+SELECT count(*) FROM _sqlx_migrations WHERE success;
+SELECT external_reference,amount_cents FROM payments WHERE id=1;
+SELECT tenant_name FROM leases WHERE id=1;
+SQL
+  )
+  migration_count=$(find migrations -name '*.sql' | wc -l | tr -d '[:space:]')
+  [[ "$actual" == "$migration_count"$'\nEARLY-CREDIT|10500\nFictional tenant' ]]
+  "${op[@]}" inventory "$recovered" > "$sandbox/early-upgraded"
+  grep -q '^payment_receipts|0|' "$sandbox/early-upgraded"
+  "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/early-source-after"
+  cmp "$sandbox/early-before" "$sandbox/early-source-after"
+
+  # A missing expected table is corruption, not an earlier release. A failed
+  # or unknown ledger also must never be treated as an inventory of that release.
+  legacy_sql -c 'ALTER TABLE receipts RENAME TO missing_receipts'
+  if "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/invalid" 2>&1; then
+    echo 'Incomplete table inventory accepted.' >&2; exit 1
+  fi
+  grep -Fq 'Public tables do not match' "$sandbox/invalid"
+  legacy_sql -c 'ALTER TABLE missing_receipts RENAME TO receipts'
+  legacy_sql -c 'UPDATE _sqlx_migrations SET success=false WHERE version=1'
+  if "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/invalid" 2>&1; then
+    echo 'Invalid migration ledger accepted.' >&2; exit 1
+  fi
+  grep -Fq 'Unsupported or incomplete migration ledger' "$sandbox/invalid"
+  legacy_sql -c 'UPDATE _sqlx_migrations SET success=true WHERE version=1'
+  legacy_sql -c 'CREATE TABLE unexpected_table(id integer)'
+  if "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/invalid" 2>&1; then
+    echo 'Unexpected table silently omitted.' >&2; exit 1
+  fi
+  grep -Fq 'Public tables do not match' "$sandbox/invalid"
+  legacy_sql -c 'DROP TABLE unexpected_table'
+  "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/early-source-final"
+  cmp "$sandbox/early-before" "$sandbox/early-source-final"
+  discard_fixture
+  echo "Encrypted schema $version backup, verified restore and packaged app migration passed."
+done
