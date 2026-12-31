@@ -62,7 +62,15 @@ case "${1:-}" in
     [[ $# == 2 && "$2" == /* && -s "$2" ]] || die "Usage: $0 restore /absolute/path/to/trusted.dump.gpg"
     command -v gpg >/dev/null || die 'Install GnuPG (gpg) to verify and restore backups.'
     # Verify the whole encrypted stream before creating any database. Never write plaintext to disk.
-    gpg --no-auto-key-retrieve --decrypt -- "$2" >/dev/null || die 'Archive verification failed; no target created.'
+    status_file=$(mktemp)
+    trap 'rm -f -- "$status_file"' EXIT
+    # Some incomplete inputs yield no plaintext without a nonzero GnuPG exit.
+    # Require both its positive decryption status and the PostgreSQL custom archive signature.
+    signature=$(gpg --status-fd 3 --no-auto-key-retrieve --decrypt -- "$2" 3>"$status_file" |
+      { head -c 5; cat >/dev/null; }) || die 'Archive verification failed; no target created.'
+    if [[ "$signature" != PGDMP ]] || ! grep -Fxq '[GNUPG:] DECRYPTION_OKAY' "$status_file"; then
+      die 'No complete encrypted PostgreSQL archive found; no target created.'
+    fi
     # No target argument: never restore into a pre-existing project or volume.
     project="pm-recovered-$(openssl rand -hex 12)"
     [[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project")" ]] || die 'Project collision.'
