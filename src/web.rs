@@ -273,6 +273,8 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
     let rent = cents(&f.rent)?;
     let charges = cents(&f.charges)?;
     check_due(rent, charges)?;
+    let tenant_name = required(&f.tenant_name)?;
+    let deposit = cents(&f.deposit)?;
     let end = if f.end_on.is_empty() {
         None
     } else {
@@ -316,7 +318,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
     };
     let lease_id: i64 = sqlx::query_scalar(statement)
         .bind(f.property_id)
-        .bind(required(&f.tenant_name)?)
+        .bind(tenant_name)
         .bind(f.tenant_email)
         .bind(f.kind)
         .bind(f.start_on)
@@ -325,7 +327,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
         .bind(charges)
         .bind(f.charge_type)
         .bind(f.due_day)
-        .bind(cents(&f.deposit)?)
+        .bind(deposit)
         .bind(f.id)
         .bind(f.tenant_postal_address.as_deref().map(str::trim))
         .fetch_optional(&mut *tx)
@@ -471,6 +473,53 @@ impl Due {
         }
     }
 }
+struct RentSummary {
+    tasks: Vec<Due>,
+    expected: i64,
+    received: i64,
+    remaining: i64,
+}
+
+fn summarize_dues(
+    dues: &mut Vec<Due>,
+    section: &str,
+    month_start: NaiveDate,
+    month_selected: bool,
+    filter: &str,
+    today: &NaiveDate,
+) -> RentSummary {
+    // Global actions always use the complete ledger, independently of the visible month.
+    let tasks: Vec<Due> = if section.is_empty() {
+        dues.iter()
+            .filter(|d| d.needs_action(today))
+            .cloned()
+            .collect()
+    } else {
+        vec![]
+    };
+    let month_rows = dues
+        .iter()
+        .filter(|d| d.period_start.with_day(1) == Some(month_start));
+    let (mut expected, mut received, mut remaining) = (0, 0, 0);
+    for d in month_rows {
+        expected += d.expected;
+        received += d.paid;
+        remaining += d.balance().max(0);
+    }
+    if section.is_empty() || (section == "rent" && month_selected) {
+        dues.retain(|d| d.period_start.with_day(1) == Some(month_start));
+    }
+    if section == "rent" {
+        dues.retain(|d| d.matches_filter(filter, today));
+    }
+    RentSummary {
+        tasks,
+        expected,
+        received,
+        remaining,
+    }
+}
+
 #[derive(Clone, FromRow)]
 struct Payment {
     payment_id: i64,
@@ -505,6 +554,17 @@ fn adjacent_month(date: NaiveDate, offset: i32) -> NaiveDate {
         .unwrap_or(date)
 }
 impl Page {
+    fn all_actions_resolved(&self) -> bool {
+        self.section.is_empty()
+            && !self.properties.is_empty()
+            && !self.profile.name.is_empty()
+            && self.vacant == 0
+            && self.unscheduled == 0
+            && self.pending.is_empty()
+            && self.tasks.is_empty()
+            && self.partial_receipt_tasks.is_empty()
+    }
+
     // Inputs keep an ungrouped decimal representation, accepted by the cent parser.
     fn money(&self, value: impl std::borrow::Borrow<i64>) -> String {
         let value = *value.borrow();
@@ -558,7 +618,6 @@ impl Page {
 #[derive(Template)]
 #[template(path = "page.html")]
 struct Page {
-    clear: bool,
     section: String,
     profile: Profile,
     properties: Vec<Property>,
@@ -766,38 +825,19 @@ async fn render(
     } else {
         vec![]
     };
-    // Global actions always use the complete ledger, independently of the visible month.
-    let tasks: Vec<Due> = if section.is_empty() {
-        dues.iter()
-            .filter(|d| d.needs_action(&today))
-            .cloned()
-            .collect()
-    } else {
-        vec![]
-    };
-    let month_rows = dues
-        .iter()
-        .filter(|d| d.period_start.with_day(1) == Some(month_start));
-    let (mut expected, mut received, mut remaining) = (0, 0, 0);
-    for d in month_rows {
-        expected += d.expected;
-        received += d.paid;
-        remaining += d.balance().max(0);
-    }
-    if section.is_empty() || (section == "rent" && !month_filter.is_empty()) {
-        dues.retain(|d| d.period_start.with_day(1) == Some(month_start));
-    }
-    if section == "rent" {
-        dues.retain(|d| d.matches_filter(&filter, &today));
-    }
-    let clear = section.is_empty()
-        && !properties.is_empty()
-        && !profile.name.is_empty()
-        && vacant == 0
-        && unscheduled == 0
-        && pending.is_empty()
-        && tasks.is_empty()
-        && partial_receipt_tasks.is_empty();
+    let RentSummary {
+        tasks,
+        expected,
+        received,
+        remaining,
+    } = summarize_dues(
+        &mut dues,
+        section,
+        month_start,
+        !month_filter.is_empty(),
+        &filter,
+        &today,
+    );
     let months = [
         "Janvier",
         "Février",
@@ -814,7 +854,6 @@ async fn render(
     ];
     Ok(Html(
         Page {
-            clear,
             section: section.into(),
             profile,
             properties,
@@ -863,15 +902,18 @@ pub async fn create_payment(
     Form(f): Form<PaymentForm>,
 ) -> Result<Redirect> {
     let amount = cents(&f.amount)?;
+    if amount == 0 {
+        return Err(AppError::Invalid("Montant ou date de crédit invalide"));
+    }
+    let reference = required(&f.external_reference)?;
     let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
         .fetch_one(&pool)
         .await?;
-    if amount == 0 || f.received_on > today {
+    if f.received_on > today {
         return Err(AppError::Invalid("Montant ou date de crédit invalide"));
     }
     let mut tx = pool.begin().await?;
     let issued = lock_due(&mut tx, f.due_id).await?;
-    let reference = required(&f.external_reference)?;
     if issued {
         // A replayed form stays a duplicate even after its receipt was issued.
         let duplicate: bool =
@@ -949,6 +991,22 @@ async fn receipt_data(db: &mut sqlx::PgConnection, id: i64) -> Result<ReceiptDat
 }
 
 impl ReceiptData {
+    fn full_payment_date(&self) -> Result<NaiveDate> {
+        if !(RentDue {
+            rent_cents: self.rent_cents as u64,
+            charges_cents: self.charges_cents as u64,
+        })
+        .receipt_eligible(self.paid_cents as u64)
+        .map_err(|_| AppError::Invalid("Échéance invalide"))?
+        {
+            return Err(AppError::Invalid(
+                "Quittance impossible : paiement non intégralement rapproché",
+            ));
+        }
+        self.last_payment
+            .ok_or(AppError::Invalid("Date de paiement manquante"))
+    }
+
     fn pdf(
         &self,
         paid_on: NaiveDate,
@@ -983,23 +1041,10 @@ pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> R
     let mut tx = pool.begin().await?;
     if !lock_due(&mut tx, id).await? {
         let d = receipt_data(&mut tx, id).await?;
-        if !(RentDue {
-            rent_cents: d.rent_cents as u64,
-            charges_cents: d.charges_cents as u64,
-        })
-        .receipt_eligible(d.paid_cents as u64)
-        .map_err(|_| AppError::Invalid("Échéance invalide"))?
-        {
-            return Err(AppError::Invalid(
-                "Quittance impossible : paiement non intégralement rapproché",
-            ));
-        }
+        let last_payment = d.full_payment_date()?;
         let now: NaiveDate = sqlx::query_scalar("SELECT current_date")
             .fetch_one(&mut *tx)
             .await?;
-        let last_payment = d
-            .last_payment
-            .ok_or(AppError::Invalid("Date de paiement manquante"))?;
         let pdf = d.pdf(last_payment, now, None)?;
         sqlx::query(
             "INSERT INTO receipts(due_id,issued_on,pdf,tenant_name_at_issue) VALUES($1,$2,$3,$4)",
@@ -1110,184 +1155,4 @@ fn pdf_download(pdf: Vec<u8>, name: &str, id: i64) -> Result<Response> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
-        let day = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
-        let later = day.succ_opt().unwrap();
-        let mut due = Due {
-            id: 1,
-            property_id: 1,
-            label: String::new(),
-            tenant_name: String::new(),
-            period_start: day,
-            period_end: day,
-            due_on: day,
-            expected: 1000,
-            paid: 600,
-            last_payment: Some(day),
-            issued: false,
-        };
-        assert_eq!(due.balance(), 400);
-        assert!(!due.late(&day));
-        assert!(due.late(&later));
-        due.paid = 1000;
-        due.last_payment = Some(later);
-        assert!(!due.late(&later));
-        assert_eq!(due.status(&later), "Payé en retard");
-    }
-
-    #[test]
-    fn month_filters_and_action_states() {
-        let december = month_date("2026-12").unwrap();
-        assert_eq!(adjacent_month(december, 1), month_date("2027-01").unwrap());
-        assert_eq!(adjacent_month(december, -1), month_date("2026-11").unwrap());
-        assert!(month_date("2026-13").is_none());
-        let mut due = Due {
-            id: 1,
-            property_id: 1,
-            label: "Example property".into(),
-            tenant_name: "Example tenant".into(),
-            period_start: december,
-            period_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
-            due_on: december,
-            expected: 94_000,
-            paid: 40_000,
-            last_payment: Some(december),
-            issued: false,
-        };
-        let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
-        assert!(due.matches_filter("received", &today));
-        assert!(due.matches_filter("outstanding", &today));
-        assert!(due.needs_action(&today));
-        assert!(!due.matches_filter("paid", &today));
-        due.paid = due.expected;
-        assert!(due.needs_action(&today));
-        assert!(due.matches_filter("paid", &today));
-        due.issued = true;
-        assert!(!due.needs_action(&today));
-    }
-
-    #[test]
-    fn dashboard_and_due_detail_render_real_actions_and_separate_states() {
-        let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
-        let period = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-        let due = Due {
-            id: 12,
-            property_id: 1,
-            label: "Example property".into(),
-            tenant_name: "Example tenant".into(),
-            period_start: period,
-            period_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
-            due_on: period,
-            expected: 94_000,
-            paid: 40_000,
-            last_payment: Some(period),
-            issued: false,
-        };
-        let older = Due {
-            id: 13,
-            label: "Older outstanding property".into(),
-            period_start: month_date("2026-11").unwrap(),
-            due_on: month_date("2026-11").unwrap(),
-            ..due.clone()
-        };
-        let credit = Payment {
-            payment_id: 7,
-            due_id: 12,
-            label: "Example property".into(),
-            tenant_name: "Example tenant".into(),
-            period_start: period,
-            received_on: period,
-            external_reference: "EXAMPLE-001".into(),
-            amount_cents: 40_000,
-            receipt_eligible: true,
-            receipt_issued: false,
-            final_receipt_issued: false,
-        };
-        let mut page = Page {
-            clear: false,
-            section: String::new(),
-            profile: Profile {
-                name: "Example landlord".into(),
-                ..Profile::default()
-            },
-            properties: vec![Property::default()],
-            property: Property::default(),
-            leases: vec![],
-            edit: Lease::default(),
-            dues: vec![due.clone()],
-            tasks: vec![older, due],
-            payments: vec![credit.clone()],
-            partial_receipts: vec![],
-            partial_receipt_tasks: vec![credit],
-            pending: vec![],
-            today,
-            expected: 94_000,
-            received: 40_000,
-            remaining: 54_000,
-            occupied: 1,
-            vacant: 0,
-            property_count: 1,
-            unscheduled: 0,
-            saved: false,
-            demo: true,
-            month: "2026-12".into(),
-            month_label: "Décembre 2026".into(),
-            month_filter: String::new(),
-            previous_month: "2026-11".into(),
-            next_month: "2027-01".into(),
-            filter: "all".into(),
-        };
-        let dashboard = page.render().unwrap();
-        assert!(
-            dashboard.find("id=\"tasks-heading\"").unwrap()
-                < dashboard.find("id=\"month-heading\"").unwrap()
-        );
-        assert!(dashboard.contains("/rent/13#payment-form"));
-        assert!(dashboard.contains("/rent/12#payment-7"));
-        assert!(dashboard.contains("Reçu à générer"));
-        assert!(dashboard.contains("/rent?month=2026-12&amp;filter=received"));
-        assert!(dashboard.contains("/properties?filter=occupied"));
-        assert!(dashboard.contains("Enregistrer un paiement"));
-        assert!(dashboard.contains("Partiel en retard"));
-        assert!(dashboard.contains("Non disponible"));
-        assert!(!dashboard.contains("href=\"/finances\""));
-        assert!(dashboard.contains("id=\"due-12\""));
-        assert_eq!(
-            page.display_money(123_456_789),
-            "1\u{202f}234\u{202f}567,89"
-        );
-        page.section = "due".into();
-        let partial = page.render().unwrap();
-        assert!(partial.contains("action=\"/payments\""));
-        assert!(!partial.contains("action=\"/receipts/12\""));
-        assert!(partial.contains("action=\"/payment-receipts/7\""));
-        page.payments[0].receipt_issued = true;
-        let with_receipt = page.render().unwrap();
-        assert!(with_receipt.contains("href=\"/payment-receipts/7\""));
-        assert!(!with_receipt.contains("action=\"/payment-receipts/7\""));
-        page.dues[0].paid = page.dues[0].expected;
-        let settled = page.render().unwrap();
-        assert!(settled.contains("action=\"/receipts/12\""));
-        assert!(!settled.contains("action=\"/payments\""));
-        page.dues[0].issued = true;
-        page.payments[0].final_receipt_issued = true;
-        let issued = page.render().unwrap();
-        assert!(issued.contains("href=\"/receipts/12\""));
-        assert!(issued.contains("Envoi non suivi"));
-        assert!(issued.contains("Remplacé par la quittance"));
-        assert!(issued.contains("href=\"/payment-receipts/7\""));
-        assert!(!issued.contains("action=\"/receipts/12\""));
-    }
-
-    #[test]
-    fn exact_cent_parser() {
-        assert_eq!(cents("850,99").unwrap(), 85099);
-        assert_eq!(cents("45.1").unwrap(), 4510);
-        assert!(cents("2.999").is_err());
-        assert!(cents("-5").is_err());
-        assert!(cents("1e5").is_err());
-    }
-}
+mod tests;

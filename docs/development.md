@@ -122,7 +122,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --lib --bins
 ```
 
-Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
+Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The web unit tests in `src/web/tests.rs` exercise template rendering, status and filter rules, input validation, response headers, and middleware in memory. They do not start PostgreSQL or open a network listener. Run only these tests with `cargo test --locked --bin property-management web::tests`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
 
 To measure unit-test coverage locally without an external account:
 
@@ -143,6 +143,7 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | --- | --- |
 | `src/rent.rs` | Domain model and settlement rules, pure Rust |
 | `src/web.rs` | HTTP handlers, SQLx queries and page rendering |
+| `src/web/tests.rs` | Web unit tests without a live database or server |
 | `src/receipt.rs` | French receipt PDF generation |
 | `src/main.rs` | Configuration, migrations, runtime and router |
 | `migrations/` | Versioned PostgreSQL schema |
