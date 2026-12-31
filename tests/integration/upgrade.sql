@@ -84,7 +84,7 @@ BEGIN
  ASSERT NOT EXISTS (SELECT FROM leases WHERE financial_tracking AND (rent_cents IS NULL OR charges_cents IS NULL));
 END $$;
 \i migrations/0014_due_snapshot_changes.sql
-DO $ BEGIN ASSERT NOT EXISTS (SELECT FROM due_snapshot_changes); END $;
+DO $$ BEGIN ASSERT NOT EXISTS (SELECT FROM due_snapshot_changes); END $$;
 \i migrations/0015_unallocated_bank_credits.sql
 DO $$
 BEGIN

@@ -1233,6 +1233,8 @@ bank_sci=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_sci_prop")
 post 303 "/rent/$bank_sci/identity" 'ownership=sci&tenant_name=SCI+fixture+tenant&tenant_address=Fictional+SCI+rental&rental_address=Fictional+SCI+rental&owner_name=SCI+Fictive&owner_address=SCI+address'
 post 400 "/bank-credits/$bank_id" "revision=$bank_revision&kind=allocate&target=$(bank_target "$bank_sci")&confirm_owner=yes&reason=Wrong+owner"
 # Both requests queue on the original credit; only one initial allocation is committed.
+bank_jan_version=$(due_version "$bank_jan")
+bank_feb_version=$(due_version "$bank_feb")
 race "SELECT id FROM payments WHERE id=$bank_id FOR UPDATE" "/bank-credits/$bank_id" "revision=$bank_revision&kind=allocate&target=$(bank_target "$bank_jan")&confirm_owner=yes&reason=Bank+proof" "/bank-credits/$bank_id" "revision=$bank_revision&kind=allocate&target=$(bank_target "$bank_feb")&confirm_owner=yes&reason=Bank+proof"
 expect_race_pair 303,400
 bank_matched_due=$(sql "SELECT due_id FROM allocated_payments WHERE id=$bank_id")
@@ -1240,6 +1242,14 @@ bank_matched_due=$(sql "SELECT due_id FROM allocated_payments WHERE id=$bank_id"
 [[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$bank_id AND kind='allocate' AND from_due IS NULL AND bank_ownership='personal' AND bank_owner_name='Fictional bank owner'") == 1 ]]
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='BANK-PENDING'") == 1 ]]
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$bank_matched_due") == 10000 ]]
+[[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$bank_matched_due") == 0 ]]
+# A stale receipt form cannot issue after this standalone allocation changes the due.
+if [[ "$bank_matched_due" == "$bank_jan" ]]; then
+  bank_old_issue_version=$bank_jan_version
+else
+  bank_old_issue_version=$bank_feb_version
+fi
+post 400 "/receipts/$bank_matched_due?version=$bank_old_issue_version" ''
 [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$bank_matched_due") == 0 ]]
 post 303 "/receipts/$bank_matched_due" ''
 request -fsS "$base/receipts/$bank_matched_due" -o "$tmp/bank-original.pdf"
