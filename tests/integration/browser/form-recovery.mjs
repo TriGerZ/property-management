@@ -18,9 +18,20 @@ export async function checkFormRecovery(browser, base, checkAccessibility) {
     await property.getByLabel("Adresse", { exact: true }).fill("1 rue Fictive");
     await property.locator("summary").click();
     await property.locator("[name=ownership]").selectOption("sci");
+    assert.equal(await property.locator("[name=use_profile]").inputValue(), "false");
+    assert.equal(await property.locator("[name=landlord_name]").evaluate(e => e.validity.valid), false);
+    // Simulate an invalid direct POST despite the contextual UI guard.
+    // The server must reject it and reconstruct a usable, scoped draft.
+    await property.evaluate(form => {
+      const useProfile = form.elements.namedItem("use_profile");
+      useProfile.querySelector('option[value="true"]').disabled = false;
+      useProfile.value = "true";
+      form.noValidate = true;
+    });
     await reject(property.getByRole("button", { name: "Enregistrer le bien" }), 400);
     assert.equal(await property.getByLabel("Nom du bien").inputValue(), "Bien fictif reprise");
     assert.equal(await property.locator("[name=ownership]").inputValue(), "sci");
+    assert.equal(await property.locator("[name=use_profile]").inputValue(), "false", "the recovered SCI form must select its own landlord");
     assert(await property.locator("details").evaluate(e => e.open));
     assert.match(await page.locator("#form-error").textContent(), /bailleur propre au bien/);
     await checkAccessibility(page, "invalid property with preserved fields");

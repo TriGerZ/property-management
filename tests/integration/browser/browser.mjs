@@ -4,6 +4,7 @@ import { chromium } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
 import { checkNarrowRentJourney, checkPartialProposalJourney } from "./rent-journey.mjs";
 import { checkFormRecovery } from "./form-recovery.mjs";
+import { checkContextualForms } from "./contextual-forms.mjs";
 
 const rawBase = process.env.TEST_BASE_URL;
 const token = process.env.INTEGRATION_TEST_TOKEN;
@@ -183,10 +184,12 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await lease.getByRole("link", { name: "Obligations du bail" }).click();
     await page.getByRole("heading", { name: "Obligations du bail" }).waitFor();
     await page.locator("summary").filter({ hasText: "Travaux, accès" }).click();
+    await page.locator('[name="repair"]').selectOption("major");
     await page.locator('[name="days"]').fill("22");
     await page.locator('[name="access"]').selectOption("no");
     await checkAccessibility(page, name + " landlord obligations");
     await page.getByRole("button", { name: "Enregistrer le contrôle" }).click();
+    await page.locator("summary").filter({ hasText: "Travaux, accès" }).click();
     await page.getByText(/Plus de 21 jours/).waitFor();
     await page.reload();
     assert.equal(await page.locator('[name="days"]').inputValue(), "22");
@@ -403,6 +406,7 @@ try {
   await exerciseWizard(browser, "mobile", { width: 390, height: 844 }, true);
   await checkFormRecovery(browser, base, checkAccessibility);
   await exerciseHistoricalTracking(browser);
+  await checkContextualForms(browser, base, checkAccessibility);
   await checkPartialProposalJourney(browser, base, await createProperty("Prorata fictif"), checkAccessibility);
 } finally {
   await browser.close();
