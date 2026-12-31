@@ -1067,7 +1067,6 @@ post 303 /properties 'id=0&label=Bank+match+fixture&address=Fictional+rent+addre
 bank_property=$(sql "SELECT id FROM properties WHERE label='Bank match fixture'")
 bank_terms="property_id=$bank_property&tenant_name=Bank+fixture+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=0&rent=100&charges=0&start_on=2024-01-01"
 post 303 /leases "id=0&$bank_terms&end_on=2024-04-30&tracking_mode=start"
-bank_lease=$(sql "SELECT id FROM leases WHERE property_id=$bank_property")
 for bank_due in $(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property"); do
   post 303 "/rent/$bank_due/identity" 'ownership=personal&tenant_name=Bank+fixture+tenant&tenant_address=Fictional+rent+address&rental_address=Fictional+rent+address&owner_name=Fictional+bank+owner&owner_address=Fictional+bank+address'
 done
@@ -1119,6 +1118,7 @@ post 303 "/bank-credits/$bank_retired" "revision=0&kind=allocate&target=$(bank_t
 bank_alloc_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_retired")
 post 303 "/payments/$bank_retired/corrections" "due_id=$bank_mar&revision=$bank_alloc_revision&kind=reverse&reason=Erroneous+credit"
 [[ $(sql "SELECT count(*) FROM allocated_payments WHERE id=$bank_retired") == 0 ]]
+[[ $(sql "SELECT original_ownership IS NULL AND bank_ownership IS NULL AND verified_ownership='personal' AND verified_owner_name='Fictional bank owner' AND last_kind='reverse' FROM bank_credit_states WHERE id=$bank_retired") == t ]]
 # Protected partial receipt chronology cannot be changed by a late match.
 post 303 /payments "due_id=$bank_apr&external_reference=BANK-PARTIAL&amount=10&received_on=2024-04-05"
 bank_partial=$(sql "SELECT id FROM payments WHERE external_reference='BANK-PARTIAL'")
@@ -1129,6 +1129,23 @@ post 400 "/bank-credits/$bank_back" "revision=0&kind=allocate&target=$(bank_targ
 post 303 "/bank-credits/$bank_back" 'revision=0&kind=reverse&reason=Duplicate+entry+error'
 [[ $(sql "SELECT amount_cents FROM bank_credit_states WHERE id=$bank_back") == 0 ]]
 post 409 /bank-credits 'external_reference=BANK-BACKDATED&amount=20&received_on=2024-04-01&bank_source=Fictional+statement'
+# A stale balance is not silently accepted; a later fully refunded credit
+# retains its real outgoing date and the verified receiving account.
+post 303 /bank-credits 'external_reference=BANK-REFUNDABLE&amount=20&received_on=2024-04-06&bank_source=Fictional+statement'
+bank_refundable=$(sql "SELECT id FROM payments WHERE external_reference='BANK-REFUNDABLE'")
+bank_stale_target=$(bank_target "$bank_apr")
+post 303 /payments "due_id=$bank_apr&external_reference=BANK-BALANCE-CHANGED&amount=1&received_on=2024-04-06"
+post 400 "/bank-credits/$bank_refundable" "revision=0&kind=allocate&target=$bank_stale_target&confirm_owner=yes&reason=Stale+balance"
+post 303 "/bank-credits/$bank_refundable" "revision=0&kind=allocate&target=$(bank_target "$bank_apr")&confirm_owner=yes&reason=Verified+statement"
+post 303 /payments "due_id=$bank_apr&external_reference=BANK-OVERPAID&amount=100&received_on=2024-04-07"
+bank_refund_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_refundable")
+post 303 "/payments/$bank_refundable/corrections" "due_id=$bank_apr&revision=$bank_refund_revision&kind=refund&amount=20&refund_on=2024-04-08&reason=Actual+bank+refund"
+[[ $(sql "SELECT amount_cents=0 AND last_kind='refund' AND verified_ownership='personal' AND original_ownership IS NULL FROM bank_credit_states WHERE id=$bank_refundable") == t ]]
+[[ $(sql "SELECT refund_on||'|'||refund_cents FROM payment_changes WHERE payment_id=$bank_refundable AND kind='refund'") == '2024-04-08|2000' ]]
+get 200 /bank-credits
+grep -Fq 'Versement intégralement remboursé' "$tmp/response"
+grep -Fq 'Date réelle du remboursement : 08/04/2024' "$tmp/response"
+grep -Fq 'Compte vérifié lors du rapprochement' "$tmp/response"
 
 # Existing archived period history understands a null original due and
 # shows the first match as a distinct audit event (no fabricated original due).
@@ -1144,7 +1161,10 @@ post 303 /bank-credits 'external_reference=BANK-AUDIT&amount=20&received_on=2024
 bank_archive_payment=$(sql "SELECT id FROM payments WHERE external_reference='BANK-AUDIT'")
 post 303 "/bank-credits/$bank_archive_payment" "revision=0&kind=allocate&target=$(bank_target "$bank_archive_due")&confirm_owner=yes&reason=Verified+statement"
 bank_archive_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_archive_payment")
-post 303 "/payments/$bank_archive_payment/corrections" "due_id=$bank_archive_due&revision=$bank_archive_revision&kind=reverse&reason=Erroneous+credit"
+post 303 "/payments/$bank_archive_payment/corrections" "due_id=$bank_archive_due&revision=$bank_archive_revision&kind=transfer&target=$bank_mar&reason=Wrong+due"
+bank_archive_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_archive_payment")
+post 303 "/payments/$bank_archive_payment/corrections" "due_id=$bank_mar&revision=$bank_archive_revision&kind=reverse&reason=Erroneous+credit"
+[[ $(sql "SELECT original_ownership IS NULL AND verified_ownership='personal' AND verified_owner_name='Fictional bank owner' AND last_kind='reverse' FROM bank_credit_states WHERE id=$bank_archive_payment") == t ]]
 bank_archive_edit="id=$bank_archive_lease&$bank_archive_terms&end_on=2024-01-31"
 post 200 /leases "$bank_archive_edit"
 bank_archive_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
@@ -1158,4 +1178,15 @@ grep -Fq 'Annulation de saisie' "$tmp/response"
 [[ $(sql "SELECT count(*) FROM rent_ledger WHERE id=$bank_archive_due") == 0 ]]
 get 200 /bank-credits
 grep -Fq 'BANK-POST-RECEIPT' "$tmp/response"
+# Whichever entry point wins the unique reference, only one original credit is stored.
+request -sS -o "$tmp/bank-direct-race-body" -w '%{http_code}' -H "Origin: $base" -d "due_id=$bank_sci&external_reference=BANK-CROSS-RACE&amount=10&received_on=2024-01-05" "$base/payments" > "$tmp/bank-direct-race-status" &
+bank_direct_pid=$!
+request -sS -o "$tmp/bank-unmatched-race-body" -w '%{http_code}' -H "Origin: $base" -d 'external_reference=BANK-CROSS-RACE&amount=10&received_on=2024-01-05&bank_source=Fictional' "$base/bank-credits" > "$tmp/bank-unmatched-race-status" &
+bank_unmatched_pid=$!
+wait "$bank_direct_pid"
+wait "$bank_unmatched_pid"
+race_first=$(cat "$tmp/bank-direct-race-status")
+race_second=$(cat "$tmp/bank-unmatched-race-status")
+expect_race_pair 303,409
+[[ $(sql "SELECT count(*) FROM payments WHERE external_reference='BANK-CROSS-RACE'") == 1 ]]
 echo 'Unmatched bank credits preserve one original reference, explicit owner verification, concurrent match safety and archived histories.'

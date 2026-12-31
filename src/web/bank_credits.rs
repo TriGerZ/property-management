@@ -98,6 +98,10 @@ struct Credit {
     bank_ownership: Option<String>,
     bank_owner_name: Option<String>,
     bank_owner_address: Option<String>,
+    verified_ownership: Option<String>,
+    verified_owner_name: Option<String>,
+    verified_owner_address: Option<String>,
+    last_kind: String,
     active_due: bool,
     lease_id: Option<i64>,
 }
@@ -132,7 +136,9 @@ impl Credit {
 }
 
 const CREDIT_QUERY: &str = "SELECT c.*,d.cancelled_at IS NULL AND d.id IS NOT NULL AS active_due,
-    d.lease_id FROM bank_credit_states c LEFT JOIN rent_dues d ON d.id=c.due_id";
+    d.lease_id FROM bank_credit_states c LEFT JOIN rent_dues d ON d.id=c.due_id
+    WHERE ($1::bigint IS NULL OR c.id=$1)
+    ORDER BY (c.due_id IS NULL AND c.amount_cents>0) DESC,c.received_on DESC,c.id DESC";
 
 #[derive(FromRow)]
 struct Target {
@@ -177,6 +183,8 @@ struct Change {
     bank_ownership: Option<String>,
     bank_owner_name: Option<String>,
     bank_owner_address: Option<String>,
+    refund_on: Option<NaiveDate>,
+    refund_cents: Option<i64>,
 }
 
 #[derive(Template)]
@@ -227,12 +235,12 @@ pub async fn page(State(pool): State<PgPool>) -> Result<Html<String>> {
 pub(super) async fn page_with_draft(pool: PgPool, draft: Draft) -> Result<Html<String>> {
     let (today, demo) = sqlx::query_as("SELECT current_date,current_database()='portfolio_demo'")
         .fetch_one(&pool).await?;
-    let credits = sqlx::query_as(&format!("{CREDIT_QUERY} ORDER BY (c.due_id IS NULL AND c.amount_cents>0) DESC,c.received_on DESC,c.id DESC"))
+    let credits = sqlx::query_as(CREDIT_QUERY).bind(None::<i64>)
         .fetch_all(&pool).await?;
     let targets = sqlx::query_as(TARGET_QUERY).bind(None::<i64>).fetch_all(&pool).await?;
     let changes = sqlx::query_as(
         "SELECT c.payment_id,c.kind,c.due_id,c.amount_cents,c.received_on,c.reason,
-            c.recorded_at::date AS changed_on,c.bank_source,c.bank_ownership,c.bank_owner_name,c.bank_owner_address
+            c.recorded_at::date AS changed_on,c.bank_source,c.bank_ownership,c.bank_owner_name,c.bank_owner_address,c.refund_on,c.refund_cents
          FROM payment_changes c JOIN payments p ON p.id=c.payment_id
          WHERE p.due_id IS NULL ORDER BY c.id",
     )
@@ -266,7 +274,7 @@ async fn lock_credit(db: &mut PgConnection, id: i64, revision: i64) -> Result<Cr
     sqlx::query("SELECT id FROM payments WHERE id=$1 AND due_id IS NULL FOR UPDATE")
         .bind(id).fetch_optional(&mut *db).await?.ok_or(AppError::Missing)?;
     // Read the latest state in a new statement after waiting for the row lock.
-    let credit: Credit = sqlx::query_as(&format!("{CREDIT_QUERY} WHERE c.id=$1"))
+    let credit: Credit = sqlx::query_as(CREDIT_QUERY)
         .bind(id).fetch_one(db).await?;
     if !credit.pending() || credit.revision != revision {
         return Err(AppError::Invalid("Ce crédit a déjà été modifié. Rechargez la page."));
@@ -350,6 +358,9 @@ mod tests {
             due_id,received_on: day,amount_cents: amount,revision: 0,
             bank_source: "Fictitious account".into(),bank_ownership: ownership.map(str::to_owned),
             bank_owner_name: ownership.map(|_| "Owner".into()),bank_owner_address: ownership.map(|_| "Address".into()),
+            verified_ownership: due_id.map(|_| "personal".into()),verified_owner_name: due_id.map(|_| "Verified owner".into()),
+            verified_owner_address: due_id.map(|_| "Verified address".into()),
+            last_kind: if amount==0 {"reverse".into()} else if due_id.is_some() {"allocate".into()} else {String::new()},
             active_due: due_id.is_some(),lease_id: Some(5),
         }
     }
@@ -395,6 +406,7 @@ mod tests {
                 payment_id:2,kind:"allocate".into(),due_id:Some(10),amount_cents:1000,received_on:day,
                 reason:"Verified statement".into(),changed_on:day,bank_source:None,
                 bank_ownership:Some("sci".into()),bank_owner_name:Some("Owner".into()),bank_owner_address:Some("Address".into()),
+                refund_on:None,refund_cents:None,
             }],
             today:day,demo:true,draft:Draft::default(),
         };
@@ -403,6 +415,7 @@ mod tests {
         assert!(html.contains("Rapprochement enregistré"));
         assert!(html.contains("Saisie annulée"));
         assert!(html.contains("Verified statement"));
+        assert!(html.contains("Verified owner"));
         assert!(html.contains("Target-3"));
         assert!(!html.contains("Target-4"));
         assert!(html.contains("name=\"confirm_owner\""));

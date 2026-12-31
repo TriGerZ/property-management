@@ -634,9 +634,8 @@ async function exerciseBankCredits(browser) {
     await page.goto(new URL('/?month=2023-01', base).href);
     const task = page.locator('.task-row').filter({ hasText: "Virements à rapprocher" });
     assert.equal(await task.count(), 1);
-    await page.getByRole("link", { name: "Rapprocher", exact: true }).count();
     // The global task can be in the collapsed overflow; use the actual link URL.
-    const bankPath = await task.getByRole("link", { name: "Rapprocher" }).getAttribute("href");
+    const bankPath = await task.locator('a[href="/bank-credits"]').getAttribute("href");
     await page.goto(new URL(bankPath, base).href);
     const target = credit.locator("select[name=target]");
     const option = target.locator("option").filter({ hasText: propertyLabel });
