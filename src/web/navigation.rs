@@ -324,7 +324,10 @@ impl Page {
                 1,
                 today,
                 "Virements à rapprocher".into(),
-                format!("{} crédit(s) reçu(s), non affecté(s) aux loyers", self.unmatched_credits),
+                format!(
+                    "{} crédit(s) reçu(s), non affecté(s) aux loyers",
+                    self.unmatched_credits
+                ),
                 "/bank-credits".into(),
                 "Rapprocher",
                 "!",

@@ -208,7 +208,9 @@ impl Target {
             Self::Property => "edit",
             Self::Partial => "rent",
             Self::Review(n) => return compliance::review_with_draft(pool, n, draft).await,
-            Self::BankCreate | Self::BankAction(_) => return super::bank_credits::page_with_draft(pool, draft).await,
+            Self::BankCreate | Self::BankAction(_) => {
+                return super::bank_credits::page_with_draft(pool, draft).await;
+            }
             _ => "due",
         };
         let property = (section == "edit").then_some(draft.id);

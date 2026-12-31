@@ -1129,6 +1129,14 @@ post 400 "/bank-credits/$bank_back" "revision=0&kind=allocate&target=$(bank_targ
 post 303 "/bank-credits/$bank_back" 'revision=0&kind=reverse&reason=Duplicate+entry+error'
 [[ $(sql "SELECT amount_cents FROM bank_credit_states WHERE id=$bank_back") == 0 ]]
 post 409 /bank-credits 'external_reference=BANK-BACKDATED&amount=20&received_on=2024-04-01&bank_source=Fictional+statement'
+post 303 /bank-credits 'external_reference=BANK-DECLARATION&amount=20&received_on=2024-04-01&bank_source=Fictional&bank_ownership=personal&bank_owner_name=Fictional+bank+owner&bank_owner_address=Fictional+bank+address'
+bank_declaration=$(sql "SELECT id FROM payments WHERE external_reference='BANK-DECLARATION'")
+post 303 "/bank-credits/$bank_declaration" 'revision=0&kind=correct&amount=20&received_on=2024-04-01&bank_source=Fictional&reason=Owner+not+verified'
+[[ $(sql "SELECT original_ownership='personal' AND bank_ownership IS NULL FROM bank_credit_states WHERE id=$bank_declaration") == t ]]
+get 200 /bank-credits
+grep -Fq 'Détention rectifiée : non vérifiée' "$tmp/response"
+bank_declaration_revision=$(sql "SELECT revision FROM bank_credit_states WHERE id=$bank_declaration")
+post 303 "/bank-credits/$bank_declaration" "revision=$bank_declaration_revision&kind=reverse&reason=Erroneous+entry"
 # A stale balance is not silently accepted; a later fully refunded credit
 # retains its real outgoing date and the verified receiving account.
 post 303 /bank-credits 'external_reference=BANK-REFUNDABLE&amount=20&received_on=2024-04-06&bank_source=Fictional+statement'
