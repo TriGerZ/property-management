@@ -524,6 +524,13 @@ confirm="$edit&lease_version=$review_version&retire_unpaid=true&exit_key=$exit_k
 post 400 /leases "$confirm&final_rent=1"
 [[ $(sql "SELECT end_on FROM leases WHERE id=$lid") == 2024-04-30 ]]
 [[ $(sql "SELECT expected FROM rent_ledger WHERE id=$apr") == 100000 ]]
+post 400 /leases "${confirm/rent=900/rent=950}&final_rent=45000"
+# The proposed closure retires/replaces an unpaid period before term validation.
+# Rejecting an undated amendment rolls every financial change back atomically.
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE id=$apr AND cancelled_at IS NULL AND rent_cents=90000") == 1 ]]
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$lid AND period_start='2024-04-01'") == 1 ]]
+[[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$lid") == 0 ]]
+[[ $(sql "SELECT end_on FROM leases WHERE id=$lid") == 2024-04-30 ]]
 post 303 /leases "$confirm&final_rent=45000"
 [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$lid AND period_start='2024-04-01' AND period_end='2024-04-15' AND rent_cents=45000 AND charges_cents=5000 AND charge_type='flat' AND cancelled_at IS NULL") == 1 ]]
 get 404 "/rent/$apr"
