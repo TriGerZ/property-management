@@ -1,11 +1,20 @@
 .git
 .github
 target
-.env
-.env.*
+**/.env
+**/.env.*
 data
-*.db
-*.sqlite*
-*.pem
-*.key
-*.dump
+**/backups
+**/exports
+**/*.db
+**/*.sqlite*
+**/*.pem
+**/*.key
+**/*.dump
+
+# Tenant documents, bank exports and archives are never build inputs.
+**/*.[pP][dD][fF]
+**/*.[cC][sS][vV]
+**/*.[xX][lL][sS]
+**/*.[xX][lL][sS][xX]
+**/*.[zZ][iI][pP]

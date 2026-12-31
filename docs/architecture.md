@@ -17,9 +17,9 @@ A private, single-user application with a French responsive UI and French tenant
 - Rust stable, Axum/Tokio, pure Rust domain logic.
 - PostgreSQL 18 and SQLx; parameterized SQL, constraints and transactions, versioned SQL migrations. No floating-point money calculations.
 - Server-rendered HTML with Askama and CSS; add HTMX only if needed. No separate frontend framework.
-- Environment-based configuration; no checked-in secrets. Loopback-only by default. No LAN or internet access until authentication, origin checks, and TLS are configured. Back up PostgreSQL and store source documents separately.
+- Environment-based configuration; no checked-in secrets. Loopback-only by default. The origin guard is not authentication. Do not expose the app on a LAN or the internet without authentication and TLS. Back up PostgreSQL and store source documents separately.
 - One Docker Compose stack (app and PostgreSQL). Use a single shared instance when accessing the app from both Mac and Windows; avoid multiple independent databases or iCloud sync of database files.
-- GitHub Actions: cargo fmt, cargo clippy, cargo test, PostgreSQL integration test and OCI build. Future Helm and Argo CD, after the MVP has been validated.
+- [GitHub Actions](../.github/workflows/ci.yml) runs static checks, unit tests with coverage, and one image build. Backend/recovery and browser/accessibility each test that exact image. The required **CI gate** checks all five results. See the [CI graph and local commands](development.md).
 
 ## Priority test cases
 

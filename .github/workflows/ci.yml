@@ -15,7 +15,6 @@ concurrency:
 
 jobs:
   quality:
-    # Retain this name during the required-check transition.
     name: Rust quality
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -231,7 +230,6 @@ jobs:
           if-no-files-found: error
 
   integration:
-    # Old required check name is preserved until the gate transition is complete.
     name: Packaged application integration
     needs: build
     runs-on: ubuntu-latest
