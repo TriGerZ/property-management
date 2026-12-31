@@ -1943,8 +1943,10 @@ fn pending_deposit_task_is_global_and_never_reported_as_a_rent_claim() {
         id: 123,
         label: "Bien de test".into(),
         tenant_name: "Locataire fictif".into(),
-        deadline,
-        balance: 12345,
+        follow_up: compliance::DepositFollowUp::Repay {
+            deadline,
+            balance: 12345,
+        },
     });
     let actions = page.action_items();
     assert_eq!(actions.len(), before + 1);
@@ -1961,4 +1963,45 @@ fn pending_deposit_task_is_global_and_never_reported_as_a_rent_claim() {
             .iter()
             .any(|task| task.href == "/leases/123/review#review-group-6")
     );
+}
+
+#[test]
+fn unknown_deposit_task_never_claims_money_or_deadline_and_is_global() {
+    let mut page = example_page();
+    page.tasks.clear();
+    page.partial_receipt_tasks.clear();
+    assert!(page.all_actions_resolved());
+    let keys = page.today.pred_opt().unwrap();
+    page.deposit_tasks.push(compliance::DepositTask {
+        id: 123,
+        label: "Bien fictif".into(),
+        tenant_name: "Locataire fictif".into(),
+        follow_up: compliance::DepositFollowUp::Verify {
+            keys,
+            archive: false,
+        },
+    });
+    assert!(!page.all_actions_resolved());
+    page.month_filter = "2024-01".into();
+    let actions = page.action_items();
+    let task = actions
+        .iter()
+        .find(|task| task.href == "/leases/123/review#review-group-6")
+        .unwrap();
+    assert_eq!(task.label, "Vérifier le dépôt");
+    assert!(task.title.contains("Dépôt à vérifier"));
+    assert!(task.detail.contains("clés remises le"));
+    assert!(!task.detail.contains('€'));
+    assert!(!task.detail.contains("délai"));
+    page.deposit_tasks[0].follow_up = compliance::DepositFollowUp::Verify {
+        keys,
+        archive: true,
+    };
+    let actions = page.action_items();
+    let task = actions
+        .iter()
+        .find(|task| task.href == "/leases/123/review#review-group-6")
+        .unwrap();
+    assert!(task.secondary());
+    assert!(task.title.contains("Dépôt historique à vérifier"));
 }
