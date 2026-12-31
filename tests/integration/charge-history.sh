@@ -55,7 +55,7 @@ full_due="$(sql "SELECT id FROM rent_dues WHERE lease_id=$lease_id AND period_st
 legacy_due="$(sql "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents)
     VALUES($lease_id,'2024-03-01','2024-03-10','2024-03-05',30000,2000) RETURNING id")"
 [[ "$legacy_due" =~ ^[0-9]+$ ]]
-post 303 /leases "id=$lease_id&charge_type=provisions&rent=1000&charges=200&$lease"
+post 303 /leases "id=$lease_id&lease_version=$(sql "SELECT xmin::text FROM leases WHERE id=$lease_id")&confirm_old_terms=yes&charge_type=provisions&rent=1000&charges=200&$lease"
 [[ "$(sql "SELECT charge_type FROM leases WHERE id=$lease_id")" == provisions ]]
 # An incomplete period may be confirmed after the lease terms have changed.
 # Require the operator's explicit historical selection; never inherit the new mode.
@@ -72,6 +72,8 @@ partial_due="$(sql "SELECT id FROM rent_dues WHERE lease_id=$lease_id AND period
 [[ "$(sql "SELECT charge_type || ':' || rent_cents || ':' || charges_cents FROM rent_dues WHERE id=$partial_due")" == flat:45000:5000 ]]
 [[ "$(sql "SELECT charge_type IS NULL FROM rent_dues WHERE id=$legacy_due")" == t ]]
 
+# The fictional fixture explicitly establishes the historical party identities.
+sql "UPDATE rent_dues SET identity_confirmed=true WHERE lease_id=$lease_id"
 # Issue new documents after editing both charge mode and monthly amounts.
 post 303 /payments "due_id=$full_due&external_reference=CHARGE-HISTORY-FULL&received_on=2024-02-05&amount=1000"
 post 303 "/receipts/$full_due" ''
@@ -103,7 +105,7 @@ assert_absent 'Provision pour charges' "$tmp/legacy.txt"
 assert_absent 'Forfait de charges' "$tmp/legacy.txt"
 
 # Historical PDF bytes (even those with unknown legacy mode) are immutable.
-post 303 /leases "id=$lease_id&charge_type=flat&rent=1200&charges=300&$lease"
+post 303 /leases "id=$lease_id&lease_version=$(sql "SELECT xmin::text FROM leases WHERE id=$lease_id")&confirm_old_terms=yes&charge_type=flat&rent=1200&charges=300&$lease"
 for due in "$full_due" "$legacy_due"; do
     post 303 "/receipts/$due" ''
 done

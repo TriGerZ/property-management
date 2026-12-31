@@ -76,4 +76,11 @@ BEGIN
  ASSERT NOT EXISTS (SELECT FROM leases WHERE partial_terms_known);
  ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
 END $$;
+\i migrations/0013_effective_lease_terms.sql
+DO $$
+BEGIN
+ ASSERT NOT EXISTS (SELECT FROM lease_term_history);
+ ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
+ ASSERT NOT EXISTS (SELECT FROM leases WHERE financial_tracking AND (rent_cents IS NULL OR charges_cents IS NULL));
+END $$;
 ROLLBACK;

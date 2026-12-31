@@ -76,6 +76,7 @@ file_hash() {
 [[ "$(file_hash "$tmp/original-receipt.pdf")" == "$(db_sql "$source_db" "$source_user" -c "SELECT encode(sha256(pdf),'hex') FROM receipts WHERE due_id=$due_id")" ]]
 [[ "$(file_hash "$tmp/original-payment-receipt.pdf")" == "$(db_sql "$source_db" "$source_user" -c "SELECT encode(sha256(pdf),'hex') FROM payment_receipts WHERE payment_id=$payment_id")" ]]
 fingerprint "$source_db" "$source_user" > "$tmp/original.fingerprint"
+grep -Eq '^lease_term_history\|[1-9][0-9]*\|' "$tmp/original.fingerprint"
 
 # Consistent custom-format dump; no owner or ACL assumptions in the restored environment.
 docker exec "$source_db" sh /opt/pm/as-owner.sh pg_dump -w -h 127.0.0.1 -U "$source_user" -d "$database" \
@@ -83,7 +84,7 @@ docker exec "$source_db" sh /opt/pm/as-owner.sh pg_dump -w -h 127.0.0.1 -U "$sou
 [[ -s "$tmp/portfolio.dump" ]]
 
 # Prove the operator's encrypted save/restore path, including migration off a legacy superuser.
-bash tests/integration/operator-recovery.sh "$tmp/portfolio.dump" "$tmp/original.fingerprint" "$postgres_image"
+bash tests/integration/operator-recovery.sh "$tmp/portfolio.dump" "$tmp/original.fingerprint" "$postgres_image" "$app_image"
 
 # Use a unique network and new containers. PostgreSQL has no published host port,
 # and the destination has different credentials and a memory-only data directory.

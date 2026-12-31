@@ -484,8 +484,8 @@ fn lease_editor_preserves_existing_terms_and_decimal_inputs() {
         tenant_postal_address: "Example address".into(),
         kind: "furnished".into(),
         start_on: "2026-12-01".into(),
-        rent_cents: 90_000,
-        charges_cents: 8_050,
+        rent_cents: Some(90_000),
+        charges_cents: Some(8_050),
         charge_type: "flat".into(),
         due_day: "31".into(),
         deposit: "900,00".into(),
@@ -524,7 +524,7 @@ fn rejected_lease_renders_error_and_preserves_input_without_exposing_other_tenan
     assert!(html.contains("Fictitious "));
     assert!(html.contains("data-max=\"2026-11-30\""));
     assert!(html.contains("sans fin renseignée"));
-    assert!(html.contains("name=\"rent\" inputmode=\"decimal\" required value=\"900\""));
+    assert!(html.contains("name=\"rent\" inputmode=\"decimal\" value=\"900\""));
 }
 
 #[tokio::test]
@@ -1844,6 +1844,42 @@ fn global_tasks_distinguish_held_periods_and_actual_document_delivery() {
             .any(|a| a.href.starts_with("/rent/51") || a.href.starts_with("/rent/52"))
     );
     assert!(!actions.iter().any(|a| a.href == "/rent/50#payment-form"));
+}
+
+#[test]
+fn historical_archive_unknown_amounts_are_not_valid_for_tracked_leases() {
+    assert!(validate_financial_tracking(false, None, None, None, None, None).is_ok());
+    assert!(validate_financial_tracking(true, None, None, None, None, None).is_err());
+    assert!(
+        validate_financial_tracking(
+            true,
+            Some(90000),
+            Some(0),
+            Some(0),
+            Some("provisions"),
+            Some(1)
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn resolved_departure_dates_cannot_be_erased_or_changed() {
+    let departure = NaiveDate::from_ymd_opt(2024, 2, 10);
+    let keys = NaiveDate::from_ymd_opt(2024, 2, 12);
+    let resolved = NaiveDate::from_ymd_opt(2024, 2, 20);
+    assert!(validate_reconciled_dates((departure, keys, None), None, None).is_ok());
+    assert!(validate_reconciled_dates((departure, keys, resolved), departure, keys).is_ok());
+    assert!(validate_reconciled_dates((departure, keys, resolved), None, keys).is_err());
+    assert!(validate_reconciled_dates((departure, None, resolved), departure, keys).is_ok());
+    assert!(
+        validate_reconciled_dates(
+            (departure, None, resolved),
+            departure,
+            NaiveDate::from_ymd_opt(2024, 2, 21)
+        )
+        .is_err()
+    );
 }
 
 #[test]

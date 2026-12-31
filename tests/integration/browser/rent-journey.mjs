@@ -95,6 +95,8 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await checkReflow(page, "rent records");
   await page.getByRole("link", { name: "Détail des paiements" }).click();
   await checkReflow(page, "payment entry");
+  await page.getByRole("button", { name: "Confirmer les coordonnées historiques" }).click();
+  await page.getByText("Coordonnées conservées pour cette échéance").waitFor();
 
   // This lease covers exactly May 2024: €901.10 rent + €90.95 charges.
   const reference = "TEST-MOBILE-" + "REFERENCE".repeat(8);
