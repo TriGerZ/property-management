@@ -1,7 +1,9 @@
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import tarfile
 import unittest
 
 SPEC = importlib.util.spec_from_file_location(
@@ -44,6 +46,26 @@ class LicenseCollectorTests(unittest.TestCase):
         self.assertEqual((self.output / "terms.txt").read_bytes(), (self.source / "terms.txt").read_bytes())
         with self.assertRaisesRegex(ValueError, "invalid declared license-file"):
             MODULE.collect_notices(self.source, self.output, "../elsewhere")
+
+    def test_archive_checksum_and_copied_notice_bytes(self):
+        manifest = self.source / "Cargo.toml"
+        manifest.write_text("[package]\nname = 'demo'\nversion = '1.0'\n")
+        license_file = self.source / "LICENSE"
+        license_file.write_text("Copyright Alice\nLicense terms\n")
+        registry = self.root / "registry"
+        cache = registry.parent / "cache" / self.source.parent.name
+        cache.mkdir(parents=True)
+        archive = cache / f"{self.source.name}.crate"
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(self.source, arcname=self.source.name)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        MODULE.collect_notices(self.source, self.output)
+        MODULE.verify_archive(manifest, registry, digest, self.output)
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            MODULE.verify_archive(manifest, registry, "0" * 64, self.output)
+        (self.output / "LICENSE").write_text("Altered attribution")
+        with self.assertRaisesRegex(ValueError, "archived notice differs"):
+            MODULE.verify_archive(manifest, registry, digest, self.output)
 
     def test_artifacts_include_cached_packages_and_reject_incomplete_build(self):
         manifest = self.source / "Cargo.toml"

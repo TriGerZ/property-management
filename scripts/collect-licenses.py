@@ -2,10 +2,11 @@
 """Package upstream notices from Cargo's actual release-build inputs, not a license catalog."""
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import sys
+import tarfile
 import tomllib
 
 
@@ -45,6 +46,8 @@ def collect_notices(source, destination, explicit_license=None, *, inline=True):
             continue
         # The complete original file is retained when it contains an inline
         # notice. This avoids dropping multiline headers or native C attributions.
+        if named and b"\x00" in data:
+            raise ValueError(f"{source.name}: non-text legal document {relative}")
         if named or (b"\x00" not in data and INLINE_NOTICE.search(data)):
             target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -55,6 +58,29 @@ def collect_notices(source, destination, explicit_license=None, *, inline=True):
     if not has_license:
         raise ValueError(f"{source.name}: no nonempty upstream license document; review the crate")
     return count
+
+
+def verify_archive(manifest, registry, checksum, copied):
+    """Tie both the resolved manifest and copied texts to Cargo.lock's exact .crate."""
+    source = manifest.parent
+    cache = registry.parent / "cache" / source.parent.name / f"{source.name}.crate"
+    with cache.open("rb") as crate:
+        digest = hashlib.file_digest(crate, "sha256").hexdigest()
+    if digest != checksum:
+        raise ValueError(f"{source.name}: Cargo archive checksum mismatch")
+    with tarfile.open(cache, "r:gz") as archive:
+        # Validate the normalized Cargo manifest and compare every selected file
+        # byte-for-byte to the immutable crate package. Never extract the archive.
+        for path in [manifest, *sorted(copied.rglob("*"))]:
+            if not path.is_file():
+                continue
+            relative = manifest.name if path == manifest else path.relative_to(copied).as_posix()
+            member = archive.getmember(str(PurePosixPath(source.name) / relative))
+            if not member.isfile():
+                raise ValueError(f"{source.name}: unexpected archive file {relative}")
+            with archive.extractfile(member) as original:
+                if original.read() != path.read_bytes():
+                    raise ValueError(f"{source.name}: archived notice differs: {relative}")
 
 
 def release_packages(messages, root, registry):
@@ -100,9 +126,9 @@ def collect(messages, root, registry, sysroot, destination):
         name = f"{key[0]}-{key[1]}"
         if source.name != name:
             raise ValueError(f"Unexpected registry package path for {key}")
-        count = collect_notices(
-            source, destination / "rust-crates" / name, package.get("license-file")
-        )
+        copied = destination / "rust-crates" / name
+        count = collect_notices(source, copied, package.get("license-file"))
+        verify_archive(manifest, registry, locked["checksum"], copied)
         declared = package.get("license") or f"license-file: {package['license-file']}"
         rows.append("\t".join((*key, declared, locked["checksum"], str(count))))
     # std and other libraries supplied by the Rust distribution can be linked
@@ -115,7 +141,10 @@ def collect(messages, root, registry, sysroot, destination):
         for path in files
     ]
     (destination / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8")
-    print(f"Packaged original license and notice documents for {len(rows) - 1} Cargo packages")
+    size = sum(path.stat().st_size for path in files)
+    print(f"Packaged {len(files)} original notice/inventory files ({size} bytes) for {len(rows) - 1} Cargo packages")
+    for path in sorted(files, key=lambda item: item.stat().st_size, reverse=True)[:5]:
+        print(f"  {path.stat().st_size:>10} bytes  {path.relative_to(destination)}")
 
 
 if __name__ == "__main__":
