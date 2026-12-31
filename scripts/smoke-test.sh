@@ -4,7 +4,7 @@ set -euo pipefail
 base="${TEST_BASE_URL:?Set a disposable test URL}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-for attempt in $(seq 1 40); do
+for _ in $(seq 1 40); do
   if curl -fsS "$base/readyz" >/dev/null 2>&1; then break; fi
   sleep 1
 done
@@ -23,7 +23,7 @@ post 303 /properties 'id=0&label=Appartement+test&address=1+rue+Exemple&kind=Stu
 lease='id=0&property_id=1&tenant_name=Locataire+test&tenant_email=&kind=empty&charge_type=flat&due_day=31&deposit=900&rent=900&charges=100'
 post 303 /leases "$lease&start_on=2024-01-15&end_on=2024-03-10"
 post 400 /leases "$lease&start_on=2024-02-01&end_on="
-for i in 1 2; do
+for _ in 1 2; do
   curl -fsS "$base/rent" > "$tmp/rent"
   grep -q '29/02/2024' "$tmp/rent"
   [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/rent" | wc -l) -eq 1 ]]

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 stack=(docker compose -p portfolio-demo -f compose.demo.yml)
 "${stack[@]}" up --build -d
 base=http://127.0.0.1:8082
-for attempt in {1..30}; do
+for _ in {1..30}; do
   if curl -fs "$base/readyz"; then break; fi
   sleep 1
 done
