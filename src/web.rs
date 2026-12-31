@@ -659,6 +659,9 @@ async fn save_lease(
     {
         at_step(terms.energy(&f.kind), LeaseStep::Dates)?;
     }
+    if f.id > 0 {
+        termination::adjust(&mut tx, f, start, end).await?;
+    }
     if f.id > 0 && tracked {
         lease_terms::preserve_before_change(
             &mut tx,
@@ -674,7 +677,6 @@ async fn save_lease(
         "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address,departure_on,keys_returned_on,financial_tracking,tracking_start_on)
  SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,''),$14,$15,$16,$17 WHERE $12::bigint=0 RETURNING id"
     } else {
-        termination::adjust(&mut tx, f, start, end).await?;
         "UPDATE leases SET tenant_name=$2,tenant_email=$3,kind=$4,start_on=$5,end_on=$6,rent_cents=$7,charges_cents=$8,charge_type=$9,due_day=$10,deposit_cents=$11,tenant_postal_address=coalesce($13,tenant_postal_address),departure_on=$14,keys_returned_on=$15
  WHERE property_id=$1 AND id=$12 RETURNING id"
     };

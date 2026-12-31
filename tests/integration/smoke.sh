@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run against a fresh test database only, never on real data.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'printf "Smoke assertion failed at line %s\n" "$LINENO" >&2' ERR
 base="${TEST_BASE_URL:?Set a disposable test URL}"
 token="${INTEGRATION_TEST_TOKEN:?Set the disposable stack integration token}"
 db_container="${TEST_DB_CONTAINER:?Set the disposable PostgreSQL container}"

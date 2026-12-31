@@ -220,16 +220,38 @@ mod tests {
         assert!(amendment_plan(previous(), &f, earlier, None, today, OLD).is_err());
         let mut fixed = previous();
         fixed.6 = Some(start);
-        assert!(amendment_plan(fixed, &f, earlier, None, today, OLD).unwrap().is_none());
+        assert!(
+            amendment_plan(fixed, &f, earlier, None, today, OLD)
+                .unwrap()
+                .is_none()
+        );
         f.confirm_old_terms = Some("yes".into());
-        assert!(amendment_plan(previous(), &f, earlier, None, today, OLD).unwrap().is_none());
+        assert!(
+            amendment_plan(previous(), &f, earlier, None, today, OLD)
+                .unwrap()
+                .is_none()
+        );
         let mut amended = previous();
         amended.7 = Some(d("2026-11-01"));
         assert!(amendment_plan(amended, &f, earlier, None, today, OLD).is_err());
         let mut legacy = previous();
         legacy.3 = None;
-        assert!(amendment_plan(legacy.clone(), &LeaseForm::default(), start, None, today, NEW).is_err());
-        assert!(amendment_plan(legacy, &f, start, None, today, NEW).unwrap().is_none());
+        assert!(
+            amendment_plan(
+                legacy.clone(),
+                &LeaseForm::default(),
+                start,
+                None,
+                today,
+                NEW
+            )
+            .is_err()
+        );
+        assert!(
+            amendment_plan(legacy, &f, start, None, today, NEW)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -243,11 +265,18 @@ mod tests {
         };
         let mut old = previous();
         old.5 = end;
-        let plan = amendment_plan(old.clone(), &f, start, end, today, NEW).unwrap().unwrap();
+        let plan = amendment_plan(old.clone(), &f, start, end, today, NEW)
+            .unwrap()
+            .unwrap();
         assert_eq!(plan.effective, d("2026-11-16"));
         assert!(plan.append);
         old.7 = Some(plan.effective);
-        assert!(!amendment_plan(old.clone(), &f, start, end, today, NEW).unwrap().unwrap().append);
+        assert!(
+            !amendment_plan(old.clone(), &f, start, end, today, NEW)
+                .unwrap()
+                .unwrap()
+                .append
+        );
         assert!(amendment_plan(old, &LeaseForm::default(), start, None, today, OLD).is_err());
     }
 }

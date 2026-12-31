@@ -277,6 +277,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
         await draft.locator("[name=end_on]").fill("2024-06-30");
         await draft.locator("[name=tracking_mode]").selectOption("start");
         await draft.locator("[name=rent]").fill("100");
+        await draft.locator("[name=charges]").fill("0");
         await draft.locator("[name=charge_type]").selectOption("provisions");
         await draft.locator("[name=due_day]").fill("5");
         await draft.locator("[name=deposit]").fill("0");
