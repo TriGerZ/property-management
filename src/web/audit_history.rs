@@ -1,0 +1,124 @@
+//! Read-only evidence for cancelled dues. This route never uses or changes the active ledger.
+use super::{Html, Path, PgPool, Result, State, Template};
+use chrono::NaiveDate;
+use sqlx::FromRow;
+
+#[derive(FromRow)]
+struct LeaseHistory {
+    property_id: i64,
+    tenant_name: String,
+    property_label: String,
+}
+
+#[derive(FromRow)]
+struct Period {
+    id: i64,
+    tenant_name: String,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    due_on: NaiveDate,
+    cancelled_on: NaiveDate,
+    rent_cents: i64,
+    charges_cents: i64,
+    issued: bool,
+}
+
+#[derive(FromRow)]
+struct OriginalPayment {
+    due_id: i64,
+    id: i64,
+    original_due: i64,
+    received_on: NaiveDate,
+    amount_cents: i64,
+    external_reference: String,
+    issued: bool,
+}
+
+#[derive(FromRow)]
+struct Revision {
+    payment_id: i64,
+    from_due: i64,
+    due_id: i64,
+    amount_cents: i64,
+    received_on: NaiveDate,
+    kind: String,
+    reason: String,
+    changed_on: NaiveDate,
+    refund_on: Option<NaiveDate>,
+    refund_cents: Option<i64>,
+}
+
+#[derive(Template)]
+#[template(path = "financial-history.html")]
+struct HistoryPage {
+    lease: LeaseHistory,
+    periods: Vec<Period>,
+    payments: Vec<OriginalPayment>,
+    revisions: Vec<Revision>,
+}
+
+impl HistoryPage {
+    fn payments_for(&self, due_id: impl std::borrow::Borrow<i64>) -> impl Iterator<Item = &OriginalPayment> {
+        let due_id = *due_id.borrow();
+        self.payments.iter().filter(move |p| p.due_id == due_id)
+    }
+
+    fn revisions_for(&self, payment_id: impl std::borrow::Borrow<i64>) -> impl Iterator<Item = &Revision> {
+        let payment_id = *payment_id.borrow();
+        self.revisions.iter().filter(move |r| r.payment_id == payment_id)
+    }
+
+    fn money(&self, cents: impl std::borrow::Borrow<i64>) -> String {
+        crate::receipt::money(*cents.borrow())
+    }
+}
+
+pub async fn history(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Html<String>> {
+    let lease = sqlx::query_as(
+        "SELECT l.property_id,l.tenant_name,p.label AS property_label
+         FROM leases l JOIN properties p ON p.id=l.property_id WHERE l.id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    let periods = sqlx::query_as(
+        "SELECT d.id,d.tenant_name,d.period_start,d.period_end,d.due_on,d.cancelled_at::date AS cancelled_on,
+         d.rent_cents,d.charges_cents,EXISTS(SELECT FROM receipts r WHERE r.due_id=d.id) AS issued
+         FROM rent_dues d WHERE d.lease_id=$1 AND d.cancelled_at IS NOT NULL
+         ORDER BY d.period_start DESC,d.id",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    // Follow every original payment and all of its revisions, even after its
+    // current allocation is zero or points at a different due.
+    let payments: Vec<OriginalPayment> = sqlx::query_as(
+        "SELECT d.id AS due_id,p.id,p.due_id AS original_due,p.received_on,p.amount_cents,p.external_reference,
+         EXISTS(SELECT FROM payment_receipts r WHERE r.payment_id=p.id) AS issued
+         FROM rent_dues d JOIN payments p ON p.due_id=d.id OR EXISTS(
+           SELECT FROM payment_changes c WHERE c.payment_id=p.id AND (c.from_due=d.id OR c.due_id=d.id))
+         WHERE d.lease_id=$1 AND d.cancelled_at IS NOT NULL
+         ORDER BY d.id,p.received_on,p.id",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    let ids: Vec<i64> = payments.iter().map(|p| p.id).collect();
+    let revisions = sqlx::query_as(
+        "SELECT payment_id,from_due,due_id,amount_cents,received_on,kind,reason,
+         recorded_at::date AS changed_on,refund_on,refund_cents
+         FROM payment_changes WHERE payment_id=ANY($1) ORDER BY id",
+    )
+    .bind(ids)
+    .fetch_all(&pool)
+    .await?;
+    Ok(Html(
+        HistoryPage {
+            lease,
+            periods,
+            payments,
+            revisions,
+        }
+        .render()?,
+    ))
+}

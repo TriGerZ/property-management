@@ -15,6 +15,7 @@ use crate::receipt;
 mod corrections;
 pub use corrections::{confirm_identity, correct_payment};
 mod availability;
+pub mod audit_history;
 pub mod compliance;
 pub mod delivery;
 mod dues;

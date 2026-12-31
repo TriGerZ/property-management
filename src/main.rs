@@ -42,6 +42,7 @@ fn router(pool: PgPool) -> Router {
         .route("/properties/{id}", get(web::detail))
         .route("/properties/{id}/{section}", get(web::detail))
         .route("/leases", post(web::lease))
+        .route("/leases/{id}/financial-history", get(web::audit_history::history))
         .route(
             "/leases/{id}/review",
             get(web::compliance::review).post(web::compliance::save),
