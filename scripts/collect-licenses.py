@@ -39,7 +39,8 @@ def collect_notices(source, destination, explicit_license=None, *, inline=True):
             continue
         relative = path.relative_to(source)
         name = path.name
-        is_license = bool(LICENSE_NAME.match(name)) or path == explicit
+        is_license = (bool(LICENSE_NAME.match(name)) or path == explicit
+                      or any(part.lower() == "licenses" for part in relative.parts[:-1]))
         named = is_license or NOTICE_NAME.match(name)
         data = path.read_bytes() if named or inline else b""
         if not data:

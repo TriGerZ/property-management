@@ -35,6 +35,13 @@ class LicenseCollectorTests(unittest.TestCase):
             self.assertEqual((self.source / relative).read_bytes(), (self.output / relative).read_bytes())
         self.assertFalse((self.output / "vendor/ordinary.c").exists())
 
+    def test_reuse_license_directory(self):
+        licenses = self.source / "LICENSES"
+        licenses.mkdir()
+        (licenses / "Apache-2.0.txt").write_text("Original license text")
+        self.assertEqual(MODULE.collect_notices(self.source, self.output), 1)
+        self.assertTrue((self.output / "LICENSES" / "Apache-2.0.txt").is_file())
+
     def test_requires_real_license_document(self):
         (self.source / "NOTICE").write_text("copyright someone")
         with self.assertRaisesRegex(ValueError, "no nonempty upstream license"):
