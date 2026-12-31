@@ -41,7 +41,7 @@ grep -q 'Cette référence de paiement existe déjà' "$tmp/response"
 post 303 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&amount=100'
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=&phone=&email='
 post 400 /receipts/1 ''
-grep -q 'lieu d’établissement' "$tmp/response"
+grep -q 'avant de générer la quittance' "$tmp/response"
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
 post 303 /receipts/1 ''
 curl -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
