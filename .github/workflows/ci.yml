@@ -28,6 +28,7 @@ jobs:
       - name: Activate pinned Rust toolchain
         id: rust
         run: |
+          rustup toolchain install
           rustup show
           rustc --version
           cargo --version
