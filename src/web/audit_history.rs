@@ -55,6 +55,7 @@ struct HistoryPage {
     periods: Vec<Period>,
     payments: Vec<OriginalPayment>,
     revisions: Vec<Revision>,
+    amendments: Vec<super::due_amendments::Audit>,
 }
 
 impl HistoryPage {
@@ -74,6 +75,14 @@ impl HistoryPage {
         self.revisions
             .iter()
             .filter(move |r| r.payment_id == payment_id)
+    }
+
+    fn amendments_for(
+        &self,
+        due_id: impl std::borrow::Borrow<i64>,
+    ) -> impl Iterator<Item = &super::due_amendments::Audit> {
+        let due_id = *due_id.borrow();
+        self.amendments.iter().filter(move |a| a.due_id == due_id)
     }
 
     fn money(&self, cents: impl std::borrow::Borrow<i64>) -> String {
@@ -126,6 +135,7 @@ pub async fn history(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<
             periods,
             payments,
             revisions,
+            amendments: super::due_amendments::audits(&pool, None, Some(id)).await?,
         }
         .render()?,
     ))
@@ -175,6 +185,7 @@ mod tests {
                     issued: false,
                 },
             ],
+            amendments: vec![],
             revisions: vec![
                 Revision {
                     payment_id: 7,

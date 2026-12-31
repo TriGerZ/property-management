@@ -18,6 +18,7 @@ pub mod audit_history;
 mod availability;
 pub mod compliance;
 pub mod delivery;
+pub mod due_amendments;
 mod dues;
 mod forms;
 mod http;
@@ -49,7 +50,11 @@ pub async fn identity_mark() -> impl IntoResponse {
     )
 }
 pub async fn ready(State(pool): State<PgPool>) -> StatusCode {
-    if sqlx::query("SELECT 1").execute(&pool).await.is_ok() {
+    if sqlx::query_scalar::<_, bool>("SELECT current_setting('TimeZone') = 'Europe/Paris'")
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(false)
+    {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -1351,6 +1356,9 @@ async fn render_impl(
             "SELECT count(*) FROM leases WHERE financial_tracking AND due_day IS NULL AND ($1::bigint IS NULL OR property_id=$1)"
         ).bind(id).fetch_one(&pool).await?;
     }
+    // Capture the due/credit review token before loading its financial rows.
+    // A concurrent correction after this read invalidates the issuance token.
+    let review = corrections::review(&pool, due_id).await?;
     if matches!(section, "" | "rent" | "documents" | "due") {
         dues = sqlx::query_as::<_, Due>(
             "SELECT ledger.*,coalesce(requested_on::text,'') requested,
@@ -1511,7 +1519,7 @@ async fn render_impl(
             dues,
             tasks,
             payments,
-            review: corrections::review(&pool, due_id).await?,
+            review,
             partial_receipts,
             partial_receipt_tasks,
             deposit_tasks,
@@ -1734,9 +1742,14 @@ impl ReceiptData {
     }
 }
 
-pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Redirect> {
+pub async fn issue_receipt(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+    Query(issuance): Query<due_amendments::IssuanceVersion>,
+) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
     if !lock_due(&mut tx, id).await? {
+        issuance.verify(&mut tx, id).await?;
         let d = receipt_data(&mut tx, id).await?;
         let last_payment = d.full_payment_date()?;
         let now: NaiveDate = sqlx::query_scalar("SELECT current_date")
@@ -1781,6 +1794,7 @@ struct PartialCredit {
 pub async fn issue_payment_receipt(
     State(pool): State<PgPool>,
     Path(id): Path<i64>,
+    Query(issuance): Query<due_amendments::IssuanceVersion>,
 ) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
     let due_id: i64 = sqlx::query_scalar("SELECT due_id FROM allocated_payments WHERE id=$1")
@@ -1799,6 +1813,7 @@ pub async fn issue_payment_receipt(
     .fetch_one(&mut *tx)
     .await?;
     if !p.receipt_issued {
+        issuance.verify(&mut tx, due_id).await?;
         if final_issued || !p.receipt_eligible {
             return Err(AppError::Invalid(
                 "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",

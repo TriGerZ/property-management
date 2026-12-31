@@ -6,6 +6,7 @@ use sqlx::{FromRow, PgConnection};
 #[derive(Clone, Debug, FromRow)]
 pub(super) struct Period {
     pub id: i64,
+    pub version: String,
     pub period_start: NaiveDate,
     pub period_end: NaiveDate,
     pub due_on: NaiveDate,
@@ -88,8 +89,8 @@ impl Review {
         let mut replacement = None;
         for d in &periods {
             key.push_str(&format!(
-                "-{}-{}-{}-{}",
-                d.id, d.paid, d.archived, d.requested
+                "-{}-{}-{}-{}-{}",
+                d.id, d.version, d.paid, d.archived, d.requested
             ));
             if let Some(last) = end
                 && d.period_start <= last
@@ -194,7 +195,7 @@ pub(super) async fn adjust(
         return Ok(());
     }
     let periods = sqlx::query_as(
-        "SELECT d.*,l.paid,l.issued OR EXISTS(
+        "SELECT d.*,d.xmin::text version,l.paid,l.issued OR EXISTS(
              SELECT FROM payment_receipt_ledger WHERE due_id=d.id AND receipt_issued
          ) AS archived,
          EXISTS(SELECT FROM receipt_requests rr WHERE rr.due_id=d.id AND rr.requested_on IS NOT NULL) AS requested
@@ -267,6 +268,7 @@ mod tests {
         let start = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
         Period {
             id: 42,
+            version: "1".into(),
             period_start: start,
             period_end: start.with_day(last).unwrap(),
             due_on: start,
@@ -357,6 +359,9 @@ mod tests {
         let third = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
         assert_ne!(first.key, second.key);
         assert_ne!(second.key, third.key);
+        d.version = "2".into();
+        let corrected = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
+        assert_ne!(third.key, corrected.key);
     }
 
     #[test]
