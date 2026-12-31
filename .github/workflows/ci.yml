@@ -154,7 +154,7 @@ jobs:
       - name: Upload coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rust-unit-coverage
+          name: rust-unit-coverage-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/coverage
           retention-days: 7
           if-no-files-found: error
@@ -189,7 +189,9 @@ jobs:
           cache-to: type=gha,scope=property-management-ci,mode=max,ignore-error=true
       - name: Export image and verify identity
         id: export
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/ci-image"
           archive="$RUNNER_TEMP/ci-image/property-management.tar.gz"
           revision=$(git rev-parse HEAD)

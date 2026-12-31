@@ -4,7 +4,7 @@
   "requirements": [
     {
       "id": "LEGAL-RECEIPT-001",
-      "requirement": "Only exact rent and charges settlement permits issuance of a full receipt; a partial payment must not produce it.",
+      "requirement": "A full receipt requires full rent and charges settlement; a partial payment must not produce it.",
       "source": "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000028806698/",
       "status": "tested",
       "evidence": [
@@ -23,7 +23,8 @@
           "file": "tests/integration/smoke.sh",
           "anchor": "post 400 /receipts/1"
         }
-      ]
+      ],
+      "application_policy": "The app requires exact reconciliation and flags overpayments for review; this is a conservative product safeguard, not wording of Article 21."
     },
     {
       "id": "LEGAL-RECEIPT-002",
@@ -84,8 +85,15 @@
     },
     {
       "id": "LEGAL-DIAGNOSTIC-001",
-      "requirement": "Track applicable diagnostic documents and date-dependent decency and energy eligibility before new letting.",
+      "requirement": "Check date-dependent energy and decency eligibility before new letting.",
       "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F2042",
+      "status": "not-implemented",
+      "evidence": []
+    },
+    {
+      "id": "LEGAL-DIAGNOSTIC-002",
+      "requirement": "Track applicable diagnostic documents, validity and provision to tenants.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F33463",
       "status": "not-implemented",
       "evidence": []
     }
