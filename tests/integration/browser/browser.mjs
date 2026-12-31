@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
-import { checkNarrowRentJourney } from "./rent-journey.mjs";
+import { checkNarrowRentJourney, checkPartialProposalJourney } from "./rent-journey.mjs";
 import { checkFormRecovery } from "./form-recovery.mjs";
 
 const rawBase = process.env.TEST_BASE_URL;
@@ -403,6 +403,7 @@ try {
   await exerciseWizard(browser, "mobile", { width: 390, height: 844 }, true);
   await checkFormRecovery(browser, base, checkAccessibility);
   await exerciseHistoricalTracking(browser);
+  await checkPartialProposalJourney(browser, base, await createProperty("Prorata fictif"), checkAccessibility);
 } finally {
   await browser.close();
 }

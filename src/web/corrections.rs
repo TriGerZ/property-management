@@ -28,6 +28,8 @@ pub(super) struct Change {
     pub(super) amount_cents: i64,
     pub(super) received_on: NaiveDate,
     pub(super) changed_on: NaiveDate,
+    pub(super) refund_on: Option<NaiveDate>,
+    pub(super) refund_cents: Option<i64>,
 }
 
 #[derive(FromRow)]
@@ -37,6 +39,7 @@ pub(super) struct Target {
     pub(super) tenant_name: String,
     pub(super) period_start: NaiveDate,
     pub(super) period_end: NaiveDate,
+    pub(super) balance: i64,
 }
 
 #[derive(Default)]
@@ -45,10 +48,16 @@ pub(super) struct Review {
     pub(super) confirmed: Option<Identity>,
     pub(super) changes: Vec<Change>,
     pub(super) targets: Vec<Target>,
+    pub(super) refunded_payments: Vec<i64>,
+}
+impl Review {
+    pub(super) fn has_refund(&self, payment: impl std::borrow::Borrow<i64>) -> bool {
+        self.refunded_payments.contains(payment.borrow())
+    }
 }
 
 // The same owner restriction applies to the picker and to direct submissions.
-const TARGETS: &str = "SELECT l.id,l.label,l.tenant_name,l.period_start,l.period_end
+const TARGETS: &str = "SELECT l.id,l.label,l.tenant_name,l.period_start,l.period_end,l.expected-l.paid AS balance
     FROM rent_dues s JOIN rent_dues t ON s.ownership=t.ownership AND s.owner_name=t.owner_name
     AND s.owner_address=t.owner_address JOIN rent_ledger l ON l.id=t.id
     WHERE s.id=$1 AND s.id<>t.id AND NOT s.reconciliation_required AND NOT t.reconciliation_required AND s.identity_confirmed AND t.identity_confirmed AND NOT l.issued
@@ -87,11 +96,20 @@ pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
         .bind(None::<i64>)
         .fetch_all(pool)
         .await?;
+    let refunded_payments = sqlx::query_scalar(
+        "SELECT DISTINCT c.payment_id FROM payment_changes c
+         JOIN allocated_payments p ON p.id=c.payment_id
+         WHERE p.due_id=$1 AND c.kind='refund'",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
     Ok(Review {
         draft,
         confirmed,
         changes,
         targets,
+        refunded_payments,
     })
 }
 
@@ -157,6 +175,7 @@ pub struct Correction {
     target: Option<i64>,
     amount: Option<String>,
     received_on: Option<NaiveDate>,
+    refund_on: Option<NaiveDate>,
 }
 
 impl Correction {
@@ -168,6 +187,11 @@ impl Correction {
         surplus: i64,
     ) -> Result<(i64, NaiveDate)> {
         let input = || cents(self.amount.as_deref().unwrap_or_default());
+        if self.kind != "refund" && self.refund_on.is_some() {
+            return Err(AppError::Invalid(
+                "Date de remboursement réservée à un remboursement.",
+            ));
+        }
         match self.kind.as_str() {
             "reverse" => Ok((0, date)),
             "transfer" => Ok((old, date)),
@@ -186,6 +210,14 @@ impl Correction {
             }
             "refund" => {
                 let refund = input()?;
+                if !self
+                    .refund_on
+                    .is_some_and(|day| day >= date && day <= today)
+                {
+                    return Err(AppError::Invalid(
+                        "Indiquez la date réelle du remboursement, entre le versement et aujourd’hui.",
+                    ));
+                }
                 if refund == 0 || refund > old || refund > surplus {
                     return Err(AppError::Invalid(
                         "Remboursement supérieur au versement ou au trop-perçu, ou montant nul.",
@@ -248,11 +280,25 @@ pub async fn correct_payment(
             "Vérifiez le bailleur et l’échéance de destination.",
         ));
     }
+    if f.kind != "refund" {
+        let has_refund: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM payment_changes WHERE payment_id=$1 AND kind='refund')",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if has_refund {
+            return Err(AppError::Invalid(
+                "Un remboursement est déjà enregistré pour ce versement. Une rectification distincte est nécessaire pour préserver le flux bancaire réel.",
+            ));
+        }
+    }
     let (amount, received) = f.allocation(old, date, today, surplus)?;
+    let refund_cents = (f.kind == "refund").then_some(old - amount);
     protect_history(&mut tx, target, received, id).await?;
-    sqlx::query("INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason)
-        VALUES($1,$2,$3,$4,$5,$6,$7)").bind(id).bind(source).bind(target).bind(amount).bind(received)
-        .bind(f.kind).bind(reason).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason,refund_on,refund_cents)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(source).bind(target).bind(amount).bind(received)
+        .bind(f.kind).bind(reason).bind(f.refund_on).bind(refund_cents).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Redirect::to(&format!("/rent/{target}")))
 }
@@ -269,6 +315,7 @@ mod tests {
             kind: "refund".into(),
             amount: None,
             received_on: None,
+            refund_on: Some(today),
             due_id: 1,
             target: None,
             revision: 0,
@@ -282,7 +329,13 @@ mod tests {
         assert!(f.allocation(99, day, today, 200).is_err());
         assert!(f.allocation(200, day, today, -1).is_err());
         assert_eq!(f.allocation(200, day, today, 100).unwrap(), (100, day));
+        for invalid in [None, day.pred_opt(), today.succ_opt()] {
+            f.refund_on = invalid;
+            assert!(f.allocation(200, day, today, 100).is_err());
+        }
+        f.refund_on = Some(today);
         assert_eq!(f.allocation(100, day, today, 100).unwrap(), (0, day));
+        f.refund_on = None;
         f.kind = "correct".into();
         assert!(f.allocation(200, day, today, 0).is_err());
         f.received_on = today.succ_opt();

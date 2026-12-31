@@ -44,7 +44,7 @@ pub(super) struct Replacement {
 
 // Round each component to the nearest cent, ties upwards. Use a wide
 // intermediate so even a legacy bigint amount can be multiplied safely.
-fn prorate(amount: i64, days: u32, month_days: u32) -> i64 {
+pub(super) fn prorate(amount: i64, days: u32, month_days: u32) -> i64 {
     ((i128::from(amount) * i128::from(days) + i128::from(month_days / 2)) / i128::from(month_days))
         as i64
 }
