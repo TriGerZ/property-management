@@ -87,6 +87,11 @@ impl Draft {
             && self.value("revision", "") == revision.borrow().to_string()
             && self.value("kind", "") == kind
     }
+    pub fn due_amendment(&self, id: impl Borrow<i64>, version: &str, kind: &str) -> bool {
+        self.matches("due_amendment", id)
+            && self.value("version", "") == version
+            && self.value("kind", "") == kind
+    }
     pub fn retained(
         &self,
         name: &str,
@@ -110,6 +115,7 @@ enum Target {
     Review(i64),
     Correction(i64),
     Identity(i64),
+    DueAmendment(i64),
     Request(i64),
     Reconciliation(i64),
     Receipt(i64),
@@ -136,6 +142,7 @@ impl Target {
             ["", "leases", n, "review"] => Some(Self::Review(id(n)?)),
             ["", "payments", n, "corrections"] => Some(Self::Correction(id(n)?)),
             ["", "rent", n, "identity"] => Some(Self::Identity(id(n)?)),
+            ["", "rent", n, "amendment"] => Some(Self::DueAmendment(id(n)?)),
             ["", "rent", n, "request"] => Some(Self::Request(id(n)?)),
             ["", "rent", n, "reconciliation"] => Some(Self::Reconciliation(id(n)?)),
             ["", "receipts", n] => Some(Self::Receipt(id(n)?)),
@@ -177,6 +184,7 @@ impl Target {
             Self::Review(n) => ("review", n, format!("/leases/{n}/review")),
             Self::Correction(n) => ("correction", n, rent_path(numeric("due_id").unwrap_or(0))),
             Self::Identity(n) => ("identity", n, rent_path(n)),
+            Self::DueAmendment(n) => ("due_amendment", n, rent_path(n)),
             Self::Request(n) => ("request", n, rent_path(n)),
             Self::Reconciliation(n) => ("reconciliation", n, rent_path(n)),
             Self::Receipt(n) => ("receipt", n, rent_path(n)),
@@ -208,6 +216,7 @@ impl Target {
         let due_id = match self {
             Self::Payment
             | Self::Identity(_)
+            | Self::DueAmendment(_)
             | Self::Request(_)
             | Self::Reconciliation(_)
             | Self::Receipt(_) => Some(draft.id),
@@ -373,6 +382,24 @@ mod tests {
         assert!(!matching(&fields("12"), false, "13"));
         assert!(!matching(&fields(""), true, "13"));
         assert!(matching(&fields(""), false, "13"));
+    }
+
+    #[test]
+    fn amendment_recovery_never_replays_stale_or_other_form_values() {
+        let draft = Target::DueAmendment(12).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("version".into(), "12:7:0:0".into()),
+                ("kind".into(), "terms".into()),
+                ("rent".into(), "bad".into()),
+            ]),
+        );
+        assert!(draft.due_amendment(12_i64, "12:7:0:0", "terms"));
+        assert!(!draft.due_amendment(12_i64, "12:8:0:0", "terms"));
+        assert!(!draft.due_amendment(12_i64, "12:7:0:0", "identity"));
+        assert!(!draft.due_amendment(13_i64, "12:7:0:0", "terms"));
+        let stale = draft.due_amendment(12_i64, "12:8:0:0", "terms");
+        assert_eq!(draft.retained("rent", "100,00", stale), "100,00");
     }
 
     #[test]
