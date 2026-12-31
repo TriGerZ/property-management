@@ -14,6 +14,10 @@ jobs:
           POSTGRES_DB: property_management_test
           POSTGRES_USER: property_management_test
           POSTGRES_PASSWORD: local_ci_only
+          PGUSER: property_management_test
+          PGDATABASE: property_management_test
+          PGPASSWORD: local_ci_only
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
         ports:
           - 5432:5432
         options: >-
@@ -24,7 +28,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://property_management_test:local_ci_only@127.0.0.1:5432/property_management_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Rust tools
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Format
