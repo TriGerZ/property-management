@@ -73,7 +73,6 @@ def check(root, manifest, passing_tests=None):
                                path.read_text(encoding="utf-8"), flags=re.MULTILINE)
     )
     seen = set()
-    domain_only = 0
     for requirement in manifest["requirements"]:
         identifier = requirement["id"]
         source = urlparse(requirement["source"])
@@ -88,11 +87,10 @@ def check(root, manifest, passing_tests=None):
             raise SystemExit(f"{identifier} needs a golden source URL.")
         if not requirement["requirement"].strip():
             raise SystemExit(f"{identifier} has no requirement description.")
-        if status not in {"tested", "domain-only"} or not evidence:
+        if status != "tested" or not evidence:
             raise SystemExit(f"{identifier}: every rule requires test evidence.")
         if not any(item["suite"] == "unit" for item in evidence):
             raise SystemExit(f"{identifier}: a passing Rust test is required.")
-        domain_only += status == "domain-only"
         for item in evidence:
             file = (root / item["file"]).resolve()
             suite = item["suite"]
@@ -114,11 +112,13 @@ def check(root, manifest, passing_tests=None):
                     raise SystemExit(f"{identifier}: missing or ambiguous test name: {fn[1]}")
             if not valid_file or not file.is_file() or not valid_anchor(suite, file, anchor, passing_tests):
                 raise SystemExit(f"{identifier}: missing test evidence in {relative}: {anchor!r}")
+        if not any(item["suite"] == "backend" for item in evidence):
+            raise SystemExit(f"{identifier}: backend integration evidence is required.")
         print(f"{identifier}: {status}, {len(evidence)} test references present")
     if not seen:
         raise SystemExit("Empty requirements register.")
     check_guide((root / "docs/landlord-obligations.md").read_text(encoding="utf-8"), seen)
-    print(f"{len(seen)} rules linked, {domain_only} domain-only. No certification of compliance.")
+    print(f"{len(seen)} rules with unit and backend evidence. No certification of compliance.")
 
 
 if __name__ == "__main__":

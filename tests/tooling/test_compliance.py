@@ -68,18 +68,20 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 checker["check_guide"](invalid, registered)
 
-    def test_domain_rules_require_executed_unit_evidence(self):
+    def test_rules_require_executed_unit_and_backend_evidence(self):
         root = self.file.parent
         (root / "src").mkdir()
         (root / "src/rule.rs").write_text("#[test]\nfn verifies_room() {}")
         rule = {"id": "LEGAL-ROOM-001", "source": "https://www.anil.org/",
-                "requirement": "Room", "status": "domain-only", "evidence": []}
+                "requirement": "Room", "status": "tested", "evidence": []}
         manifest = {"reviewed_on": datetime.date.today().isoformat(), "requirements": [rule]}
         with self.assertRaisesRegex(SystemExit, "requires test evidence"):
             checker["check"](root, manifest)
         rule["evidence"] = [{"suite": "unit", "file": "src/rule.rs", "anchor": "fn verifies_room()"}]
         with self.assertRaisesRegex(SystemExit, "missing test evidence"):
             checker["check"](root, manifest, set())
-        rule["status"] = "not-implemented"
+        with self.assertRaisesRegex(SystemExit, "backend integration evidence"):
+            checker["check"](root, manifest, {"verifies_room"})
+        rule["status"] = "domain-only"
         with self.assertRaisesRegex(SystemExit, "requires test evidence"):
             checker["check"](root, manifest)

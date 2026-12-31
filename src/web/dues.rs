@@ -17,6 +17,10 @@ pub(super) struct Due {
     pub(super) paid: i64,
     pub(super) last_payment: Option<NaiveDate>,
     pub(super) issued: bool,
+    pub(super) requested: String,
+    pub(super) consent: bool,
+    pub(super) delivered: String,
+    pub(super) channel: String,
     pub(super) charge_type_known: bool,
 }
 impl Due {
@@ -58,7 +62,9 @@ impl Due {
     pub(super) fn needs_action(&self, today: &NaiveDate) -> bool {
         match self.settlement() {
             Settlement::Overpaid { .. } => true,
-            Settlement::Paid => !self.issued,
+            Settlement::Paid => {
+                !self.issued || (!self.requested.is_empty() && self.delivered.is_empty())
+            }
             Settlement::Unpaid | Settlement::Partial { .. } => self.due_on < *today,
         }
     }

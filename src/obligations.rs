@@ -59,15 +59,21 @@ pub enum Review {
 /// Supply the verified label, including any official replacement attestation.
 /// An updated label does not extend the report's original validity.
 pub fn energy(event: NaiveDate, report: &Report, label: Option<char>) -> Review {
+    if !report.valid_on(event) {
+        return Review::Unknown;
+    }
+    energy_class(event, label)
+}
+
+/// A known excluded class is sufficient to stop a new ordinary contract.
+/// Report validity must still be checked separately.
+pub fn energy_class(event: NaiveDate, label: Option<char>) -> Review {
     let last = match event.year() {
         ..=2024 => return Review::Unknown,
         2025..=2027 => 'F',
         2028..=2033 => 'E',
         _ => 'D',
     };
-    if !report.valid_on(event) {
-        return Review::Unknown;
-    }
     match label {
         Some(c @ 'A'..='G') if c <= last => Review::Satisfied,
         Some('A'..='G') => Review::Required,

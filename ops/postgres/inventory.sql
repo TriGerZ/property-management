@@ -14,3 +14,14 @@ SELECT name, jsonb_array_length(coalesce(rows, '[]'::jsonb)),
 FROM table_contents ORDER BY name;
 SELECT sequencename, last_value FROM pg_sequences
 WHERE schemaname = 'public' ORDER BY sequencename;
+-- Older archives can be inventoried before applying the review migration.
+SELECT to_regclass('public.lease_reviews') IS NOT NULL AS has_reviews \gset
+\if :has_reviews
+WITH reviews(name, rows) AS (
+    SELECT 'lease_reviews', jsonb_agg(to_jsonb(t) ORDER BY id) FROM lease_reviews t
+    UNION ALL SELECT 'receipt_requests', jsonb_agg(to_jsonb(t) ORDER BY due_id) FROM receipt_requests t
+)
+SELECT name, jsonb_array_length(coalesce(rows, '[]'::jsonb)),
+    encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex')
+FROM reviews ORDER BY name;
+\endif

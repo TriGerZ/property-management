@@ -2,8 +2,9 @@
 
 Every requirement in sections 1–3 of the [landlord guide](landlord-obligations.md) has an ID in the [register](../tests/compliance/requirements.json). Add IDs to each new table row or bullet. Static checks reject unmatched IDs and missing evidence. The unit job also checks each cited Rust test against actual passing results. Backend assertions run in the separate integration job.
 
-- `tested` covers an existing application path, currently receipt eligibility and rendering.
-- `domain-only` covers a [pure decision or checklist](../src/obligations.rs) with fictional inputs. The application does not yet collect or enforce these inputs. The guide's current-app column tracks those gaps. Conditional documents, valid-through dates, local rules, exceptional regimes and supporting proof need human review.
+Every ID needs both an executed Rust test and an assertion from the isolated backend suite. The [server checks](../src/web/compliance.rs) use [domain rules](../src/obligations.rs) with operator-supplied facts. Some rules block a write, while others display a warning or calculate a deadline. Browser tests exercise the wizard, review and manual handover. CI rejects a downgrade to unit-only evidence.
+
+Dots handles source monitoring separately. Review any reported change against the official text and effective dates. Update the guide, register, server behavior and boundary examples together. The test jobs do not fetch or interpret remote pages.
 
 To reproduce the execution check in Bash, run the following from the repository root.
 

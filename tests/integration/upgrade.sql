@@ -16,6 +16,7 @@ INSERT INTO receipts(due_id,issued_on,pdf) VALUES(1,'2024-01-15','archived');
 -- Simulate an existing lease whose charge mode is now known, but may have changed.
 UPDATE leases SET charge_type='provisions';
 \i migrations/0006_due_charge_type.sql
+\i migrations/0007_lease_reviews.sql
 DO $$
 BEGIN
  ASSERT NOT EXISTS (SELECT FROM pending_periods);

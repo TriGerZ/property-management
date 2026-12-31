@@ -42,6 +42,11 @@ fn router(pool: PgPool) -> Router {
         .route("/properties/{id}", get(web::detail))
         .route("/properties/{id}/{section}", get(web::detail))
         .route("/leases", post(web::lease))
+        .route(
+            "/leases/{id}/review",
+            get(web::compliance::review).post(web::compliance::save),
+        )
+        .route("/rent/{id}/request", post(web::compliance::request))
         .route("/rent", get(web::page))
         .route("/rent/{id}", get(web::due_detail))
         .route("/partial", post(web::partial))
