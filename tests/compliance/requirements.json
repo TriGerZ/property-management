@@ -84,7 +84,7 @@
     },
     {
       "id": "LEGAL-RECEIPT-004",
-      "requirement": "Record a free receipt request and manual handover. Require explicit agreement for email and an issued, signed receipt before recording delivery.",
+      "requirement": "Record requests independently from actual full or partial receipt handover, including voluntary delivery without inventing a request. Require explicit agreement for email and an issued, signed receipt before recording delivery.",
       "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F35247",
       "status": "tested",
       "evidence": [
@@ -92,6 +92,11 @@
           "suite": "unit",
           "file": "src/obligations/tests.rs",
           "anchor": "fn receipt_request_never_implies_email_consent()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/delivery.rs",
+          "anchor": "fn voluntary_delivery_requires_signature_date_and_consent_but_not_request()"
         },
         {
           "suite": "backend",

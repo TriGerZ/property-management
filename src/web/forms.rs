@@ -103,6 +103,7 @@ enum Target {
     Reconciliation(i64),
     Receipt(i64),
     PaymentReceipt(i64),
+    PartialDelivery(i64),
 }
 
 fn rent_path(id: i64) -> String {
@@ -128,6 +129,7 @@ impl Target {
             ["", "rent", n, "reconciliation"] => Some(Self::Reconciliation(id(n)?)),
             ["", "receipts", n] => Some(Self::Receipt(id(n)?)),
             ["", "payment-receipts", n] => Some(Self::PaymentReceipt(id(n)?)),
+            ["", "payment-receipts", n, "delivery"] => Some(Self::PartialDelivery(id(n)?)),
             _ => None,
         }
     }
@@ -168,6 +170,7 @@ impl Target {
             Self::Reconciliation(n) => ("reconciliation", n, rent_path(n)),
             Self::Receipt(n) => ("receipt", n, rent_path(n)),
             Self::PaymentReceipt(n) => ("payment_receipt", n, "/rent".into()),
+            Self::PartialDelivery(n) => ("partial_delivery", n, "/rent".into()),
         };
         Draft {
             message,
@@ -201,14 +204,19 @@ impl Target {
                 .values
                 .get("due_id")
                 .and_then(|v| v.parse::<i64>().ok()),
-            Self::PaymentReceipt(n) => {
+            Self::PaymentReceipt(n) | Self::PartialDelivery(n) => {
                 let due: i64 = sqlx::query_scalar(
-                    "SELECT due_id FROM payment_receipt_ledger WHERE payment_id=$1",
+                    "SELECT due_id FROM payment_receipt_ledger WHERE payment_id=$1 AND (NOT $2 OR receipt_issued)",
                 )
                 .bind(n)
+                .bind(matches!(self, Self::PartialDelivery(_)))
                 .fetch_one(&pool)
                 .await?;
-                draft.back = rent_path(due);
+                draft.back = if matches!(self, Self::PartialDelivery(_)) {
+                    format!("/rent/{due}#payment-delivery-{n}")
+                } else {
+                    rent_path(due)
+                };
                 Some(due)
             }
             _ => None,

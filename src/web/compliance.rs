@@ -2,11 +2,10 @@
 use super::forms::Draft;
 use super::{
     AppError, Form, Html, LeaseForm as Wizard, Path, PgPool, Redirect, Result, State, Template,
-    cents, lock_due,
+    cents,
 };
 use chrono::NaiveDate;
 use property_management::obligations::*;
-use serde::Deserialize;
 use std::collections::BTreeMap;
 
 fn regime(kind: &str, shared: bool) -> Option<Lease> {
@@ -96,67 +95,6 @@ impl Terms {
         }
         Ok(())
     }
-}
-
-#[derive(Deserialize)]
-pub struct Request {
-    requested_on: NaiveDate,
-    consent: String,
-    delivered_on: String,
-    channel: String,
-    signed: Option<String>,
-}
-
-pub async fn request(
-    State(pool): State<PgPool>,
-    Path(id): Path<i64>,
-    Form(f): Form<Request>,
-) -> Result<Redirect> {
-    let agreed = match f.consent.as_str() {
-        "yes" => true,
-        "no" => false,
-        _ => return Err(AppError::Invalid("Accord invalide.")),
-    };
-    let delivered = date(&f.delivered_on)?;
-    let channel = match (delivered, f.channel.as_str()) {
-        (None, "") => None,
-        (Some(_), "paper") => Some("paper"),
-        (Some(_), "email") if receipt_request(true, Some(agreed)) == Delivery::FreePaperOrEmail => {
-            Some("email")
-        }
-        _ => {
-            return Err(AppError::Invalid(
-                "Vérifiez la date, le canal et l’accord explicite pour le courriel.",
-            ));
-        }
-    };
-    let mut tx = pool.begin().await?;
-    let issued = lock_due(&mut tx, id).await?;
-    let (today, issued_on): (NaiveDate, Option<NaiveDate>) =
-        sqlx::query_as("SELECT current_date,(SELECT issued_on FROM receipts WHERE due_id=$1)")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if f.requested_on > today
-        || delivered.is_some_and(|day| {
-            !issued
-                || day > today
-                || day < f.requested_on
-                || Some(day) < issued_on
-                || f.signed.as_deref() != Some("yes")
-        })
-    {
-        return Err(AppError::Invalid(
-            "Vérifiez les dates de demande, de génération et de remise de la quittance signée.",
-        ));
-    }
-    sqlx::query("INSERT INTO receipt_requests(due_id,requested_on,email_agreed,delivered_on,channel)
-        VALUES($1,$2,$3,$4,$5) ON CONFLICT(due_id) DO UPDATE SET requested_on=$2,email_agreed=$3,delivered_on=$4,channel=$5
-        WHERE receipt_requests.delivered_on IS NULL RETURNING due_id")
-        .bind(id).bind(f.requested_on).bind(agreed).bind(delivered).bind(channel)
-        .fetch_optional(&mut *tx).await?.ok_or(AppError::Invalid("Remise déjà enregistrée."))?;
-    tx.commit().await?;
-    Ok(Redirect::to(&format!("/rent/{id}#delivery")))
 }
 
 type Facts = BTreeMap<String, String>;

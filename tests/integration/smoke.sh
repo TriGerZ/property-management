@@ -205,6 +205,10 @@ expect_race_pair '303,409'
 [[ $(sql "SELECT count(*) || ':' || sum(amount_cents) FROM payments WHERE due_id=1") == 1:90000 ]]
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='TEST-001'") == 1 ]]
 post 400 /receipts/1 ''
+today=$(sql 'SELECT current_date')
+post 303 /rent/1/request "requested_on=$today&consent=no&delivered_on=&channel="
+get 200 /rent/1
+grep -q 'règlement intégral en attente' "$tmp/response"
 request -fsS "$base/?month=2026-12" -o "$tmp/partial-dashboard.html"
 grep -q 'Reçu à générer' "$tmp/partial-dashboard.html"
 request -fsS "$base/rent/1" -o "$tmp/partial-detail.html"
@@ -220,6 +224,22 @@ cmp "$tmp/partial-receipt.pdf" "$tmp/partial-receipt-duplicate.pdf"
 request -fsS "$base/" -o "$tmp/partial-dashboard-after.html"
 if grep -q 'Reçu à générer' "$tmp/partial-dashboard-after.html"; then
   echo 'Issued partial receipt remains actionable' >&2
+  exit 1
+fi
+# The generated PDF remains actionable for delivery across reporting periods.
+grep -q 'Reçu à remettre' "$tmp/partial-dashboard-after.html"
+get 200 '/?month=2020-01'
+grep -q 'Reçu à remettre' "$tmp/response"
+today=$(sql 'SELECT current_date')
+partial_delivery="delivered_on=$today&channel=email&signed=yes"
+post 400 /payment-receipts/1/delivery "$partial_delivery&consent=no"
+post 400 /payment-receipts/1/delivery "${partial_delivery/signed=yes/signed=}&consent=yes"
+post 303 /payment-receipts/1/delivery "$partial_delivery&consent=yes"
+post 400 /payment-receipts/1/delivery "$partial_delivery&consent=yes"
+[[ $(sql "SELECT count(*) FROM payment_receipt_deliveries WHERE payment_id=1 AND signed_confirmed AND channel='email' AND email_agreed") == 1 ]]
+get 200 '/?month=2020-01'
+if grep -q 'Reçu à remettre' "$tmp/response"; then
+  echo 'Delivered partial receipt remains in actions' >&2
   exit 1
 fi
 post 409 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
@@ -245,10 +265,11 @@ get 200 '/?month=2020-01'
 grep -Fq 'Quittance à remettre' "$tmp/response"
 post 400 /rent/1/request "$delivery&consent=no"
 post 400 /rent/1/request "${delivery/signed=yes/signed=}&consent=yes"
-post 303 /rent/1/request "$delivery&consent=yes"
+post 303 /rent/1/request "${delivery/requested_on=$today/requested_on=}&consent=yes"
 post 400 /rent/1/request "$delivery&consent=yes"
 get 200 /rent/1
 grep -Fq 'par courriel avec accord' "$tmp/response"
+[[ $(sql 'SELECT count(*) FROM receipt_requests WHERE due_id=1 AND requested_on IS NOT NULL AND signed_confirmed') == 1 ]]
 request -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
 head -c 5 "$tmp/receipt.pdf" | grep -q '^%PDF-'
 post 303 /leases "id=1&property_id=1&tenant_name=Locataire+modifie&tenant_email=&kind=furnished&charge_type=provisions&due_day=1&deposit=900&rent=1000&charges=99&start_on=2024-01-15&end_on=2024-03-10"
@@ -299,7 +320,7 @@ grep -q 'Télécharger la quittance' "$tmp/filtered.html"
 request -fsS "$base/rent/1" -o "$tmp/detail.html"
 grep -q 'TEST-001' "$tmp/detail.html"
 grep -q 'TEST-002' "$tmp/detail.html"
-grep -q 'Remise enregistrée' "$tmp/detail.html"
+grep -q 'Envoyée' "$tmp/detail.html"
 if grep -q 'action="/payments"' "$tmp/detail.html"; then
   echo 'Payment form shown on a settled due' >&2
   exit 1
@@ -337,6 +358,14 @@ request -fsS "$base/receipts/$jan" -o "$tmp/jan.pdf"
 issue_document "/receipts/$jan" "/rent/$jan#receipt-action"
 request -fsS "$base/receipts/$jan" -o "$tmp/jan-retry.pdf"
 cmp "$tmp/jan.pdf" "$tmp/jan-retry.pdf"
+# No fabricated request when a new full receipt is voluntarily delivered.
+[[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$jan AND requested_on IS NULL AND delivered_on IS NULL") == 1 ]]
+get 200 '/?month=2020-01'
+grep -Fq 'Quittance à remettre · Cross-property control' "$tmp/response"
+post 303 "/rent/$jan/request" "consent=no&delivered_on=$today&channel=paper&signed=yes"
+[[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$jan AND requested_on IS NULL AND delivered_on IS NOT NULL AND signed_confirmed") == 1 ]]
+get 200 '/?month=2020-01'
+assert_absent 'Quittance à remettre · Cross-property control' "$tmp/response"
 
 # On a settled due, a racing excess payment cannot coexist with an issued
 # receipt. The first request may win either way, but only one can succeed.
@@ -548,6 +577,7 @@ post 303 "/payment-receipts/$credit_id" ''
 [[ $(sql "SELECT tenant_name_at_issue FROM payment_receipts WHERE payment_id=$credit_id") == 'Historical tenant' ]]
 
 # An issued period is immutable even when a lease closure is requested.
+post 303 "/payment-receipts/$part/delivery" "consent=no&delivered_on=$today&channel=paper&signed=yes"
 get 200 "/receipts/$src"
 cp "$tmp/response" "$tmp/pre-exit.pdf"
 post 400 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-02-15"
@@ -580,6 +610,9 @@ post 400 /payments "due_id=$src&external_reference=HELD-NEW&amount=1&received_on
 post 400 "/receipts/$src" ''
 get 200 "/rent/$src"
 grep -Fq 'Régularisation nécessaire' "$tmp/response"
+grep -Fq 'Remise signée le' "$tmp/response"
+grep -Fq 'sur papier' "$tmp/response"
+assert_absent "action=\"/payment-receipts/$part/delivery\"" "$tmp/response"
 assert_absent 'id="payment-form"' "$tmp/response"
 get 200 "/rent?filter=reconciliation"
 grep -Fq "href=\"/rent/$src#reconciliation\"" "$tmp/response"
@@ -649,6 +682,11 @@ grep -Fq 'Solde à vérifier : 396,00 €' "$tmp/response"
 nov_payment=$(sql "SELECT id FROM payments WHERE external_reference='EXIT-CREDIT'")
 post 303 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=correct&amount=110&received_on=2024-11-05&reason=Historical+correction"
 post 303 "/rent/$nov/request" 'requested_on=2024-11-06&consent=yes&delivered_on=&channel='
+post 303 "/payment-receipts/$nov_payment" ''
+get 200 "/payment-receipts/$nov_payment"
+cp "$tmp/response" "$tmp/pre-held-partial.pdf"
+get 200 /
+grep -Fq "href=\"/rent/$nov#payment-delivery-$nov_payment\"" "$tmp/response"
 post 400 /leases "$edit_nov"
 nov_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
 [[ -n "$nov_key" ]]
@@ -663,6 +701,9 @@ grep -Fq 'Accord pour courriel recueilli' "$tmp/response"
 assert_absent "action=\"/rent/$nov/identity\"" "$tmp/response"
 assert_absent "action=\"/rent/$nov/request\"" "$tmp/response"
 assert_absent "action=\"/payments/$nov_payment/corrections\"" "$tmp/response"
+assert_absent "action=\"/payment-receipts/$nov_payment/delivery\"" "$tmp/response"
+get 200 /
+assert_absent "href=\"/rent/$nov#payment-delivery-$nov_payment\"" "$tmp/response"
 [[ $(sql "SELECT NOT issued AND reconciliation_required FROM rent_ledger WHERE id=$nov") == t ]]
 protected_http_operations() {
   post 400 /payments "due_id=$nov&external_reference=INVALID-HELD-NEW&amount=892&received_on=2024-11-06"
@@ -678,6 +719,8 @@ protected_http_operations() {
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=reverse&reason=Invalid"
   grep -Fq 'Décompte initial protégé' "$tmp/response"
+  post 400 "/payment-receipts/$nov_payment/delivery" "consent=no&delivered_on=$today&channel=paper&signed=yes"
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/rent/$nov/request" 'requested_on=2024-11-06&consent=no&delivered_on=&channel='
   grep -Fq 'Décompte initial protégé' "$tmp/response"
 }
@@ -685,8 +728,11 @@ protected_http_operations
 post 303 "/rent/$nov/reconciliation" 'resolved_on=2024-11-20&note=Example+external+final+account'
 protected_http_operations
 [[ $(sql "SELECT NOT issued AND reconciliation_required AND paid=11000 FROM rent_ledger WHERE id=$nov") == t ]]
-[[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$nov_payment") == 0 ]]
+[[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$nov_payment") == 1 ]]
 [[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$nov_payment") == 1 ]]
+[[ $(sql "SELECT count(*) FROM payment_receipt_deliveries WHERE payment_id=$nov_payment AND delivered_on IS NULL") == 1 ]]
+get 200 "/payment-receipts/$nov_payment"
+cmp "$tmp/pre-held-partial.pdf" "$tmp/response"
 [[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$nov AND requested_on='2024-11-06' AND email_agreed") == 1 ]]
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='INVALID-HELD-NEW'") == 0 ]]
 post 400 /leases "id=$exit_lease&$exit_terms&end_on=2024-11-16"

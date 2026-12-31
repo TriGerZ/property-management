@@ -16,6 +16,7 @@ mod corrections;
 pub use corrections::{confirm_identity, correct_payment};
 mod availability;
 pub mod compliance;
+pub mod delivery;
 mod dues;
 mod forms;
 mod http;
@@ -673,6 +674,19 @@ struct Payment {
     receipt_issued: bool,
     final_receipt_issued: bool,
     reconciliation_required: bool,
+    delivery_tracked: bool,
+    consent: bool,
+    delivered: String,
+    channel: String,
+}
+impl Payment {
+    fn needs_delivery(&self) -> bool {
+        !self.reconciliation_required
+            && self.receipt_issued
+            && self.delivery_tracked
+            && self.delivered.is_empty()
+            && !self.final_receipt_issued
+    }
 }
 #[derive(FromRow)]
 struct Pending {
@@ -1061,7 +1075,7 @@ async fn render_impl(
         dues = sqlx::query_as::<_, Due>(
             "SELECT ledger.*,coalesce(requested_on::text,'') requested,
              coalesce(email_agreed,false) consent,coalesce(delivered_on::text,'') delivered,
-             coalesce(channel,'') channel FROM rent_ledger ledger LEFT JOIN receipt_requests ON due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
+             coalesce(channel,'') channel, receipt_requests.due_id IS NOT NULL AS delivery_tracked FROM rent_ledger ledger LEFT JOIN receipt_requests ON due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
              AND (NOT $2 OR issued) AND ($3::bigint IS NULL OR id=$3) ORDER BY period_start DESC,id",
         )
         .bind(id)
@@ -1075,7 +1089,10 @@ async fn render_impl(
             return Err(AppError::Missing);
         }
         sqlx::query_as::<_, Payment>(
-            "SELECT * FROM payment_receipt_ledger WHERE due_id=$1 ORDER BY received_on,payment_id",
+            "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
+             coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
+             coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
+             LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE due_id=$1 ORDER BY received_on,ledger.payment_id",
         )
         .bind(key)
         .fetch_all(&pool)
@@ -1085,8 +1102,11 @@ async fn render_impl(
     };
     let partial_receipts = if section == "documents" {
         sqlx::query_as::<_, Payment>(
-            "SELECT * FROM payment_receipt_ledger WHERE receipt_issued
-             AND ($1::bigint IS NULL OR property_id=$1) ORDER BY received_on DESC,payment_id DESC",
+            "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
+             coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
+             coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
+             LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE receipt_issued
+             AND ($1::bigint IS NULL OR property_id=$1) ORDER BY received_on DESC,ledger.payment_id DESC",
         )
         .bind(id)
         .fetch_all(&pool)
@@ -1096,8 +1116,12 @@ async fn render_impl(
     };
     let partial_receipt_tasks = if section.is_empty() {
         sqlx::query_as::<_, Payment>(
-            "SELECT * FROM payment_receipt_ledger WHERE receipt_eligible AND NOT receipt_issued
-             AND NOT final_receipt_issued ORDER BY received_on,payment_id",
+            "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
+             coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
+             coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
+             LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE NOT ledger.reconciliation_required AND NOT final_receipt_issued AND (
+             (receipt_eligible AND NOT receipt_issued) OR
+             (receipt_issued AND delivery.payment_id IS NOT NULL AND delivery.delivered_on IS NULL)) ORDER BY received_on,ledger.payment_id",
         )
         .fetch_all(&pool)
         .await?
@@ -1377,6 +1401,10 @@ pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> R
         .bind(&d.tenant_name)
         .execute(&mut *tx)
         .await?;
+        // Preserve earlier request/consent. Historical and idempotent issuance
+        // retries must not create tracking by themselves.
+        sqlx::query("INSERT INTO receipt_requests(due_id,email_agreed) VALUES($1,false) ON CONFLICT(due_id) DO NOTHING")
+            .bind(id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(Redirect::to(&format!("/rent/{id}#receipt-action")))
@@ -1442,6 +1470,10 @@ pub async fn issue_payment_receipt(
             .bind(today)
             .bind(pdf)
             .bind(&d.tenant_name).bind(p.paid_to_date)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO payment_receipt_deliveries(payment_id) VALUES($1)")
+            .bind(id)
             .execute(&mut *tx)
             .await?;
     }

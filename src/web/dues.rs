@@ -21,6 +21,7 @@ pub(super) struct Due {
     pub(super) consent: bool,
     pub(super) delivered: String,
     pub(super) channel: String,
+    pub(super) delivery_tracked: bool,
     pub(super) charge_type_known: bool,
     pub(super) reconciliation_required: bool,
     pub(super) reconciliation_resolved_on: Option<NaiveDate>,
@@ -83,7 +84,7 @@ impl Due {
         match self.settlement() {
             Settlement::Overpaid { .. } => true,
             Settlement::Paid => {
-                !self.issued || (!self.requested.is_empty() && self.delivered.is_empty())
+                !self.issued || (self.delivery_tracked && self.delivered.is_empty())
             }
             Settlement::Unpaid | Settlement::Partial { .. } => self.due_on < *today,
         }
