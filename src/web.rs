@@ -1,10 +1,8 @@
 use askama::Template;
 use axum::{
     Form,
-    body::Body,
-    extract::{Path, Request, State},
-    http::{HeaderValue, StatusCode, header},
-    middleware::Next,
+    extract::{Path, State},
+    http::{StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use chrono::{Datelike, NaiveDate};
@@ -14,106 +12,14 @@ use sqlx::{FromRow, PgPool};
 
 use crate::receipt;
 
-pub async fn local_only(req: Request<Body>, next: Next) -> Response {
-    let host = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    let authority = host.split(':').next().unwrap_or_default();
-    if !matches!(authority, "localhost" | "127.0.0.1") {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if req.method() != axum::http::Method::GET && req.method() != axum::http::Method::HEAD {
-        let expected = format!("http://{host}");
-        let origin = req
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok());
-        if origin != Some(expected.as_str()) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-    }
-    let mut response = next.run(req).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    response
-        .headers_mut()
-        .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; style-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"));
-    response
-}
+mod http;
+mod validation;
 
-#[derive(Debug)]
-pub enum AppError {
-    Invalid(&'static str),
-    DuplicatePaymentReference,
-    Database(sqlx::Error),
-    Template(askama::Error),
-    Missing,
-}
-impl From<sqlx::Error> for AppError {
-    fn from(value: sqlx::Error) -> Self {
-        Self::Database(value)
-    }
-}
-impl From<askama::Error> for AppError {
-    fn from(value: askama::Error) -> Self {
-        Self::Template(value)
-    }
-}
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Invalid(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
-            Self::Missing => (StatusCode::NOT_FOUND, "Élément introuvable").into_response(),
-            Self::DuplicatePaymentReference => (
-                StatusCode::CONFLICT,
-                "Cette référence de paiement existe déjà. Aucun paiement supplémentaire n’a été enregistré.",
-            )
-                .into_response(),
-            Self::Database(e) => {
-                let code = e.as_database_error().and_then(|e| e.code());
-                tracing::warn!(kind=?code, "Database operation failed");
-                let status = match e {
-                    sqlx::Error::RowNotFound => StatusCode::NOT_FOUND,
-                    sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut | sqlx::Error::Io(_) => {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    }
-                    _ => database_error_status(code.as_deref()),
-                };
-                let message = match status {
-                    StatusCode::NOT_FOUND => "Élément introuvable",
-                    StatusCode::BAD_REQUEST => "Opération non enregistrée. Vérifiez les données saisies.",
-                    StatusCode::CONFLICT => "Opération non enregistrée. Vérifiez les références et les doublons.",
-                    StatusCode::SERVICE_UNAVAILABLE => "Service temporairement indisponible. Réessayez plus tard.",
-                    _ => "Erreur interne. L’opération n’a pas été enregistrée.",
-                };
-                (status, message).into_response()
-            }
-            Self::Template(e) => {
-                tracing::warn!(%e, "Template rendering failed");
-                StatusCode::INTERNAL_SERVER_ERROR.into_response()
-            }
-        }
-    }
-}
-// Distinguish expected constraint failures from operational or programming errors.
-fn database_error_status(code: Option<&str>) -> StatusCode {
-    match code {
-        Some("23505" | "23P01" | "40001" | "40P01") => StatusCode::CONFLICT,
-        Some("23502" | "23503" | "23514" | "22001" | "22003" | "22P02") => StatusCode::BAD_REQUEST,
-        Some("57P01" | "57P02" | "57P03" | "53300") => StatusCode::SERVICE_UNAVAILABLE,
-        Some(code) if code.starts_with("08") => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-type Result<T> = std::result::Result<T, AppError>;
+pub use http::{AppError, local_only};
+use http::{Result, pdf_download};
+use validation::{
+    bounded_text, cents, check_due, required, valid_charge_type, valid_rooms, valid_surface,
+};
 
 pub async fn style() -> impl IntoResponse {
     (
@@ -132,79 +38,6 @@ pub async fn ready(State(pool): State<PgPool>) -> StatusCode {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
-    }
-}
-
-fn required(value: &str) -> Result<&str> {
-    let value = bounded_text(value, 200)?;
-    if value.is_empty() {
-        Err(AppError::Invalid("Champ obligatoire ou trop long"))
-    } else {
-        Ok(value)
-    }
-}
-fn bounded_text(value: &str, max_chars: usize) -> Result<&str> {
-    let value = value.trim();
-    if value.contains('\0') || value.chars().count() > max_chars {
-        Err(AppError::Invalid("Champ trop long ou invalide"))
-    } else {
-        Ok(value)
-    }
-}
-fn valid_surface(value: &str) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(String::new());
-    }
-    // numeric(9,2): positive, at most seven integer digits and two fractional digits.
-    let amount = cents(value).map_err(|_| AppError::Invalid("Surface invalide"))?;
-    if amount == 0 || amount > 999_999_999 {
-        return Err(AppError::Invalid("Surface invalide"));
-    }
-    Ok(format!("{}.{:02}", amount / 100, amount % 100))
-}
-fn valid_rooms(value: &str) -> Result<&str> {
-    let value = value.trim();
-    if !value.is_empty() && !value.parse::<i32>().is_ok_and(|rooms| rooms > 0) {
-        return Err(AppError::Invalid("Nombre de pièces invalide"));
-    }
-    Ok(value)
-}
-fn valid_charge_type(value: &str) -> Result<&str> {
-    match value {
-        "provisions" | "flat" => Ok(value),
-        _ => Err(AppError::Invalid("Mode de charges invalide")),
-    }
-}
-fn cents(value: &str) -> Result<i64> {
-    let clean = value.trim().replace(',', ".");
-    let (whole, fraction) = clean.split_once('.').unwrap_or((&clean, ""));
-    if whole.is_empty()
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || fraction.len() > 2
-        || !fraction.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(AppError::Invalid("Montant en euros invalide"));
-    }
-    let whole = whole
-        .parse::<i64>()
-        .map_err(|_| AppError::Invalid("Montant invalide"))?;
-    let f = match fraction.len() {
-        0 => 0,
-        1 => fraction.parse::<i64>().unwrap_or(0) * 10,
-        _ => fraction.parse::<i64>().unwrap_or(0),
-    };
-    whole
-        .checked_mul(100)
-        .and_then(|w| w.checked_add(f))
-        .filter(|n| *n <= 100_000_000_000)
-        .ok_or(AppError::Invalid("Montant trop élevé"))
-}
-fn check_due(rent: i64, charges: i64) -> Result<()> {
-    if rent < 0 || charges < 0 || !rent.checked_add(charges).is_some_and(|total| total > 0) {
-        Err(AppError::Invalid("Le total doit être positif"))
-    } else {
-        Ok(())
     }
 }
 
@@ -1242,22 +1075,6 @@ pub async fn download_payment_receipt(
         .await?
         .ok_or(AppError::Missing)?;
     pdf_download(pdf, "recu-paiement", id)
-}
-
-fn pdf_download(pdf: Vec<u8>, name: &str, id: i64) -> Result<Response> {
-    let disposition = HeaderValue::from_str(&format!("attachment; filename={name}-{id}.pdf"))
-        .map_err(|_| AppError::Invalid("Référence invalide"))?;
-    Ok((
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/pdf"),
-            ),
-            (header::CONTENT_DISPOSITION, disposition),
-        ],
-        pdf,
-    )
-        .into_response())
 }
 
 #[cfg(test)]
