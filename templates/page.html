@@ -134,6 +134,7 @@
                         <dd>{{ self.display_money(l.charges_cents) }} €</dd>
                       </div>
                     </dl>
+                    {% if l.tracking_start_on > l.start_on %}<p class="muted small">Suivi financier depuis le {{ self.date_label(l.tracking_start_on) }}. Historique antérieur inconnu.</p>{% endif %}
                     <a class="btn primary" href="/properties/{{ property.id }}/rent">Voir les loyers</a>
                   {% endif %}
                 {% endfor %}
@@ -222,8 +223,13 @@
                   <dd>{{ self.display_money(l.charges_cents) }} € {% if l.charge_type=="flat" %}· forfait{% else if l.charge_type=="provisions" %}· provisions{% endif %}</dd>
                 </div>
               </dl>
+              {% if !l.financial_tracking %}
+                <p class="callout">Archive sans suivi financier · historique des paiements inconnu. Aucune échéance générée.</p>
+              {% else if l.tracking_start_on > l.start_on %}
+                <p class="muted small">Suivi financier depuis le {{ self.date_label(l.tracking_start_on) }}. Historique antérieur inconnu.</p>
+              {% endif %}
               {% if l.kind=="other" || l.kind.is_empty() || l.signed_on.is_empty() || l.energy_class.is_empty() || l.advance_months.is_empty() %}<p class="callout warning">Régime, signature, DPE ou périodicité à vérifier dans les obligations du bail.</p>{% endif %}
-              {% if l.due_day.is_empty() %}
+              {% if l.financial_tracking && l.due_day.is_empty() %}
                 <p class="callout warning">Complétez le bail pour activer les échéances.</p>
               {% else %}
                 <p class="muted">Exigible le {{ l.due_day }} · Dépôt {{ l.deposit }} €</p>

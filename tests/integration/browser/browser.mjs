@@ -120,6 +120,8 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await assertStep(1);
     await input("end_on").fill("2024-05-31");
     assert(await valid(input("end_on")));
+    assert.equal(await valid(input("tracking_mode")), false, "Past periods require an explicit financial tracking choice");
+    await input("tracking_mode").selectOption("start");
     await next.click();
     await assertStep(2);
     assert(await focused(input("rent")), "Focus must move to rent");
@@ -269,6 +271,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
         await draft.locator("[name=free_window]").selectOption("2");
         await draft.locator("[name=start_on]").fill("2024-05-31");
         await draft.locator("[name=end_on]").fill("2024-06-30");
+        await draft.locator("[name=tracking_mode]").selectOption("start");
         await draft.locator("[name=rent]").fill("100");
         await draft.locator("[name=charge_type]").selectOption("provisions");
         await draft.locator("[name=due_day]").fill("5");
@@ -328,10 +331,64 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
   }
 }
 
+async function exerciseHistoricalTracking(browser) {
+  const property = await createProperty("Archive et reprise fictives");
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await ctx.newPage();
+    const form = page.locator("#wizard");
+    const field = name => form.locator(`[name="${name}"]`);
+    const next = form.getByRole("button", { name: /Continuer|Vérifier/ });
+    async function enterLease(tenant, start, end, archive, cutoff) {
+      await page.goto(new URL(`/properties/${property}/lease`, base).href);
+      await field("tenant_name").fill(tenant);
+      await next.click();
+      await field("kind").selectOption("furnished");
+      if (archive) await field("archived").selectOption("yes");
+      if (cutoff) await field("free_window").selectOption("2");
+      await field("start_on").fill(start);
+      await field("end_on").fill(end);
+      if (cutoff) {
+        await field("tracking_mode").selectOption("date");
+        assert.equal(await field("tracking_start_on").evaluate(e => e.validity.valid), false);
+        await field("tracking_start_on").fill(cutoff);
+      }
+      await checkAccessibility(page, "mobile tracking dates");
+      await next.click();
+      await field("rent").fill("700");
+      await field("charges").fill("50");
+      await field("deposit").fill("700");
+      await field("charge_type").selectOption("provisions");
+      await field("due_day").fill("5");
+      await next.click();
+      assert.match(await page.locator("#review").textContent(),
+        cutoff ? /2025-02-15/ : /Aucun · historique inconnu/);
+      const response = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/leases");
+      await form.getByRole("button", { name: "Enregistrer le bail" }).click();
+      assert.equal((await response).status(), 303);
+      await page.waitForURL(new URL(`/properties/${property}/leases`, base).href);
+    }
+    await enterLease("Archive fictive", "2024-01-01", "2024-12-31", true, null);
+    await page.getByText("Archive sans suivi financier", { exact: false }).waitFor();
+    await page.goto(new URL(`/properties/${property}/rent?month=2024-12`, base).href);
+    assert.equal(await page.locator(".rent-table tbody tr").count(), 0);
+    assert.equal(await page.locator("#pending").count(), 0);
+
+    await enterLease("Reprise fictive", "2025-01-01", "2025-02-28", false, "2025-02-15");
+    await page.getByText("Historique antérieur inconnu.", { exact: false }).waitFor();
+    await page.goto(new URL(`/properties/${property}/rent?month=2025-01`, base).href);
+    assert.equal(await page.locator(".rent-table tbody tr").count(), 0);
+    await page.goto(new URL(`/properties/${property}/rent?month=2025-02`, base).href);
+    assert.match(await page.locator("#pending").textContent(), /15\/02\/2025/);
+    await checkAccessibility(page, "mobile tracked partial period");
+  } finally { await ctx.close(); }
+}
+
 const browser = await chromium.launch();
 try {
   await exerciseWizard(browser, "bureau", { width: 1280, height: 900 }, false);
   await exerciseWizard(browser, "mobile", { width: 390, height: 844 }, true);
+  await exerciseHistoricalTracking(browser);
 } finally {
   await browser.close();
 }

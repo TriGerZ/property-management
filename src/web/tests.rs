@@ -691,6 +691,38 @@ fn example_lease_form() -> LeaseForm {
     }
 }
 
+#[test]
+fn historical_financial_tracking_requires_an_explicit_valid_boundary() {
+    let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+    let end = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+    let cutoff = NaiveDate::from_ymd_opt(2024, 7, 15).unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+    assert_eq!(
+        new_tracking(true, "", "", start, Some(end), today).unwrap(),
+        (false, None)
+    );
+    assert!(new_tracking(false, "", "", start, None, today).is_err());
+    assert_eq!(
+        new_tracking(false, "start", "", start, None, today).unwrap(),
+        (true, None)
+    );
+    assert_eq!(
+        new_tracking(false, "", "", today.with_day(1).unwrap(), None, today).unwrap(),
+        (true, None)
+    );
+    for archived in [true, false] {
+        assert_eq!(
+            new_tracking(archived, "date", "2024-07-15", start, Some(end), today).unwrap(),
+            (true, Some(cutoff))
+        );
+        assert!(new_tracking(archived, "date", "2023-12-31", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "2025-01-01", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "not-a-date", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "start", "2024-07-15", start, Some(end), today).is_err());
+    }
+}
+
 #[tokio::test]
 async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
     let pool = closed_pool().await;
