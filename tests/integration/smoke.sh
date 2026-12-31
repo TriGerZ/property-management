@@ -390,6 +390,14 @@ post 303 /leases "id=0&signed_on=2026-10-01&energy_class=D&advance_months=1&prop
 current_id=$(sql "SELECT id FROM leases WHERE property_id=$other_id AND end_on IS NULL")
 get 200 "/leases/$current_id/review"
 grep -Fq 'Modèle de bail nu du 1er octobre 2026' "$tmp/response"
+# An implicit current-month tracking start is a fixed boundary. Correcting
+# an earlier contract start must not silently add unknown prior rents.
+previous_month=$(sql "SELECT (date_trunc('month',current_date)-interval '1 month')::date")
+post 303 /leases "id=$current_id&signed_on=2026-10-01&energy_class=D&advance_months=1&property_id=$other_id&tenant_name=Current+tenant&tenant_email=&kind=empty&qualifying_share=yes&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100&start_on=$previous_month&end_on="
+get 200 "/properties/$other_id/rent"
+[[ $(sql "SELECT tracking_start_on FROM leases WHERE id=$current_id") == "$this_month" ]]
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$current_id") == 1 ]]
+[[ $(sql "SELECT count(*) FROM pending_periods WHERE lease_id=$current_id") == 0 ]]
 
 request -fsS "$base/properties?filter=occupied" -o "$tmp/occupied.html"
 grep -Fq 'Cross-property control' "$tmp/occupied.html"

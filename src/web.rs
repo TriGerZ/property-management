@@ -227,7 +227,7 @@ fn new_tracking(
 ) -> Result<(bool, Option<NaiveDate>)> {
     match (mode, value.is_empty()) {
         ("", true) if archived => return Ok((false, None)),
-        ("", true) if start >= today.with_day(1).unwrap() => return Ok((true, None)),
+        ("", true) if start >= today.with_day(1).unwrap() => return Ok((true, Some(start))),
         ("start", true) => return Ok((true, None)),
         ("", false) | ("date", false) => {}
         _ => {

@@ -708,7 +708,7 @@ fn historical_financial_tracking_requires_an_explicit_valid_boundary() {
     );
     assert_eq!(
         new_tracking(false, "", "", today.with_day(1).unwrap(), None, today).unwrap(),
-        (true, None)
+        (true, Some(today.with_day(1).unwrap()))
     );
     for archived in [true, false] {
         assert_eq!(
