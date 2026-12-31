@@ -587,6 +587,75 @@ async function exerciseIssuerSetup(browser) {
   }
 }
 
+async function exerciseBankCredits(browser) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const propertyLabel = "Compte fictif rapprochement";
+  const property = await createProperty(propertyLabel);
+  const post = async (path, form) => {
+    const response = await page.request.post(new URL(path, base).href, {
+      form, headers: { Origin: base.origin }, maxRedirects: 0,
+    });
+    assert.equal(response.status(), 303, path);
+    return response;
+  };
+  try {
+    await post("/leases", {
+      id: "0", property_id: property, tenant_name: "Locataire fictif rapprochement",
+      tenant_email: "", kind: "empty", start_on: "2024-01-01", end_on: "2024-01-31",
+      rent: "100", charges: "0", charge_type: "provisions", due_day: "1",
+      deposit: "0", tracking_mode: "start",
+    });
+    await page.goto(new URL('/properties/' + property + '/rent?month=2024-01', base).href);
+    await page.getByRole("link", { name: "Détail des paiements" }).click();
+    const due = /^\/rent\/(\d+)$/.exec(new URL(page.url()).pathname);
+    assert(due);
+    await post("/rent/" + due[1] + "/identity", {
+      ownership: "personal", tenant_name: "Locataire fictif rapprochement",
+      tenant_address: "1 rue Fictive", rental_address: "1 rue Fictive",
+      owner_name: "Bailleur fictif navigateur", owner_address: "2 rue Fictive",
+    });
+    await page.goto(new URL('/rent/' + due[1], base).href);
+    await page.getByRole("link", { name: "Enregistrer un virement reçu indépendamment de cette échéance" }).click();
+    const create = page.locator('#new-credit form');
+    await create.getByLabel("Montant reçu (€)").fill("25");
+    await create.getByLabel("Date réelle du crédit").fill("2024-01-03");
+    await create.getByLabel("Référence bancaire unique").fill("BROWSER-STANDALONE");
+    await create.getByLabel("Compte ou libellé figurant sur le relevé").fill("Relevé fictif");
+    await create.getByRole("button", { name: "Enregistrer le virement" }).click();
+    const credit = page.locator('section[id^="credit-"]').filter({ hasText: "BROWSER-STANDALONE" });
+    await credit.getByText("À rapprocher", { exact: true }).waitFor();
+    await checkAccessibility(page, "mobile standalone bank credit");
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+        "Standalone credit page must not overflow");
+    }
+    await page.goto(new URL('/?month=2023-01', base).href);
+    const task = page.locator('.task-row').filter({ hasText: "Virements à rapprocher" });
+    assert.equal(await task.count(), 1);
+    await page.getByRole("link", { name: "Rapprocher", exact: true }).count();
+    // The global task can be in the collapsed overflow; use the actual link URL.
+    const bankPath = await task.getByRole("link", { name: "Rapprocher" }).getAttribute("href");
+    await page.goto(new URL(bankPath, base).href);
+    const target = credit.locator("select[name=target]");
+    const option = target.locator("option").filter({ hasText: propertyLabel });
+    assert.equal(await option.count(), 1);
+    await target.selectOption(await option.getAttribute("value"));
+    await credit.locator('input[name=confirm_owner]').check();
+    await credit.locator('form').first().getByLabel("Motif et justificatif").fill("Relevé fictif confirmé");
+    await credit.getByRole("button", { name: "Rapprocher le virement entier" }).click();
+    await page.getByRole("heading", { name: "Détail des paiements" }).waitFor();
+    await page.locator(".movement-row").filter({ hasText: "BROWSER-STANDALONE" }).waitFor();
+    assert.equal(await page.locator('#receipt-action').count(), 0, "Matching a partial credit cannot create a quittance");
+    await page.goto(new URL('/bank-credits', base).href);
+    await credit.getByText("Rapprochement enregistré", { exact: true }).waitFor();
+    console.log("Standalone bank credit mobile match passed.");
+  } finally {
+    await context.close();
+  }
+}
+
 async function exerciseWebKitSmoke() {
   const safariEngine = await webkit.launch();
   try {
@@ -627,6 +696,7 @@ try {
   await checkContextualForms(browser, base, checkAccessibility);
   await checkPartialProposalJourney(browser, base, await createProperty("Prorata fictif"), checkAccessibility);
   await exerciseIssuerSetup(browser);
+  await exerciseBankCredits(browser);
 } finally {
   await browser.close();
 }

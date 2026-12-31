@@ -43,6 +43,8 @@ WITH table_contents(name, rows) AS (
 \endif
     UNION ALL SELECT 'leases', jsonb_agg(to_jsonb(t) ORDER BY id) FROM leases t
     UNION ALL SELECT 'rent_dues', jsonb_agg(to_jsonb(t) ORDER BY id) FROM rent_dues t
+    -- Migration 14 adds unmatched credit fields to payments and payment_changes;
+    -- both complete row hashes already include all new and historical values.
     UNION ALL SELECT 'payments', jsonb_agg(to_jsonb(t) ORDER BY id) FROM payments t
 \if :has_changes
     UNION ALL SELECT 'payment_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM payment_changes t

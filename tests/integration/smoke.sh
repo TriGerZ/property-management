@@ -1045,3 +1045,117 @@ assert_absent "href=\"/leases/$unknown_lease/review#review-group-6\"" "$tmp/resp
 [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$unknown_lease") == 0 ]]
 [[ $(sql "SELECT rent_cents IS NULL AND deposit_cents IS NULL FROM leases WHERE id=$unknown_lease") == t ]]
 echo 'Authoritative key amendment invalidates stale deposit action; unknown archive stays non-actionable.'
+
+# Record a confirmed cash credit without creating a rent payment. Its unique
+# bank reference is shared with the existing allocation entry point.
+bank_credit='external_reference=BANK-PENDING&amount=90&received_on=2024-01-05&bank_source=Fictional+statement'
+post 303 /bank-credits "$bank_credit"
+bank_id=$(sql "SELECT id FROM payments WHERE external_reference='BANK-PENDING'")
+[[ $(sql "SELECT due_id IS NULL AND amount_cents=9000 FROM payments WHERE id=$bank_id") == t ]]
+[[ $(sql "SELECT count(*) FROM allocated_payments WHERE id=$bank_id") == 0 ]]
+post 409 /bank-credits "$bank_credit"
+post 409 /bank-credits "${bank_credit/BANK-PENDING/TEST-001}"
+post 400 /bank-credits 'external_reference=BANK-BAD&amount=1&received_on=9999-12-31&bank_source=Fictional'
+post 400 /bank-credits 'external_reference=BANK-BAD&amount=1&received_on=2024-01-05&bank_source=Fictional&bank_ownership=sci'
+post 400 /bank-credits 'external_reference=BANK-BAD&amount=1&received_on=2024-01-05&bank_source=Fictional&bank_owner_name=Unverified'
+get 200 '/?month=2023-01'
+grep -Fq 'Virements à rapprocher' "$tmp/response"
+get 200 /bank-credits
+grep -Fq 'BANK-PENDING' "$tmp/response"
+
+post 303 /properties 'id=0&label=Bank+match+fixture&address=Fictional+rent+address&kind=Studio&rooms=1&surface=30&ownership=personal'
+bank_property=$(sql "SELECT id FROM properties WHERE label='Bank match fixture'")
+bank_terms="property_id=$bank_property&tenant_name=Bank+fixture+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=0&rent=100&charges=0&start_on=2024-01-01"
+post 303 /leases "id=0&$bank_terms&end_on=2024-04-30&tracking_mode=start"
+bank_lease=$(sql "SELECT id FROM leases WHERE property_id=$bank_property")
+for bank_due in $(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property"); do
+  post 303 "/rent/$bank_due/identity" 'ownership=personal&tenant_name=Bank+fixture+tenant&tenant_address=Fictional+rent+address&rental_address=Fictional+rent+address&owner_name=Fictional+bank+owner&owner_address=Fictional+bank+address'
+done
+bank_jan=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property AND period_start='2024-01-01'")
+bank_feb=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property AND period_start='2024-02-01'")
+bank_mar=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property AND period_start='2024-03-01'")
+bank_apr=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property AND period_start='2024-04-01'")
+bank_target() {
+  sql "SELECT d.id || ':' || d.xmin::text || ':' || (l.expected-l.paid)::text FROM rent_dues d JOIN rent_ledger l ON d.id=l.id WHERE d.id=$1"
+}
+post 409 /payments "due_id=$bank_jan&external_reference=BANK-PENDING&amount=90&received_on=2024-01-05"
+# An unknown owner can remain pending or be verified explicitly; no inference
+# from the credit amount or current profile. Correct the bank evidence first.
+post 400 "/bank-credits/$bank_id" "revision=0&kind=allocate&target=$(bank_target "$bank_jan")&reason=Not+confirmed"
+post 303 "/bank-credits/$bank_id" 'revision=0&kind=correct&amount=100&received_on=2024-01-06&bank_source=Corrected+statement&bank_ownership=personal&bank_owner_name=Fictional+bank+owner&bank_owner_address=Fictional+bank+address&reason=Verified+statement'
+bank_revision=$(sql "SELECT revision FROM bank_credit_states WHERE id=$bank_id")
+[[ $(sql "SELECT amount_cents||'|'||received_on FROM payments WHERE id=$bank_id") == '9000|2024-01-05' ]]
+[[ $(sql "SELECT amount_cents||'|'||received_on FROM bank_credit_states WHERE id=$bank_id") == '10000|2024-01-06' ]]
+post 400 "/bank-credits/$bank_id" "revision=0&kind=allocate&target=$(bank_target "$bank_jan")&confirm_owner=yes&reason=Stale"
+# The SCI fixture is incompatible despite an explicit confirmation.
+post 303 /properties 'id=0&label=Bank+SCI+fixture&address=Fictional+SCI+rental&kind=Studio&rooms=1&surface=30&ownership=sci&use_profile=false&landlord_name=SCI+Fictive&landlord_address=SCI+address'
+bank_sci_prop=$(sql "SELECT id FROM properties WHERE label='Bank SCI fixture'")
+post 303 /leases "id=0&property_id=$bank_sci_prop&tenant_name=SCI+fixture+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=0&rent=100&charges=0&start_on=2024-01-01&end_on=2024-01-31&tracking_mode=start"
+bank_sci=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_sci_prop")
+post 303 "/rent/$bank_sci/identity" 'ownership=sci&tenant_name=SCI+fixture+tenant&tenant_address=Fictional+SCI+rental&rental_address=Fictional+SCI+rental&owner_name=SCI+Fictive&owner_address=SCI+address'
+post 400 "/bank-credits/$bank_id" "revision=$bank_revision&kind=allocate&target=$(bank_target "$bank_sci")&confirm_owner=yes&reason=Wrong+owner"
+# Both requests queue on the original credit; only one initial allocation is committed.
+race "SELECT id FROM payments WHERE id=$bank_id FOR UPDATE" "/bank-credits/$bank_id" "revision=$bank_revision&kind=allocate&target=$(bank_target "$bank_jan")&confirm_owner=yes&reason=Bank+proof" "/bank-credits/$bank_id" "revision=$bank_revision&kind=allocate&target=$(bank_target "$bank_feb")&confirm_owner=yes&reason=Bank+proof"
+expect_race_pair 303,400
+bank_matched_due=$(sql "SELECT due_id FROM allocated_payments WHERE id=$bank_id")
+[[ "$bank_matched_due" == "$bank_jan" || "$bank_matched_due" == "$bank_feb" ]]
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$bank_id AND kind='allocate' AND from_due IS NULL AND bank_ownership='personal' AND bank_owner_name='Fictional bank owner'") == 1 ]]
+[[ $(sql "SELECT count(*) FROM payments WHERE external_reference='BANK-PENDING'") == 1 ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$bank_matched_due") == 10000 ]]
+[[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$bank_matched_due") == 0 ]]
+post 303 "/receipts/$bank_matched_due" ''
+request -fsS "$base/receipts/$bank_matched_due" -o "$tmp/bank-original.pdf"
+post 303 /bank-credits 'external_reference=BANK-POST-RECEIPT&amount=50&received_on=2024-01-08&bank_source=Fictional+statement'
+bank_after=$(sql "SELECT id FROM payments WHERE external_reference='BANK-POST-RECEIPT'")
+post 400 "/bank-credits/$bank_after" "revision=0&kind=allocate&target=$(bank_target "$bank_matched_due")&confirm_owner=yes&reason=Settled"
+[[ $(sql "SELECT count(*) FROM allocated_payments WHERE id=$bank_after") == 0 ]]
+request -fsS "$base/receipts/$bank_matched_due" -o "$tmp/bank-unchanged.pdf"
+cmp "$tmp/bank-original.pdf" "$tmp/bank-unchanged.pdf"
+# Unknown owner explicitly verified on initial match, then an erroneous
+# allocation is reversed; the subsequent withdrawn due keeps all evidence.
+post 303 /bank-credits 'external_reference=BANK-RETIRED&amount=20&received_on=2024-03-01&bank_source=Fictional+statement'
+bank_retired=$(sql "SELECT id FROM payments WHERE external_reference='BANK-RETIRED'")
+post 303 "/bank-credits/$bank_retired" "revision=0&kind=allocate&target=$(bank_target "$bank_mar")&confirm_owner=yes&reason=Verified+statement"
+bank_alloc_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_retired")
+post 303 "/payments/$bank_retired/corrections" "due_id=$bank_mar&revision=$bank_alloc_revision&kind=reverse&reason=Erroneous+credit"
+[[ $(sql "SELECT count(*) FROM allocated_payments WHERE id=$bank_retired") == 0 ]]
+# Protected partial receipt chronology cannot be changed by a late match.
+post 303 /payments "due_id=$bank_apr&external_reference=BANK-PARTIAL&amount=10&received_on=2024-04-05"
+bank_partial=$(sql "SELECT id FROM payments WHERE external_reference='BANK-PARTIAL'")
+post 303 "/payment-receipts/$bank_partial" ''
+post 303 /bank-credits 'external_reference=BANK-BACKDATED&amount=20&received_on=2024-04-01&bank_source=Fictional+statement'
+bank_back=$(sql "SELECT id FROM payments WHERE external_reference='BANK-BACKDATED'")
+post 400 "/bank-credits/$bank_back" "revision=0&kind=allocate&target=$(bank_target "$bank_apr")&confirm_owner=yes&reason=Protected+prefix"
+post 303 "/bank-credits/$bank_back" 'revision=0&kind=reverse&reason=Duplicate+entry+error'
+[[ $(sql "SELECT amount_cents FROM bank_credit_states WHERE id=$bank_back") == 0 ]]
+post 409 /bank-credits 'external_reference=BANK-BACKDATED&amount=20&received_on=2024-04-01&bank_source=Fictional+statement'
+
+# Existing archived period history understands a null original due and
+# shows the first match as a distinct audit event (no fabricated original due).
+# Retire only March via a separate historical fixture with no protected money.
+post 303 /properties 'id=0&label=Bank+archive+fixture&address=Fictional+archive&kind=Studio&rooms=1&surface=30&ownership=personal'
+bank_archive_prop=$(sql "SELECT id FROM properties WHERE label='Bank archive fixture'")
+bank_archive_terms="property_id=$bank_archive_prop&tenant_name=Archive+bank+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=0&rent=100&charges=0&start_on=2024-01-01"
+post 303 /leases "id=0&$bank_archive_terms&end_on=2024-02-29&tracking_mode=start"
+bank_archive_lease=$(sql "SELECT id FROM leases WHERE property_id=$bank_archive_prop")
+bank_archive_due=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_archive_prop AND period_start='2024-02-01'")
+post 303 "/rent/$bank_archive_due/identity" 'ownership=personal&tenant_name=Archive+bank+tenant&tenant_address=Fictional+archive&rental_address=Fictional+archive&owner_name=Fictional+bank+owner&owner_address=Fictional+bank+address'
+post 303 /bank-credits 'external_reference=BANK-AUDIT&amount=20&received_on=2024-02-01&bank_source=Fictional+statement'
+bank_archive_payment=$(sql "SELECT id FROM payments WHERE external_reference='BANK-AUDIT'")
+post 303 "/bank-credits/$bank_archive_payment" "revision=0&kind=allocate&target=$(bank_target "$bank_archive_due")&confirm_owner=yes&reason=Verified+statement"
+bank_archive_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_archive_payment")
+post 303 "/payments/$bank_archive_payment/corrections" "due_id=$bank_archive_due&revision=$bank_archive_revision&kind=reverse&reason=Erroneous+credit"
+bank_archive_edit="id=$bank_archive_lease&$bank_archive_terms&end_on=2024-01-31"
+post 200 /leases "$bank_archive_edit"
+bank_archive_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$bank_archive_key" ]]
+post 303 /leases "$bank_archive_edit&retire_unpaid=true&exit_key=$bank_archive_key"
+get 200 "/leases/$bank_archive_lease/financial-history"
+grep -Fq 'BANK-AUDIT' "$tmp/response"
+grep -Fq 'Virement initialement non rapproché' "$tmp/response"
+grep -Fq 'Rapprochement initial du virement' "$tmp/response"
+grep -Fq 'Annulation de saisie' "$tmp/response"
+[[ $(sql "SELECT count(*) FROM rent_ledger WHERE id=$bank_archive_due") == 0 ]]
+get 200 /bank-credits
+grep -Fq 'BANK-POST-RECEIPT' "$tmp/response"
+echo 'Unmatched bank credits preserve one original reference, explicit owner verification, concurrent match safety and archived histories.'

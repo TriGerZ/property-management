@@ -16,12 +16,12 @@
 <h3>Versements et historique des corrections</h3>
 {% for payment in self.payments_for(period.id) %}
 <article class="pending-period"><h4>Versement n° {{ payment.id }} · {{ payment.external_reference }}</h4>
-<p>Saisie d’origine : {{ self.money(payment.amount_cents) }} le {{ payment.received_on.format("%d/%m/%Y") }} · Échéance n° {{ payment.original_due }}. Une saisie peut avoir été corrigée ou annulée.</p>
+<p>Saisie d’origine : {{ self.money(payment.amount_cents) }} le {{ payment.received_on.format("%d/%m/%Y") }} · {% if let Some(due)=payment.original_due %}Échéance n° {{ due }}{% else %}Virement initialement non rapproché{% endif %}. Une saisie peut avoir été corrigée ou annulée.</p>
 {% if payment.issued %}<a class="btn" href="/payment-receipts/{{ payment.id }}">Télécharger le reçu historique</a>{% endif %}
 {% for revision in self.revisions_for(payment.id) %}
-<p>Saisie le {{ revision.changed_on.format("%d/%m/%Y") }} · {% if revision.kind=="refund" %}Remboursement réel déclaré{% else if revision.kind=="transfer" %}Réaffectation de l’échéance n° {{ revision.from_due }} vers la n° {{ revision.due_id }}{% else if revision.kind=="reverse" %}Annulation de saisie{% else %}Rectification de saisie{% endif %} · {{ revision.reason }}.</p>
+<p>Saisie le {{ revision.changed_on.format("%d/%m/%Y") }} · {% if revision.kind=="refund" %}Remboursement réel déclaré{% else if revision.kind=="transfer" %}Réaffectation{% if let Some(from)=revision.from_due %} de l’échéance n° {{ from }}{% endif %}{% if let Some(due)=revision.due_id %} vers la n° {{ due }}{% endif %}{% else if revision.kind=="allocate" %}Rapprochement initial du virement{% else if revision.kind=="reverse" %}Annulation de saisie{% else %}Rectification de saisie{% endif %} · {{ revision.reason }}.</p>
 {% if revision.kind=="refund" %}<p>{% if let Some(day)=revision.refund_on %}Date réelle du remboursement : {{ day.format("%d/%m/%Y") }}{% else %}Date réelle du remboursement non renseignée{% endif %}{% if let Some(amount)=revision.refund_cents %} · {{ self.money(*amount) }} remboursés{% endif %}.</p>{% endif %}
-<p>Après correction : {{ self.money(revision.amount_cents) }} affectés au {{ revision.received_on.format("%d/%m/%Y") }} · Échéance n° {{ revision.due_id }}.</p>
+<p>Après correction : {{ self.money(revision.amount_cents) }} au {{ revision.received_on.format("%d/%m/%Y") }} · {% if let Some(due)=revision.due_id %}Échéance n° {{ due }}{% else %}Non rapproché{% endif %}.</p>
 {% endfor %}
 </article>
 {% else %}<p class="muted">Aucun versement ou correction conservé pour cette échéance.</p>{% endfor %}

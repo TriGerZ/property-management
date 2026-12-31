@@ -27,7 +27,7 @@ struct Period {
 struct OriginalPayment {
     due_id: i64,
     id: i64,
-    original_due: i64,
+    original_due: Option<i64>,
     received_on: NaiveDate,
     amount_cents: i64,
     external_reference: String,
@@ -37,8 +37,8 @@ struct OriginalPayment {
 #[derive(FromRow)]
 struct Revision {
     payment_id: i64,
-    from_due: i64,
-    due_id: i64,
+    from_due: Option<i64>,
+    due_id: Option<i64>,
     amount_cents: i64,
     received_on: NaiveDate,
     kind: String,
@@ -159,7 +159,7 @@ mod tests {
                 OriginalPayment {
                     due_id: 42,
                     id: 7,
-                    original_due: 42,
+                    original_due: Some(42),
                     received_on: day,
                     amount_cents: 5000,
                     external_reference: "Original <fictif>".into(),
@@ -168,7 +168,7 @@ mod tests {
                 OriginalPayment {
                     due_id: 99,
                     id: 8,
-                    original_due: 99,
+                    original_due: Some(99),
                     received_on: day,
                     amount_cents: 2500,
                     external_reference: "Unrelated allocation".into(),
@@ -178,8 +178,8 @@ mod tests {
             revisions: vec![
                 Revision {
                     payment_id: 7,
-                    from_due: 42,
-                    due_id: 43,
+                    from_due: Some(42),
+                    due_id: Some(43),
                     amount_cents: 5000,
                     received_on: day,
                     kind: "transfer".into(),
@@ -190,8 +190,8 @@ mod tests {
                 },
                 Revision {
                     payment_id: 7,
-                    from_due: 43,
-                    due_id: 43,
+                    from_due: Some(43),
+                    due_id: Some(43),
                     amount_cents: 0,
                     received_on: day,
                     kind: "refund".into(),
