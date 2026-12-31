@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -55,11 +56,13 @@ jobs:
             tar -xzf "$archive" actionlint
           )
           "$RUNNER_TEMP/actionlint"
-          shellcheck scripts/*.sh tests/integration/*.sh
+          shellcheck scripts/*.sh tests/integration/*.sh ops/postgres/*.sh
           node --check static/app.js
           node --check tests/integration/browser/browser.mjs
+          node --check tests/integration/browser/rent-journey.mjs
           python3 -m unittest discover -s tests/tooling
           python3 scripts/check-compliance.py
+          python3 scripts/check-markdown-links.py
       - name: Check Docker and local Rust versions match
         run: |
           python3 - <<'PY'
@@ -80,17 +83,7 @@ jobs:
           PY
       - name: Audit Rust dependencies
         run: |
-          version=0.22.3
-          package="cargo-deny-$version-x86_64-unknown-linux-musl"
-          curl --fail --silent --show-error --location \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$package.tar.gz" \
-            --output "$RUNNER_TEMP/$package.tar.gz"
-          (
-            cd "$RUNNER_TEMP"
-            echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $package.tar.gz" | sha256sum --check
-            tar -xzf "$package.tar.gz" "$package/cargo-deny"
-          )
-          "$RUNNER_TEMP/$package/cargo-deny" --locked check advisories licenses sources
+          bash scripts/audit-rust-dependencies.sh
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
@@ -206,19 +199,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - name: Scan the exact packaged image for fixable high and critical vulnerabilities
         run: |
-          version=0.77.0
-          archive="trivy_${version}_Linux-64bit.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 \
-            "https://github.com/aquasecurity/trivy/releases/download/v$version/$archive" \
-            --output "$RUNNER_TEMP/$archive"
-          (
-            cd "$RUNNER_TEMP"
-            echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $archive" | sha256sum --check
-            tar -xzf "$archive" trivy
-          )
-          gzip -dc "$RUNNER_TEMP/ci-image/property-management.tar.gz" > "$RUNNER_TEMP/scan-image.tar"
-          "$RUNNER_TEMP/trivy" image --input "$RUNNER_TEMP/scan-image.tar" --scanners vuln \
-            --pkg-types os,library --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+          bash scripts/scan-image.sh "$RUNNER_TEMP/ci-image/property-management.tar.gz"
       - name: Upload the tested image
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -296,7 +277,7 @@ jobs:
       - name: Install pinned browser test dependencies
         run: |
           npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
-          (cd tests/integration/browser && npx --no-install playwright install --with-deps chromium)
+          (cd tests/integration/browser && npx --no-install playwright install --with-deps --only-shell chromium)
       - name: Browser, accessibility and demo lifecycle
         run: bash scripts/integration.sh --no-build browser
 
