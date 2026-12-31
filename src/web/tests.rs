@@ -17,6 +17,10 @@ fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
         paid: 600,
         last_payment: Some(day),
         issued: false,
+        requested: String::new(),
+        consent: false,
+        delivered: String::new(),
+        channel: String::new(),
         charge_type_known: true,
     };
     assert_eq!(due.balance(), 400);
@@ -43,6 +47,10 @@ fn example_page() -> Page {
         paid: 40_000,
         last_payment: Some(period),
         issued: false,
+        requested: String::new(),
+        consent: false,
+        delivered: String::new(),
+        channel: String::new(),
         charge_type_known: true,
     };
     let older = Due {
@@ -679,7 +687,7 @@ fn example_lease_form() -> LeaseForm {
         charge_type: "provisions".into(),
         due_day: "5".into(),
         deposit: "900".into(),
-        ..Default::default()
+        ..LeaseForm::default()
     }
 }
 

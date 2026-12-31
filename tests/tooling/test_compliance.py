@@ -57,3 +57,31 @@ class EvidenceTests(unittest.TestCase):
     def test_malformed_shell_fragment_cannot_be_evidence(self):
         self.file.write_text("grep -q 'partial amount\n")
         self.assertFalse(checker["valid_anchor"]("backend", self.file, "partial amount", None))
+
+    def test_guide_and_register_must_cover_each_other(self):
+        guide = "## 1. Entry\n| Requirement | Current app |\n| --- | --- |\n| Size | LEGAL-ROOM-001 |"
+        registered = {"LEGAL-ROOM-001"}
+        checker["check_guide"](guide, registered)
+        for invalid in (guide + "\n| Another rule | Missing |",
+                        guide + "\n## 3. Exit\n- Missing rule",
+                        guide.replace("001", "002"), ""):
+            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                checker["check_guide"](invalid, registered)
+
+    def test_rules_require_executed_unit_and_backend_evidence(self):
+        root = self.file.parent
+        (root / "src").mkdir()
+        (root / "src/rule.rs").write_text("#[test]\nfn verifies_room() {}")
+        rule = {"id": "LEGAL-ROOM-001", "source": "https://www.anil.org/",
+                "requirement": "Room", "status": "tested", "evidence": []}
+        manifest = {"reviewed_on": datetime.date.today().isoformat(), "requirements": [rule]}
+        with self.assertRaisesRegex(SystemExit, "requires test evidence"):
+            checker["check"](root, manifest)
+        rule["evidence"] = [{"suite": "unit", "file": "src/rule.rs", "anchor": "fn verifies_room()"}]
+        with self.assertRaisesRegex(SystemExit, "missing test evidence"):
+            checker["check"](root, manifest, set())
+        with self.assertRaisesRegex(SystemExit, "backend integration evidence"):
+            checker["check"](root, manifest, {"verifies_room"})
+        rule["status"] = "domain-only"
+        with self.assertRaisesRegex(SystemExit, "requires test evidence"):
+            checker["check"](root, manifest)

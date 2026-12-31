@@ -15,6 +15,7 @@ use crate::receipt;
 mod corrections;
 pub use corrections::{confirm_identity, correct_payment};
 mod availability;
+pub mod compliance;
 mod dues;
 mod http;
 mod termination;
@@ -172,6 +173,17 @@ pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -
 
 #[derive(Clone, Default, Deserialize)]
 pub struct LeaseForm {
+    #[serde(default)]
+    archived: String,
+    #[serde(default)]
+    qualifying_share: String,
+    #[serde(default)]
+    advance_months: String,
+    #[serde(default)]
+    signed_on: String,
+    #[serde(default)]
+    energy_class: String,
+
     id: i64,
     property_id: i64,
     tenant_name: String,
@@ -343,6 +355,66 @@ async fn save_lease(
         tx.rollback().await?;
         return Ok(overlap);
     }
+    let terms = at_step(compliance::Terms::parse(f), LeaseStep::Dates)?;
+    // An explicitly recorded, already completed tenancy must not be rewritten
+    // to pass today's prospective checks. Its review still reports discrepancies.
+    let archived = if f.archived.is_empty() {
+        false
+    } else {
+        let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
+            .fetch_one(&mut *tx)
+            .await?;
+        if f.archived != "yes" || f.id != 0 || end.is_none_or(|last| last >= today) {
+            return Err(LeaseSaveError::Validation(
+                AppError::Invalid("L’archivage concerne uniquement une location déjà terminée."),
+                LeaseStep::Dates,
+            ));
+        }
+        true
+    };
+    // Contact edits and closing an existing tenancy can retain legacy terms.
+    // Reopening, extending or moving it must recheck the proposed conditions.
+    type Previous = (
+        String,
+        String,
+        i64,
+        Option<i64>,
+        bool,
+        Option<i16>,
+        Option<NaiveDate>,
+        Option<String>,
+    );
+    let previous: Option<Previous> = sqlx::query_as(
+        "SELECT coalesce(kind,''),coalesce(charge_type,''),rent_cents,deposit_cents,qualifying_share,advance_months,signed_on,energy_class
+         FROM leases WHERE id=$1 AND property_id=$2 AND start_on=$3
+         AND (end_on IS NULL OR $4::date<=end_on) FOR UPDATE")
+        .bind(f.id).bind(f.property_id).bind(start).bind(end).fetch_optional(&mut *tx).await?;
+    if !archived
+        && !previous.as_ref().is_some_and(
+            |(kind, mode, base, old_deposit, share, advance, _, _)| {
+                kind == &f.kind
+                    && mode == charge_type
+                    && *base == rent
+                    && *old_deposit == Some(deposit)
+                    && *share == terms.shared
+                    && *advance == terms.advance
+            },
+        )
+    {
+        at_step(
+            terms.financial(&f.kind, charge_type, rent, deposit),
+            LeaseStep::Financial,
+        )?;
+    }
+    if !archived
+        && !previous
+            .as_ref()
+            .is_some_and(|(kind, _, _, _, _, _, signed, label)| {
+                kind == &f.kind && *signed == terms.signed && *label == terms.label
+            })
+    {
+        at_step(terms.energy(&f.kind), LeaseStep::Dates)?;
+    }
     let statement = if f.id == 0 {
         "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address)
  SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,'') WHERE $12::bigint=0 RETURNING id"
@@ -371,6 +443,9 @@ async fn save_lease(
             AppError::Invalid("Ces dates excluent une échéance existante."),
             LeaseStep::Dates,
         ))?;
+    sqlx::query("UPDATE leases SET qualifying_share=$2, advance_months=$3, signed_on=$4, energy_class=$5 WHERE id=$1")
+        .bind(lease_id).bind(terms.shared).bind(terms.advance).bind(terms.signed).bind(terms.label)
+        .execute(&mut *tx).await?;
     insert_months(&mut tx, Some(lease_id)).await?;
     tx.commit().await?;
     Ok(None)
@@ -445,6 +520,11 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
 }
 #[derive(Default, FromRow)]
 struct Lease {
+    qualifying_share: String,
+    advance_months: String,
+    signed_on: String,
+    energy_class: String,
+
     id: i64,
     tenant_name: String,
     tenant_email: String,
@@ -501,6 +581,11 @@ impl Page {
         let edit = &self.edit;
         LeaseForm {
             id: edit.id,
+            archived: String::new(),
+            qualifying_share: edit.qualifying_share.clone(),
+            advance_months: edit.advance_months.clone(),
+            signed_on: edit.signed_on.clone(),
+            energy_class: edit.energy_class.clone(),
             property_id: self.property.id,
             tenant_name: edit.tenant_name.clone(),
             tenant_email: edit.tenant_email.clone(),
@@ -763,7 +848,9 @@ async fn render_with_draft(
     let mut edit = Lease::default();
     if matches!(section, "overview" | "leases" | "lease") {
         leases = sqlx::query_as::<_, Lease>(
-            "SELECT id,tenant_name,coalesce(tenant_email,'') tenant_email,tenant_postal_address,coalesce(kind,'') kind,
+            "SELECT id,CASE WHEN qualifying_share THEN 'yes' ELSE '' END qualifying_share,
+             coalesce(advance_months::text,'') advance_months,coalesce(signed_on::text,'') signed_on,
+             coalesce(energy_class,'') energy_class,tenant_name,coalesce(tenant_email,'') tenant_email,tenant_postal_address,coalesce(kind,'') kind,
              start_on::text,coalesce(end_on::text,'') end_on,rent_cents,charges_cents,
              coalesce(charge_type,'') charge_type,coalesce(due_day::text,'') due_day,
              coalesce(replace((deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
@@ -812,7 +899,9 @@ async fn render_with_draft(
     }
     if matches!(section, "" | "rent" | "documents" | "due") {
         dues = sqlx::query_as::<_, Due>(
-            "SELECT * FROM rent_ledger WHERE ($1::bigint IS NULL OR property_id=$1)
+            "SELECT ledger.*,coalesce(requested_on::text,'') requested,
+             coalesce(email_agreed,false) consent,coalesce(delivered_on::text,'') delivered,
+             coalesce(channel,'') channel FROM rent_ledger ledger LEFT JOIN receipt_requests ON due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
              AND (NOT $2 OR issued) AND ($3::bigint IS NULL OR id=$3) ORDER BY period_start DESC,id",
         )
         .bind(id)

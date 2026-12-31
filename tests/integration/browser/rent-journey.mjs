@@ -131,6 +131,15 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await page.getByRole("heading", { name: "Quittance générée" }).waitFor();
   await checkReflow(page, "generated full receipt");
   await checkAccessibility(page, "320px generated full receipt");
+  const delivery = page.locator("#delivery");
+  const requested = delivery.locator('[name="requested_on"]');
+  const today = await requested.getAttribute("max");
+  await requested.fill(today);
+  await delivery.locator('[name="channel"]').selectOption("paper");
+  await delivery.locator('[name="delivered_on"]').fill(today);
+  await delivery.locator('[name="signed"]').selectOption("yes");
+  await delivery.getByRole("button", { name: "Enregistrer le suivi" }).click();
+  await delivery.getByText(/sur papier/).waitFor();
   const finalBytes = await pdfFrom(page, finalLink, finalFilename);
   await page.reload();
   await page.getByRole("heading", { name: "Quittance générée" }).waitFor();

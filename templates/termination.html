@@ -31,6 +31,10 @@
     <input type="hidden" name="tenant_email" value="{{ l.tenant_email }}">
     {% if let Some(address) = l.tenant_postal_address %}<input type="hidden" name="tenant_postal_address" value="{{ address }}">{% endif %}
     <input type="hidden" name="kind" value="{{ l.kind }}">
+    <input type="hidden" name="qualifying_share" value="{{ l.qualifying_share }}">
+    <input type="hidden" name="advance_months" value="{{ l.advance_months }}">
+    <input type="hidden" name="signed_on" value="{{ l.signed_on }}">
+    <input type="hidden" name="energy_class" value="{{ l.energy_class }}">
     <input type="hidden" name="start_on" value="{{ l.start_on }}">
     <input type="hidden" name="end_on" value="{{ l.end_on }}">
     <input type="hidden" name="rent" value="{{ l.rent }}">

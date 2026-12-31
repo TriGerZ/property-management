@@ -139,11 +139,42 @@ issue_document() {
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
 [[ $(request -fsS -H "X-Integration-Test-Token: $token" "$base/integration-check") == property-management:disposable-ready ]]
 post 303 /properties 'id=0&label=Appartement+test&address=1+rue+Exemple&kind=Studio&rooms=1&surface=20&ownership=personal'
-lease='id=0&property_id=1&tenant_name=Locataire+test&tenant_email=&kind=empty&charge_type=flat&due_day=31&deposit=900&rent=900&charges=100'
+lease='id=0&property_id=1&tenant_name=Locataire+test&tenant_email=&kind=empty&qualifying_share=yes&charge_type=flat&due_day=31&deposit=900&rent=900&charges=100'
 lease_period="$lease&start_on=2024-01-15&end_on=2024-03-10"
+# Invalid terms must fail before any lease or due is created.
+post 400 /leases "${lease_period/qualifying_share=yes/qualifying_share=}"
+grep -Fq 'Forfait interdit' "$tmp/response"
+post 400 /leases "${lease_period/deposit=900/deposit=900.01}"
+grep -Fq 'Dépôt excessif' "$tmp/response"
+post 400 /leases "$lease_period&advance_months=3"
+post 400 /leases "$lease_period&signed_on=2025-01-01&energy_class=G"
+grep -Fq 'Classe DPE incompatible' "$tmp/response"
+post 400 /leases "$lease&archived=yes&start_on=2024-01-15&end_on="
+[[ $(sql 'SELECT count(*) FROM leases') == 0 ]]
 race 'SELECT id FROM properties WHERE id=1 FOR UPDATE' /leases "$lease_period" /leases "$lease_period"
 expect_race_pair '303,400'
 [[ $(sql 'SELECT count(*) FROM leases WHERE property_id=1') == 1 ]]
+get 200 /leases/1/review
+grep -Fq 'Forfait : aucune régularisation ultérieure' "$tmp/response"
+post 400 /leases/1/review 'revision=0&actual=10'
+post 303 /leases/1/review 'revision=0&area=8.99&height=220&volume=19.99&lessor=company&term=36&renewal=2028-01-01&grade=F&built=1948&gas=no&electric=yes&electric_on=2000-01-01&risks=yes&noise=no&remote=yes&water=yes&days=22&repair=wear&access=no&trouble=yes&notice=yes&keys=2028-01-31&same=yes&received=900&deductions=1&proof_DeductionProof=yes'
+post 400 /leases/1/review 'revision=0&days=1'
+get 200 /leases/1/review
+grep -Fq 'Dimensions insuffisantes' "$tmp/response"
+grep -Fq '72 mois' "$tmp/response"
+grep -Fq 'DPE incompatible' "$tmp/response"
+grep -Fq 'Éligibilité énergétique à vérifier' "$tmp/response"
+grep -Fq 'Plomb : rapport remis manquant' "$tmp/response"
+grep -Fq 'Électricité : rapport remis manquant' "$tmp/response"
+grep -Fq 'Risques : rapport remis manquant' "$tmp/response"
+grep -Fq 'Notice du congé pour vente ou reprise' "$tmp/response"
+grep -Fq 'Transmettre les consommations chaque mois' "$tmp/response"
+grep -Fq 'Transmettre la facture et la qualité' "$tmp/response"
+grep -Fq 'Plus de 21 jours' "$tmp/response"
+grep -Fq 'Ne pas entrer sans accord' "$tmp/response"
+grep -Fq 'Informer le locataire des troubles' "$tmp/response"
+grep -Fq '29/02/2028' "$tmp/response"
+grep -Fq '899,00 €' "$tmp/response"
 post 400 /leases "$lease&start_on=2024-02-01&end_on="
 grep -Fq 'id="lease-error"' "$tmp/response"
 grep -Fq 'du 15/01/2024 au 10/03/2024' "$tmp/response"
@@ -203,12 +234,32 @@ post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=&phone
 post 400 /receipts/1 ''
 grep -q 'avant de générer la quittance' "$tmp/response"
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
+today=$(sql 'SELECT current_date')
+delivery="requested_on=$today&delivered_on=$today&channel=email&signed=yes"
+post 400 /rent/1/request "$delivery&consent=yes"
+post 303 /rent/1/request "requested_on=$today&consent=no&delivered_on=&channel="
 race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /receipts/1 '' /receipts/1 ''
 expect_race_pair '303,303'
 [[ $(sql 'SELECT count(*) FROM receipts WHERE due_id=1') == 1 ]]
+get 200 '/?month=2020-01'
+grep -Fq 'Quittance à remettre' "$tmp/response"
+post 400 /rent/1/request "$delivery&consent=no"
+post 400 /rent/1/request "${delivery/signed=yes/signed=}&consent=yes"
+post 303 /rent/1/request "$delivery&consent=yes"
+post 400 /rent/1/request "$delivery&consent=yes"
+get 200 /rent/1
+grep -Fq 'par courriel avec accord' "$tmp/response"
 request -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
 head -c 5 "$tmp/receipt.pdf" | grep -q '^%PDF-'
 post 303 /leases "id=1&property_id=1&tenant_name=Locataire+modifie&tenant_email=&kind=furnished&charge_type=provisions&due_day=1&deposit=900&rent=1000&charges=99&start_on=2024-01-15&end_on=2024-03-10"
+revision=$(sql 'SELECT max(id) FROM lease_reviews WHERE lease_id=1')
+post 303 /leases/1/review "revision=$revision&paid=100&actual=99.99&statement=2028-01-31"
+get 200 /leases/1/review
+grep -Fq 'À rembourser : 0,01 €' "$tmp/response"
+grep -Fq '31/07/2028' "$tmp/response"
+grep -Fq "Inventaire d’entrée signé" "$tmp/response"
+grep -Fq 'Literie et couverture ou couette' "$tmp/response"
+[[ $(sql 'SELECT count(*) FROM lease_reviews WHERE lease_id=1') == 2 ]]
 post 303 /settings "name=Autre+nom&address=3+rue+Fictive&receipt_city=Autre+ville&phone=&email="
 issue_document /receipts/1 "/rent/1#receipt-action"
 request -fsS "$base/receipts/1" -o "$tmp/receipt2.pdf"
@@ -248,7 +299,7 @@ grep -q 'Télécharger la quittance' "$tmp/filtered.html"
 request -fsS "$base/rent/1" -o "$tmp/detail.html"
 grep -q 'TEST-001' "$tmp/detail.html"
 grep -q 'TEST-002' "$tmp/detail.html"
-grep -q 'Envoi non suivi' "$tmp/detail.html"
+grep -q 'Remise enregistrée' "$tmp/detail.html"
 if grep -q 'action="/payments"' "$tmp/detail.html"; then
   echo 'Payment form shown on a settled due' >&2
   exit 1
@@ -263,8 +314,8 @@ grep -q 'Coordonnées enregistrées' "$tmp/settings.html"
 post 303 /properties 'id=0&label=Cross-property+control&address=2+rue+Exemple&kind=Studio&rooms=1&surface=30&ownership=personal'
 other_id=$(sql "SELECT id FROM properties WHERE label='Cross-property control'")
 [[ "$other_id" =~ ^[1-9][0-9]*$ ]]
-other_lease="id=0&property_id=$other_id&tenant_name=Second+tenant&tenant_email=&kind=empty&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100&start_on=2024-01-01&end_on=2024-02-29"
-post 303 /leases "$other_lease"
+other_lease="id=0&property_id=$other_id&tenant_name=Second+tenant&tenant_email=&kind=empty&qualifying_share=yes&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100&start_on=2024-01-01&end_on=2024-02-29"
+post 303 /leases "${other_lease/qualifying_share=yes/archived=yes}"
 jan=$(sql "SELECT id FROM rent_ledger WHERE property_id=$other_id AND period_start='2024-01-01'")
 feb=$(sql "SELECT id FROM rent_ledger WHERE property_id=$other_id AND period_start='2024-02-01'")
 [[ "$jan" =~ ^[1-9][0-9]*$ && "$feb" =~ ^[1-9][0-9]*$ ]]
@@ -324,9 +375,21 @@ request -fsS "$base/properties/$other_id/leases" -o "$tmp/second-leases.html"
 grep -Fq 'Second tenant' "$tmp/second-leases.html"
 assert_absent 'Locataire modifie' "$tmp/second-leases.html"
 other_lease_id=$(sql "SELECT id FROM leases WHERE property_id=$other_id AND start_on='2024-01-01'")
+# An archived incompatible lease may be corrected, but cannot be reopened unchanged.
+archived_edit="${other_lease/id=0/id=$other_lease_id}"
+archived_edit="${archived_edit/qualifying_share=yes/qualifying_share=}"
+post 303 /leases "$archived_edit"
+post 400 /leases "${archived_edit/end_on=2024-02-29/end_on=}"
+grep -Fq 'Forfait interdit' "$tmp/response"
+get 200 "/leases/$other_lease_id/review"
+grep -Fq 'Forfait interdit' "$tmp/response"
 get 404 "/properties/1/lease?edit=$other_lease_id"
 this_month=$(sql "SELECT date_trunc('month',current_date)::date")
-post 303 /leases "id=0&property_id=$other_id&tenant_name=Current+tenant&tenant_email=&kind=empty&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100&start_on=$this_month&end_on="
+post 303 /leases "id=0&signed_on=2026-10-01&energy_class=D&advance_months=1&property_id=$other_id&tenant_name=Current+tenant&tenant_email=&kind=empty&qualifying_share=yes&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100&start_on=$this_month&end_on="
+current_id=$(sql "SELECT id FROM leases WHERE property_id=$other_id AND end_on IS NULL")
+get 200 "/leases/$current_id/review"
+grep -Fq 'Modèle de bail nu du 1er octobre 2026' "$tmp/response"
+
 request -fsS "$base/properties?filter=occupied" -o "$tmp/occupied.html"
 grep -Fq 'Cross-property control' "$tmp/occupied.html"
 assert_absent 'Appartement test' "$tmp/occupied.html"
@@ -379,7 +442,7 @@ echo 'End-to-end flow passed: isolated data, concurrent writes, exact settlement
 # Gaps, corrections and identity snapshots share the same disposable database.
 post 303 /properties 'id=0&label=History&address=Historical+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
 prop=$(sql "SELECT id FROM properties WHERE label='History'")
-terms="property_id=$prop&tenant_name=Original+tenant&tenant_email=&tenant_postal_address=Postal+address&kind=empty&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100"
+terms="property_id=$prop&tenant_name=Original+tenant&tenant_email=&tenant_postal_address=Postal+address&kind=empty&qualifying_share=yes&advance_months=1&signed_on=2024-01-01&energy_class=D&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100"
 post 303 /leases "id=0&$terms&start_on=2024-01-15&end_on=2024-04-30"
 lid=$(sql "SELECT id FROM leases WHERE property_id=$prop")
 post 303 /partial "lease_id=$lid&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50&charge_type=flat"
@@ -391,6 +454,10 @@ edit="id=$lid&$terms&start_on=2024-01-01&end_on=2024-04-15"
 post 200 /leases "$edit"
 grep -Fq '15 jours sur 30' "$tmp/response"
 grep -Fq 'Forfait de charges' "$tmp/response"
+grep -Fq 'name="qualifying_share" value="yes"' "$tmp/response"
+grep -Fq 'name="advance_months" value="1"' "$tmp/response"
+grep -Fq 'name="signed_on" value="2024-01-01"' "$tmp/response"
+grep -Fq 'name="energy_class" value="D"' "$tmp/response"
 exit_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
 [[ -n "$exit_key" ]]
 confirm="$edit&retire_unpaid=true&exit_key=$exit_key&final_deadline=2024-04-01&final_charges=5000"

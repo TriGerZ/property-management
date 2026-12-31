@@ -17,6 +17,7 @@ INSERT INTO receipts(due_id,issued_on,pdf) VALUES(1,'2024-01-15','archived');
 UPDATE leases SET charge_type='provisions';
 \i migrations/0006_due_charge_type.sql
 \i migrations/0007_ledger_history.sql
+\i migrations/0008_lease_reviews.sql
 DO $$
 BEGIN
  ASSERT NOT EXISTS (SELECT FROM pending_periods);

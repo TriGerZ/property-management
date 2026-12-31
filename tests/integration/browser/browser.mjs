@@ -177,6 +177,17 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await page.reload();
     assert.equal(await lease.count(), 1, "Lease must persist after a reload");
     await checkAccessibility(page, name + " lease history");
+    await lease.getByRole("link", { name: "Obligations du bail" }).click();
+    await page.getByRole("heading", { name: "Obligations du bail" }).waitFor();
+    await page.locator("summary").filter({ hasText: "Travaux, accès" }).click();
+    await page.locator('[name="days"]').fill("22");
+    await page.locator('[name="access"]').selectOption("no");
+    await checkAccessibility(page, name + " landlord obligations");
+    await page.getByRole("button", { name: "Enregistrer le contrôle" }).click();
+    await page.getByText(/Plus de 21 jours/).waitFor();
+    await page.reload();
+    assert.equal(await page.locator('[name="days"]').inputValue(), "22");
+    await page.getByRole("link", { name: /Locations/ }).click();
     await lease.getByRole("link", { name: "Modifier le bail" }).click();
     await assertStep(0);
     assert.equal(await input("tenant_name").inputValue(), tenant);
@@ -259,7 +270,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
         await draft.locator("[name=start_on]").fill("2024-05-31");
         await draft.locator("[name=end_on]").fill("2024-06-30");
         await draft.locator("[name=rent]").fill("100");
-        await draft.locator("[name=charge_type]").selectOption("flat");
+        await draft.locator("[name=charge_type]").selectOption("provisions");
         await draft.locator("[name=due_day]").fill("5");
         await draft.locator("[name=deposit]").fill("0");
         const blocked = fallback.waitForResponse(response => response.request().method() === "POST");

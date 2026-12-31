@@ -43,6 +43,24 @@ def passed_rust_tests(output):
             re.findall(r"^test ([\w:]+) \.\.\. ok\s*$", output, re.MULTILINE)}
 
 
+def check_guide(guide, registered):
+    """Keep the requirements tables and departure bullets linked in both directions."""
+    documented = set()
+    section = None
+    for number, line in enumerate(guide.splitlines(), 1):
+        if line.startswith("## "):
+            section = line.split()[1]
+        if section not in {"1.", "2.", "3."}:
+            continue
+        identifiers = set(re.findall(r"LEGAL-[A-Z]+-[0-9]{3}\b", line))
+        row = line.startswith("| ") and not line.startswith(("| Requirement |", "| ---"))
+        if (row or line.startswith("- ")) and not identifiers:
+            raise SystemExit(f"Obligation on line {number} has no requirement ID.")
+        documented.update(identifiers)
+    if documented != registered:
+        raise SystemExit(f"Guide and register disagree: {sorted(documented ^ registered)}")
+
+
 def check(root, manifest, passing_tests=None):
     reviewed_on = datetime.date.fromisoformat(manifest["reviewed_on"])
     if reviewed_on > datetime.date.today():
@@ -55,7 +73,6 @@ def check(root, manifest, passing_tests=None):
                                path.read_text(encoding="utf-8"), flags=re.MULTILINE)
     )
     seen = set()
-    tested = 0
     for requirement in manifest["requirements"]:
         identifier = requirement["id"]
         source = urlparse(requirement["source"])
@@ -70,13 +87,10 @@ def check(root, manifest, passing_tests=None):
             raise SystemExit(f"{identifier} needs a golden source URL.")
         if not requirement["requirement"].strip():
             raise SystemExit(f"{identifier} has no requirement description.")
-        if status == "not-implemented":
-            if evidence:
-                raise SystemExit(f"{identifier} incorrectly claims test evidence.")
-            print(f"{identifier}: not implemented")
-            continue
         if status != "tested" or not evidence:
-            raise SystemExit(f"{identifier}: tested rules require evidence.")
+            raise SystemExit(f"{identifier}: every rule requires test evidence.")
+        if not any(item["suite"] == "unit" for item in evidence):
+            raise SystemExit(f"{identifier}: a passing Rust test is required.")
         for item in evidence:
             file = (root / item["file"]).resolve()
             suite = item["suite"]
@@ -98,11 +112,13 @@ def check(root, manifest, passing_tests=None):
                     raise SystemExit(f"{identifier}: missing or ambiguous test name: {fn[1]}")
             if not valid_file or not file.is_file() or not valid_anchor(suite, file, anchor, passing_tests):
                 raise SystemExit(f"{identifier}: missing test evidence in {relative}: {anchor!r}")
-        tested += 1
-        print(f"{identifier}: {len(evidence)} test references present")
-    if not tested:
-        raise SystemExit("At least one implemented requirement must have test evidence.")
-    print(f"{tested} tested requirements linked; {len(seen) - tested} recorded gaps. This is not a legal conformance certificate.")
+        if not any(item["suite"] == "backend" for item in evidence):
+            raise SystemExit(f"{identifier}: backend integration evidence is required.")
+        print(f"{identifier}: {status}, {len(evidence)} test references present")
+    if not seen:
+        raise SystemExit("Empty requirements register.")
+    check_guide((root / "docs/landlord-obligations.md").read_text(encoding="utf-8"), seen)
+    print(f"{len(seen)} rules with unit and backend evidence. No certification of compliance.")
 
 
 if __name__ == "__main__":

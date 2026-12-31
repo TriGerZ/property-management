@@ -16,6 +16,10 @@
 <option value="furnished" {% if l.kind=="furnished" %}selected{% endif %}>Location meublée</option>
 <option value="other" {% if l.kind=="other" %}selected{% endif %}>Autre</option></select></label>
 
+<label>Colocation nue relevant du régime de la colocation<select name="qualifying_share"><option value="">Non ou sans objet</option><option value="yes" {% if l.qualifying_share=="yes" %}selected{% endif %}>Oui, régime vérifié</option></select></label>
+<div class="fields"><label>Date de signature<input type="date" name="signed_on" value="{{ l.signed_on }}"></label>
+<label>Classe DPE à la signature<select name="energy_class"><option value="">À vérifier</option>{% for grade in ["A","B","C","D","E","F","G"] %}<option value="{{ grade }}" {% if l.energy_class==*grade %}selected{% endif %}>{{ grade }}</option>{% endfor %}</select></label></div>
+<p class="callout warning">Résidence principale en métropole. Vérifiez le DPE et les pièces dans « Obligations du bail ». Une donnée manquante ou un régime particulier nécessite un contrôle manuel.</p>
 {% if !occupied_periods.is_empty() %}
 <div class="lease-availability"><h4>Périodes déjà occupées</h4>
 <ul>{% for period in occupied_periods %}<li>{{ period.label() }}</li>{% endfor %}</ul>
@@ -32,6 +36,7 @@
 {% if availability.is_empty() %}<p>Aucune période disponible. Vérifiez les dates des locations existantes.</p>{% endif %}
 <div class="fields"><label>Début du bail<input type="date" name="start_on" value="{{ l.start_on }}" aria-describedby="lease-date-help" required></label>
 <label>Fin du bail<input type="date" name="end_on" value="{{ l.end_on }}" aria-describedby="lease-date-help"></label></div>
+{% if l.id==0 %}<label>Nature de la saisie<select name="archived"><option value="">Bail à contrôler</option><option value="yes" {% if l.archived=="yes" %}selected{% endif %}>Archive fidèle d’une location déjà terminée</option></select></label>{% endif %}
 {% if l.id>0 %}<p>Pour une fin de bail en cours de mois, indiquez le dernier jour dû, préavis compris. Vous pourrez vérifier le prorata avant de remplacer une échéance existante.</p>
 <p>Les coordonnées modifiées s’appliqueront aux nouvelles échéances. Les échéances existantes conservent leurs coordonnées.</p>{% endif %}
 <p>Pour tout mois incomplet, précisez ensuite les montants dans Loyers.</p></section>
@@ -42,6 +47,11 @@
 <label>Mode de charges<select required name="charge_type"><option value="">Choisir</option><option value="provisions" {% if l.charge_type=="provisions" %}selected{% endif %}>Provisions</option><option value="flat" {% if l.charge_type=="flat" %}selected{% endif %}>Forfait</option></select></label>
 <div class="fields"><label>Jour d’échéance<input name="due_day" type="number" min="1" max="31" required value="{{ l.due_day }}"></label>
 <label>Dépôt de garantie (€)<input name="deposit" inputmode="decimal" required value="{{ l.deposit }}"></label></div>
+<label>Paiement du loyer à l’avance<select name="advance_months"><option value="">À vérifier</option>
+<option value="1" {% if l.advance_months=="1" %}selected{% endif %}>Chaque mois</option>
+<option value="2" {% if l.advance_months=="2" %}selected{% endif %}>Tous les deux mois</option>
+<option value="3" {% if l.advance_months=="3" %}selected{% endif %}>Chaque trimestre</option></select></label>
+<p>Ce choix contrôle le plafond du dépôt. Le suivi des loyers reste mensuel.</p>
 <p>Si le jour dépasse la durée du mois, le dernier jour s’applique. Les montants des échéances conservées restent inchangés.</p>
 <h3 id="monthly-total" hidden>Total mensuel · <output></output></h3></section>
 <section hidden><h3>Vérifier le bail</h3><div id="review"></div></section>

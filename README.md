@@ -17,7 +17,7 @@ Open <http://127.0.0.1:8082>. The opt-in demo creates a realistic fictional port
 - Over a year of rent history with different rents, charges, due days and deposits. The current month includes a fully paid rent awaiting a receipt, a partial payment, unpaid rents, and an overpayment; one prior month remains outstanding.
 - Real downloadable PDF rent receipts for settled historical rents, plus partial-payment receipts (one superseded by a later full receipt and one still to generate), all created through the application document workflow.
 
-Try the dashboard's action list and filters, property and tenant histories, payment entry, generation and download of a receipt, and confirmation of an incomplete month. The synthetic fixture is [scripts/demo-data.sql](scripts/demo-data.sql). All names, addresses, financial amounts and contacts in it are invented; never replace it with a personal export. The current MVP does not yet support expense records, lease attachments or tracking receipt delivery.
+Try the dashboard's action list and filters, property and tenant histories, payment entry, generation and download of a receipt, and confirmation of an incomplete month. The synthetic fixture is [scripts/demo-data.sql](scripts/demo-data.sql). All names, addresses, financial amounts and contacts in it are invented; never replace it with a personal export. The current MVP does not yet support expense records or lease attachments.
 
 The demo uses a separate PostgreSQL database on temporary storage and never touches the standard application's database or its volumes. Running the script again while the demo database is running does not duplicate records or overwrite your edits. To start over, remove **only** the demo stack and relaunch:
 
@@ -45,12 +45,14 @@ Open <http://localhost:8080>. The app binds only to localhost. Do not expose it 
 - Configure landlord details once in **Paramètres**. Add a property, open **Locations**, and review the lease details before saving. List joint tenants together as they should appear on the receipt.
 - **Tableau de bord** totals rent periods starting in the selected month (the current one by default). Receipts of money count towards the period they settle. Outstanding late balances from earlier months remain in the priority list.
 - **Loyers** generates full calendar months through today from the lease. Confirm amounts and deadlines for incomplete months separately. Record each confirmed credit with its unique reference.
+- **Locations → Obligations du bail** checks declared documents, room size, energy eligibility, charges, works and departure. Keep supporting files outside the app. A warning calls for manual review.
+- Record requests and actual signed handover in **Détail des paiements**. Electronic delivery requires explicit consent. The app does not send mail.
 - In **Détail des paiements**, use **Corriger le versement** to correct a date or amount, reverse a mistaken entry, move one whole credit to another due of the same landlord, or record a completed surplus refund. Provide a reason. The original reference remains reserved. Issued documents protect the payments they cover.
 - When shortening a lease, enter the last day owed after checking notice and reletting dates. Review the [proration rules](docs/landlord-obligations.md), confirm the deadline and save the lease and replacement due together. A credit or receipt on any affected period opens a separate review with links to the original records. Resolve entry errors in **Détail des paiements**. Archived documents require separate supporting paperwork and remain protected. After an upgrade, verify historical identities on the due before generating new documents.
 - **Documents** lists issued PDF receipts, also available from each property. Issue a rent receipt after exact settlement, or a distinct payment receipt for a partial credit. Verify the landlord and tenant details, and sign the PDF before transmission. See the [official-model receipt reference](docs/rent-receipts.md). Repeat downloads return the archived bytes.
 - Existing properties retain their own landlord names. Complete legacy leases before enabling scheduling. Read the [upgrade notes](docs/development.md#upgrading-to-02) before deployment.
 
-Bank, syndic and iCloud integrations, diagnostics, automatic IRL adjustments, contract generation and sending remain deferred.
+Bank, syndic and iCloud integrations, automatic IRL adjustments, contract generation and sending remain deferred.
 
 ## Validate
 

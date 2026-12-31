@@ -1201,6 +1201,11 @@ details[open]>*:last-child {
 .lease-availability h4 { margin: 0 0 0.35rem; }
 .lease-availability ul { margin: 0 0 0.75rem; padding-left: 1.25rem; }
 
+.lease-review { max-width: 62rem; margin: auto; padding: 1.25rem; overflow-wrap: anywhere; }
+.lease-review .panel { margin-block: 1rem; }
+.lease-review summary { cursor: pointer; font-weight: 600; padding-block: .75rem; }
+.lease-review .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; }
+.lease-review label { min-width: 0; }
 .correction { margin-block: 0.75rem; overflow-wrap: anywhere; }
 .correction summary { cursor: pointer; padding-block: 0.6rem; }
 .correction form { display: grid; gap: 0.75rem; margin-block: 1.5rem; }
