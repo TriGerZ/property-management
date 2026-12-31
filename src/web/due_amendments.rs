@@ -28,7 +28,7 @@ pub(super) struct Snapshot {
 
 // Check both the current allocation and historical links. Even a reversed or
 // reallocated credit preserves its original owner's financial provenance.
-const SNAPSHOT: &str = "SELECT concat(d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),
+const SNAPSHOT: &str = "SELECT concat(d.id,':',d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),
     ':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) version,
     d.rent_cents,d.charges_cents,
     coalesce(d.charge_type,'') charge_type,d.due_on,d.identity_confirmed,d.ownership,
@@ -225,7 +225,9 @@ pub struct Amendment {
 impl Amendment {
     fn terms(&self, before: &Snapshot) -> Result<(i64, i64, NaiveDate, Option<&str>)> {
         if !before.can_terms() {
-            return Err(AppError::Invalid("Les montants et la date d’exigibilité sont protégés par un versement ou un document. Vérifiez le rapprochement avant toute modification."));
+            return Err(AppError::Invalid(
+                "Les montants et la date d’exigibilité sont protégés par un versement ou un document. Vérifiez le rapprochement avant toute modification.",
+            ));
         }
         let rent = cents(&self.rent)?;
         let charges = cents(&self.charges)?;
@@ -254,7 +256,9 @@ impl Amendment {
 
     fn parties(&self, before: &Snapshot) -> Result<[&str; 6]> {
         if !before.can_identity() {
-            return Err(AppError::Invalid("Les coordonnées ne peuvent pas être rectifiées après émission d’un document ou sur un décompte protégé."));
+            return Err(AppError::Invalid(
+                "Les coordonnées ne peuvent pas être rectifiées après émission d’un document ou sur un décompte protégé.",
+            ));
         }
         if !matches!(self.ownership.as_str(), "personal" | "sci") {
             return Err(AppError::Invalid("Vérifiez la détention du bien."));
@@ -279,7 +283,9 @@ impl Amendment {
             return Err(AppError::Invalid("Aucune modification des coordonnées."));
         }
         if before.credit_history && proposed[2..] != saved[2..] {
-            return Err(AppError::Invalid("Un versement est rattaché à cette échéance dans son historique. Seuls le nom et l’adresse postale des locataires peuvent être rectifiés ; le logement et le bailleur restent inchangés."));
+            return Err(AppError::Invalid(
+                "Un versement est rattaché à cette échéance dans son historique. Seuls le nom et l’adresse postale des locataires peuvent être rectifiés ; le logement et le bailleur restent inchangés.",
+            ));
         }
         Ok(proposed)
     }

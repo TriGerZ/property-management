@@ -1352,6 +1352,9 @@ async fn render_impl(
             "SELECT count(*) FROM leases WHERE financial_tracking AND due_day IS NULL AND ($1::bigint IS NULL OR property_id=$1)"
         ).bind(id).fetch_one(&pool).await?;
     }
+    // Capture the due/credit review token before loading its financial rows.
+    // A concurrent correction after this read invalidates the issuance token.
+    let review = corrections::review(&pool, due_id).await?;
     if matches!(section, "" | "rent" | "documents" | "due") {
         dues = sqlx::query_as::<_, Due>(
             "SELECT ledger.*,coalesce(requested_on::text,'') requested,
@@ -1512,7 +1515,7 @@ async fn render_impl(
             dues,
             tasks,
             payments,
-            review: corrections::review(&pool, due_id).await?,
+            review,
             partial_receipts,
             partial_receipt_tasks,
             deposit_tasks,

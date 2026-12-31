@@ -88,7 +88,7 @@ get() {
   fi
 }
 due_version() {
-  sql "SELECT concat(d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) FROM rent_dues d WHERE d.id=$1"
+  sql "SELECT concat(d.id,':',d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) FROM rent_dues d WHERE d.id=$1"
 }
 
 wait_for_sql() {
@@ -234,7 +234,7 @@ grep -q 'règlement intégral en attente' "$tmp/response"
 request -fsS "$base/?month=2026-12" -o "$tmp/partial-dashboard.html"
 grep -q 'Reçu à générer' "$tmp/partial-dashboard.html"
 request -fsS "$base/rent/1" -o "$tmp/partial-detail.html"
-grep -q 'action="/payment-receipts/1"' "$tmp/partial-detail.html"
+grep -Fq 'action="/payment-receipts/1?version=' "$tmp/partial-detail.html"
 race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /payment-receipts/1 '' /payment-receipts/1 ''
 expect_race_pair '303,303'
 [[ $(sql 'SELECT count(*) FROM payment_receipts WHERE payment_id=1') == 1 ]]

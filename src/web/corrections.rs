@@ -69,7 +69,11 @@ pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
         return Ok(Review::default());
     };
     let amendments = super::due_amendments::review(pool, id).await?;
-    let identity = amendments.current.as_ref().ok_or(AppError::Missing)?.identity();
+    let identity = amendments
+        .current
+        .as_ref()
+        .ok_or(AppError::Missing)?
+        .identity();
     let (draft, confirmed) = if identity.identity_confirmed {
         (None, Some(identity))
     } else {
