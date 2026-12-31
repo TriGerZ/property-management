@@ -99,10 +99,16 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   // This lease covers exactly May 2024: €901.10 rent + €90.95 charges.
   const reference = "TEST-MOBILE-" + "REFERENCE".repeat(8);
   await payment(page, "420,00", reference, "2024-05-05");
-  await page.locator(".correction summary").click();
+  await page.locator(".correction > summary").click();
   await checkReflow(page, "expanded correction controls");
   await checkAccessibility(page, "payment correction");
-  const correction = page.locator(".correction form").filter({ hasText: "Montant corrigé" });
+  const action = page.locator(".correction-action").filter({ hasText: "Rectifier le montant ou la date" });
+  assert.equal(await action.locator("form").isVisible(), false, "Choose an action before editing");
+  await action.locator("summary").click();
+  assert.equal(await page.locator(".correction-action[open]").count(), 1);
+  await checkReflow(page, "selected correction action");
+  await checkAccessibility(page, "selected correction action");
+  const correction = action.locator("form");
   await correction.getByLabel("Montant corrigé").fill("400,00");
   await correction.getByLabel("Motif et justificatif").fill("Vérification du relevé fictif");
   await correction.getByRole("button", { name: "Enregistrer la correction" }).click();
@@ -122,6 +128,25 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await history.getByText("Reçu généré", { exact: true }).waitFor();
   await checkReflow(page, "generated partial receipt");
   const partialBytes = await pdfFrom(page, partialLink, partialFilename);
+  const partialDelivery = history.locator("details[id^=payment-delivery-]");
+  const partialDate = await partialDelivery.locator('[name="delivered_on"]').getAttribute("max");
+  await partialDelivery.locator('[name="channel"]').selectOption("email");
+  await partialDelivery.locator('[name="delivered_on"]').fill(partialDate);
+  await partialDelivery.locator('[name="signed"]').selectOption("yes");
+  const invalidDelivery = page.waitForResponse(response => response.request().method() === "POST");
+  await partialDelivery.getByRole("button", { name: "Enregistrer le suivi du reçu" }).click();
+  assert.equal((await invalidDelivery).status(), 400);
+  await page.locator("#form-error").waitFor();
+  assert.equal(await partialDelivery.locator('[name="channel"]').inputValue(), "email");
+  assert.equal(await partialDelivery.locator('[name="delivered_on"]').inputValue(), partialDate);
+  assert.equal(await partialDelivery.locator('[name="signed"]').inputValue(), "yes");
+  await partialDelivery.locator('[name="channel"]').selectOption("paper");
+  await partialDelivery.locator('[name="delivered_on"]').fill(partialDate);
+  await partialDelivery.locator('[name="signed"]').selectOption("yes");
+  await partialDelivery.getByRole("button", { name: "Enregistrer le suivi du reçu" }).click();
+  await history.getByText("Remise enregistrée", { exact: true }).waitFor();
+  if (!await partialDelivery.evaluate(element => element.open)) await partialDelivery.locator("summary").click();
+  await partialDelivery.getByText(/sur papier/).waitFor();
   await payment(page, "592,05", "TEST-MOBILE-SOLDE", "2024-05-06");
   assert.equal(await page.locator("#payment-form").count(), 0);
   const finalButton = page.getByRole("button", { name: "Générer la quittance" });
@@ -134,12 +159,13 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   const delivery = page.locator("#delivery");
   const requested = delivery.locator('[name="requested_on"]');
   const today = await requested.getAttribute("max");
-  await requested.fill(today);
+  assert.equal(await requested.inputValue(), "", "No fictitious tenant request is needed for voluntary delivery");
   await delivery.locator('[name="channel"]').selectOption("paper");
   await delivery.locator('[name="delivered_on"]').fill(today);
   await delivery.locator('[name="signed"]').selectOption("yes");
   await delivery.getByRole("button", { name: "Enregistrer le suivi" }).click();
   await delivery.getByText(/sur papier/).waitFor();
+  assert.equal(await delivery.getByText(/Demandée le/).count(), 0, "Do not fabricate a request date");
   const finalBytes = await pdfFrom(page, finalLink, finalFilename);
   await page.reload();
   await page.getByRole("heading", { name: "Quittance générée" }).waitFor();
@@ -153,4 +179,68 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   assert.deepEqual(await pdfFrom(page, archived.filter({ has: page.getByRole("heading", { name: /^Quittance ·/ }) }).getByRole("link", { name: "Télécharger la quittance" }), finalFilename), finalBytes);
   assert.deepEqual(await pdfFrom(page, archived.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
   console.log("320px keyboard, reflow and partial-to-final receipt journey passed");
+}
+
+export async function checkPartialProposalJourney(browser, base, property, checkAccessibility) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const field = type => parts.find(part => part.type === type).value;
+  const today = `${field("year")}-${field("month")}-${field("day")}`;
+  const day = new Date(today + "T12:00:00Z");
+  const monthDays = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate();
+  const response = await fetch(new URL("/leases", base), {
+    method: "POST", redirect: "manual", headers: { Origin: base.origin },
+    body: new URLSearchParams({
+      id: "0", property_id: property, tenant_name: "Locataire fictif prorata", tenant_email: "",
+      kind: "empty", charge_type: "provisions", due_day: "1", rent: "3100", charges: "310",
+      deposit: "0", start_on: today, end_on: today,
+    }),
+  });
+  assert.equal(response.status, 303);
+  const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+  try {
+    const page = await context.newPage();
+    await page.goto(new URL(`/properties/${property}/rent`, base).href);
+    const proposal = page.locator(".pending-period");
+    assert.equal(await proposal.count(), 1);
+    assert.match(await proposal.textContent(), /Proposition modifiable/);
+    const cents = Math.floor((310000 + Math.floor(monthDays / 2)) / monthDays);
+    const expected = String(Math.floor(cents / 100)) + "," + String(cents % 100).padStart(2, "0");
+    assert.equal(await proposal.getByLabel("Loyer (€)").inputValue(), expected);
+    assert.equal(await proposal.getByLabel("Mode des charges").inputValue(), "provisions");
+    assert.equal(await proposal.getByLabel("Échéance").inputValue(), today);
+    assert.equal(await page.locator(".rent-table tbody tr").count(), 0, "Suggestion is not an issued due");
+    const axeContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    try {
+      const accessible = await axeContext.newPage();
+      await accessible.goto(new URL(`/properties/${property}/rent`, base).href);
+      await checkAccessibility(accessible, "Partial proposal");
+    } finally { await axeContext.close(); }
+    const charges = await proposal.getByLabel("Charges (€)").inputValue();
+    const [whole, fraction] = charges.split(",");
+    const total = (42 + Number(whole)) + "," + fraction;
+    await proposal.getByLabel("Loyer (€)").fill("42");
+    const posted = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/partial");
+    await proposal.getByRole("button", { name: "Confirmer la période" }).click();
+    assert.equal((await posted).status(), 303);
+    await page.goto(new URL(`/properties/${property}/rent`, base).href);
+    assert.equal(await page.locator(".pending-period").count(), 0);
+    assert((await page.locator(".rent-table tbody tr").textContent()).includes(total));
+    // Native details action chooser works even without application JavaScript.
+    const link = page.locator(".rent-table a[href^='/rent/']").first();
+    await page.goto(new URL(await link.getAttribute("href"), base).href);
+    await payment(page, "1000", "UX-NOJS-REFUND", today);
+    const correction = page.locator(".correction");
+    await correction.locator(":scope > summary").click();
+    const refund = correction.locator(".correction-action").filter({ hasText: "Enregistrer un remboursement effectué" });
+    assert.equal(await refund.locator("form").isVisible(), false);
+    await refund.locator("summary").click();
+    assert.equal(await refund.getByLabel("Date réelle du remboursement").inputValue(), "");
+    assert.equal(await correction.locator(".correction-action[open]").count(), 1);
+    await refund.getByLabel("Excédent déjà remboursé").fill("1");
+    await refund.getByLabel("Date réelle du remboursement").fill(today);
+    await refund.getByLabel("Motif et justificatif").fill("Remboursement fictif");
+    await refund.getByRole("button", { name: "Confirmer le remboursement" }).click();
+    await page.getByRole("heading", { name: "Historique des corrections" }).waitFor();
+    assert.match(await page.locator("main").textContent(), /Date réelle du remboursement/);
+  } finally { await context.close(); }
 }

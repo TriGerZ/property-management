@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bien similaire · Gestion locative</title><link rel="stylesheet" href="/style.css"></head>
+<body><main id="main" class="lease-review">
+<a class="back-link" href="/properties">← Tous les biens</a>
+<h1>Bien similaire déjà enregistré</h1>
+<section class="panel form-panel">
+<p class="callout warning" role="alert">Un bien portant le même nom et la même adresse existe déjà. Plusieurs logements peuvent toutefois partager ces informations.</p>
+<dl class="data-list"><div><dt>Nom</dt><dd>{{ form.label }}</dd></div><div><dt>Adresse</dt><dd>{{ form.address }}</dd></div></dl>
+<p>Vérifiez le bien existant. Si les deux biens sont distincts, confirmez explicitement la création ou la modification.</p>
+<form action="/properties" method="post">
+<input type="hidden" name="confirm_duplicate" value="{{ matching_id }}">
+<input type="hidden" name="id" value="{{ form.id }}">
+<input type="hidden" name="label" value="{{ form.label }}">
+<input type="hidden" name="address" value="{{ form.address }}">
+<input type="hidden" name="kind" value="{{ form.kind }}">
+<input type="hidden" name="surface" value="{{ form.surface }}">
+<input type="hidden" name="rooms" value="{{ form.rooms }}">
+<input type="hidden" name="ownership" value="{{ form.ownership }}">
+{% if let Some(use_profile)=form.use_profile %}<input type="hidden" name="use_profile" value="{{ use_profile }}">{% endif %}
+{% if let Some(name)=form.landlord_name %}<input type="hidden" name="landlord_name" value="{{ name }}">{% endif %}
+{% if let Some(address)=form.landlord_address %}<input type="hidden" name="landlord_address" value="{{ address }}">{% endif %}
+<div class="actions"><a class="btn" href="/properties/{{ matching_id }}/overview">Consulter le bien existant</a><button type="submit" class="btn primary">Enregistrer quand même</button></div>
+</form>
+</section>
+</main></body></html>

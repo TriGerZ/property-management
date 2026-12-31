@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
-import { checkNarrowRentJourney } from "./rent-journey.mjs";
+import { checkNarrowRentJourney, checkPartialProposalJourney } from "./rent-journey.mjs";
+import { checkFormRecovery } from "./form-recovery.mjs";
+import { checkContextualForms } from "./contextual-forms.mjs";
 
 const rawBase = process.env.TEST_BASE_URL;
 const token = process.env.INTEGRATION_TEST_TOKEN;
@@ -120,6 +122,8 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await assertStep(1);
     await input("end_on").fill("2024-05-31");
     assert(await valid(input("end_on")));
+    assert.equal(await valid(input("tracking_mode")), false, "Past periods require an explicit financial tracking choice");
+    await input("tracking_mode").selectOption("start");
     await next.click();
     await assertStep(2);
     assert(await focused(input("rent")), "Focus must move to rent");
@@ -180,10 +184,12 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await lease.getByRole("link", { name: "Obligations du bail" }).click();
     await page.getByRole("heading", { name: "Obligations du bail" }).waitFor();
     await page.locator("summary").filter({ hasText: "Travaux, accès" }).click();
+    await page.locator('[name="repair"]').selectOption("major");
     await page.locator('[name="days"]').fill("22");
     await page.locator('[name="access"]').selectOption("no");
     await checkAccessibility(page, name + " landlord obligations");
     await page.getByRole("button", { name: "Enregistrer le contrôle" }).click();
+    await page.locator("summary").filter({ hasText: "Travaux, accès" }).click();
     await page.getByText(/Plus de 21 jours/).waitFor();
     await page.reload();
     assert.equal(await page.locator('[name="days"]').inputValue(), "22");
@@ -269,6 +275,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
         await draft.locator("[name=free_window]").selectOption("2");
         await draft.locator("[name=start_on]").fill("2024-05-31");
         await draft.locator("[name=end_on]").fill("2024-06-30");
+        await draft.locator("[name=tracking_mode]").selectOption("start");
         await draft.locator("[name=rent]").fill("100");
         await draft.locator("[name=charge_type]").selectOption("provisions");
         await draft.locator("[name=due_day]").fill("5");
@@ -301,14 +308,26 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await checkAccessibility(page, name + " termination review");
     if (isMobile) {
       await exit.getByRole("heading", { name: "Régularisation nécessaire" }).waitFor();
-      assert.equal(await exit.getByRole("button").count(), 0);
+      await exit.getByRole("button", { name: "Enregistrer la fin et laisser à régulariser" }).waitFor();
       assert((await exit.textContent()).includes("Excédent à vérifier"));
-      await exit.getByRole("link", { name: "Consulter les documents et versements" }).click();
+      await exit.getByRole("button", { name: "Enregistrer la fin et laisser à régulariser" }).click();
+      await page.waitForURL(destination);
+      await page.getByText("Fin enregistrée · échéances à régulariser.", { exact: false }).waitFor();
+      await page.getByRole("link", { name: "Voir les échéances concernées" }).click();
+      await page.locator(".rent-record").filter({hasText: tenant}).getByRole("link", {name: "Régularisation à vérifier"}).click();
+      await page.getByRole("heading", { name: "Régularisation nécessaire" }).waitFor();
       await page.getByRole("heading", { name: "Quittance générée" }).waitFor();
+      assert.equal(await page.locator("#payment-form").count(), 0);
+      await checkAccessibility(page, name + " held historical period");
+      await page.getByLabel("Date de régularisation effective").fill("2024-05-20");
+      await page.getByLabel("Référence ou justificatif conservé hors application").fill("Fictional external final account");
+      await page.getByRole("button", { name: "Confirmer la régularisation réalisée" }).click();
+      await page.getByRole("heading", { name: "Régularisation enregistrée hors application" }).waitFor();
+      assert.equal(await page.locator("#payment-form").count(), 0);
     } else {
       assert.match(await exit.textContent(), /15 jours sur 31/);
-      await exit.getByRole("link", { name: "Retour au bail sans enregistrer" }).click();
-      assert.equal(await input("end_on").inputValue(), "2024-05-31");
+      await exit.getByRole("button", { name: "Retour au bail sans enregistrer" }).click();
+      assert.equal(await input("end_on").inputValue(), "2024-05-15");
       await requestExit();
       await exit.getByLabel("Date d’exigibilité").fill("2024-05-04");
       await exit.getByRole("button", { name: "Confirmer les montants et enregistrer le bail" }).click();
@@ -349,6 +368,11 @@ async function exerciseListNavigation(browser) {
     assert.equal(await more.evaluate(element => element.open), true);
     assert(await page.locator(".tasks .task-row").filter({ visible: true }).count() > 3);
     await checkAccessibility(page, "320px expanded dashboard actions");
+    const actionCount = await page.locator(".tasks .task-row").count();
+    await page.goto(new URL("/?month=2024-01", base).href);
+    assert.equal(await page.locator(".tasks .task-row").count(), actionCount);
+    await page.goto(new URL("/?month=2024-12", base).href);
+    assert.equal(await page.locator(".tasks .task-row").count(), actionCount);
     await page.goto(new URL("/rent", base).href);
     assert.notEqual(await page.locator('[name="month"]').inputValue(), "");
     await page.goto(new URL(`/rent?month=&property=${property}&filter=late`, base).href);
@@ -406,11 +430,68 @@ async function exerciseListNavigation(browser) {
   } finally { await context.close(); }
 }
 
+async function exerciseHistoricalTracking(browser) {
+  const property = await createProperty("Archive et reprise fictives");
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await ctx.newPage();
+    const form = page.locator("#wizard");
+    const field = name => form.locator(`[name="${name}"]`);
+    const next = form.getByRole("button", { name: /Continuer|Vérifier/ });
+    async function enterLease(tenant, start, end, archive, cutoff) {
+      await page.goto(new URL(`/properties/${property}/lease`, base).href);
+      await field("tenant_name").fill(tenant);
+      await next.click();
+      await field("kind").selectOption("furnished");
+      if (archive) await field("archived").selectOption("yes");
+      if (cutoff) await field("free_window").selectOption("2");
+      await field("start_on").fill(start);
+      await field("end_on").fill(end);
+      if (cutoff) {
+        await field("tracking_mode").selectOption("date");
+        assert.equal(await field("tracking_start_on").evaluate(e => e.validity.valid), false);
+        await field("tracking_start_on").fill(cutoff);
+      }
+      await checkAccessibility(page, "mobile tracking dates");
+      await next.click();
+      await field("rent").fill("700");
+      await field("charges").fill("50");
+      await field("deposit").fill("700");
+      await field("charge_type").selectOption("provisions");
+      await field("due_day").fill("5");
+      await next.click();
+      assert.match(await page.locator("#review").textContent(),
+        cutoff ? /2025-02-15/ : /Aucun · historique inconnu/);
+      const response = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/leases");
+      await form.getByRole("button", { name: "Enregistrer le bail" }).click();
+      assert.equal((await response).status(), 303);
+      await page.waitForURL(new URL(`/properties/${property}/leases`, base).href);
+    }
+    await enterLease("Archive fictive", "2024-01-01", "2024-12-31", true, null);
+    await page.getByText("Archive sans suivi financier", { exact: false }).waitFor();
+    await page.goto(new URL(`/properties/${property}/rent?month=2024-12`, base).href);
+    assert.equal(await page.locator(".rent-table tbody tr").count(), 0);
+    assert.equal(await page.locator("#pending").count(), 0);
+
+    await enterLease("Reprise fictive", "2025-01-01", "2025-02-28", false, "2025-02-15");
+    await page.getByText("Historique antérieur inconnu.", { exact: false }).waitFor();
+    await page.goto(new URL(`/properties/${property}/rent?month=2025-01`, base).href);
+    assert.equal(await page.locator(".rent-table tbody tr").count(), 0);
+    await page.goto(new URL(`/properties/${property}/rent?month=2025-02`, base).href);
+    assert.match(await page.locator("#pending").textContent(), /15\/02\/2025/);
+    await checkAccessibility(page, "mobile tracked partial period");
+  } finally { await ctx.close(); }
+}
+
 const browser = await chromium.launch();
 try {
   await exerciseWizard(browser, "bureau", { width: 1280, height: 900 }, false);
   await exerciseWizard(browser, "mobile", { width: 390, height: 844 }, true);
   await exerciseListNavigation(browser);
+  await checkFormRecovery(browser, base, checkAccessibility);
+  await exerciseHistoricalTracking(browser);
+  await checkContextualForms(browser, base, checkAccessibility);
+  await checkPartialProposalJourney(browser, base, await createProperty("Prorata fictif"), checkAccessibility);
 } finally {
   await browser.close();
 }

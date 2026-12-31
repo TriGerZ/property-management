@@ -29,13 +29,42 @@ if (form) {
     fields.start_on.max = max;
     fields.end_on.min = [min, fields.start_on.value].sort().at(-1);
     fields.end_on.max = max;
-    fields.end_on.required = max !== "";
+    fields.end_on.required = max !== "" || fields.archived?.value === "yes";
+    if (fields.tracking_start_on) {
+      fields.tracking_start_on.min = fields.start_on.value;
+      fields.tracking_start_on.max = fields.end_on.value;
+      const mode = fields.tracking_mode.value;
+      const cutoff = fields.tracking_start_on.value;
+      const oldLease = fields.start_on.value && fields.start_on.value.slice(0, 7) < form.dataset.today.slice(0, 7);
+      const needsChoice = mode === "" && !cutoff && fields.archived.value !== "yes" && oldLease;
+      fields.tracking_mode.setCustomValidity(needsChoice ? "Choisissez le début du suivi financier." : "");
+      fields.tracking_start_on.required = mode === "date";
+      fields.tracking_start_on.setCustomValidity(mode === "start" && cutoff ? "Effacez la date ou choisissez un suivi à partir de cette date." : "");
+    }
     fields.free_window.setCustomValidity(chosen ? "" : "Choisissez une période disponible.");
     const [rent, charges] = amountFields.map(field => {
       const amount = cents(field.value);
       field.setCustomValidity(field.value !== "" && amount === null ? "Montant invalide ou trop élevé." : "");
       return amount;
     });
+    const sharing = fields.kind.value === "empty";
+    document.querySelector("#qualifying-share-label").hidden = !sharing;
+    if (!sharing) fields.qualifying_share.value = "";
+    // Keep an older exceptional or archived contract editable; the server
+    // remains authoritative for whether prospective conditions may change.
+    const ordinaryNew = fields.id.value === "0" && fields.archived?.value !== "yes";
+    const flatAllowed = fields.kind.value === "furnished" || (sharing && fields.qualifying_share.value === "yes");
+    fields.charge_type.setCustomValidity(ordinaryNew && sharing && !flatAllowed && fields.charge_type.value === "flat"
+      ? "Choisissez les provisions pour cette location nue." : "");
+    const depositHelp = document.querySelector("#deposit-help");
+    const cap = fields.kind.value === "other" || rent === null ? null
+      : fields.advance_months.value === "3" ? 0
+        : rent * (fields.kind.value === "furnished" ? 2 : 1);
+    depositHelp.textContent = cap === null
+      ? "Vérifiez le plafond applicable à ce contrat."
+      : "Plafond ordinaire hors charges : " + Math.floor(cap / 100) + "," + String(cap % 100).padStart(2, "0") + " €.";
+    if (ordinaryNew && cap !== null && cents(fields.deposit.value) > cap)
+      fields.deposit.setCustomValidity("Le dépôt dépasse le plafond ordinaire indiqué.");
     const total = rent === null || charges === null ? null : rent + charges;
     output.value = total === null
       ? "—" : Math.floor(total / 100) + "," + String(total % 100).padStart(2, "0") + " €";
@@ -52,9 +81,13 @@ if (form) {
       const review = document.querySelector("#review");
       review.replaceChildren();
       for (const field of form.querySelectorAll("label input, select")) {
-        if (field === fields.free_window) continue;
+        if (field === fields.free_window || field.closest("#qualifying-share-label")?.hidden) continue;
         const line = document.createElement("p");
-        const value = field.selectedOptions?.[0]?.textContent ?? field.value;
+        if (field === fields.tracking_start_on && !field.value) continue;
+        const value = field === fields.tracking_mode && !field.value
+          ? (fields.tracking_start_on.value ? "À partir de la date choisie"
+            : fields.archived.value === "yes" ? "Aucun · historique inconnu" : "Depuis le début du bail")
+          : field.selectedOptions?.[0]?.textContent ?? field.value;
         line.textContent = field.labels[0].firstChild.textContent + " · " + (value || "—");
         review.append(line);
       }
@@ -116,4 +149,63 @@ if (form) {
   update();
   show(Number(form.dataset.initialStep) || 0, false);
   document.querySelector("#lease-error")?.focus();
+}
+
+// Focus the server-rendered error summary after a rejected form.
+document.querySelector("#form-error")?.focus();
+
+// The server still validates all facts and rejects unrecognized keys. JS
+// only reduces irrelevant questions; no-JS users can review and save them.
+const obligations = document.querySelector("#lease-review-questions");
+if (obligations) {
+  const values = obligations.elements;
+  const value = name => values.namedItem(name)?.value ?? "";
+  const visible = (condition, field) => {
+    const current = value(condition);
+    if (["gas", "electric", "risks", "noise"].includes(condition))
+      return current === "yes" || (current === "" && field.value !== "");
+    if (condition === "built")
+      return current === "" || Number(current) < 1949;
+    if (condition === "notice") return current === "yes";
+    if (condition === "renewal") return current !== "";
+    if (condition === "leaving")
+      return current === "yes" || value("keys") !== "" || value("deductions") !== "";
+    if (condition === "deductions")
+      return Number(value("deductions").replace(",", ".")) > 0;
+    if (condition === "repair")
+      return current !== "none" && (current !== "" || ["days", "notified", "access"].some(name => value(name) !== ""));
+    return true;
+  };
+  function updateReviewQuestions() {
+    for (const label of obligations.querySelectorAll("[data-review-condition]")) {
+      const field = label.querySelector("input,select");
+      const show = visible(label.dataset.reviewCondition, field);
+      label.hidden = !show;
+      field.disabled = !show;
+    }
+  }
+  obligations.addEventListener("input", updateReviewQuestions);
+  obligations.addEventListener("change", updateReviewQuestions);
+  updateReviewQuestions();
+}
+
+// Ownership is a required choice, not information hidden among optional
+// measurements. SCI details are always kept distinct from the profile.
+const propertyEditor = document.querySelector("#property-editor");
+if (propertyEditor) {
+  const fields = propertyEditor.elements;
+  const specific = document.querySelector("#specific-landlord");
+  function updatePropertyOwner() {
+    const isSci = fields.ownership.value === "sci";
+    if (isSci) fields.use_profile.value = "false";
+    fields.use_profile.querySelector('option[value="true"]').disabled = isSci;
+    const needsSpecific = fields.use_profile.value === "false";
+    specific.hidden = !needsSpecific;
+    fields.landlord_name.required = needsSpecific;
+    fields.landlord_address.required = needsSpecific;
+    fields.landlord_name.disabled = !needsSpecific;
+    fields.landlord_address.disabled = !needsSpecific;
+  }
+  propertyEditor.addEventListener("change", updatePropertyOwner);
+  updatePropertyOwner();
 }

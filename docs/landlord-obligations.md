@@ -27,7 +27,7 @@ Eligibility checks apply to prospective leasing/renewal, not to importing past c
 
 | Requirement | Product impact | Current app |
 | --- | --- | --- |
-| [Rent receipts](https://www.service-public.gouv.fr/particuliers/vosdroits/F2066): free full receipt on request; separate partial-payment acknowledgment; email requires tenant agreement. | Generate distinct archived PDFs and record request date, electronic delivery agreement, signed/sent status, channel and date. Show pending requests in global **À traiter**; never mark sent on generation. | Due-level request, consent and manual handover records for full receipts `LEGAL-RECEIPT-001` `LEGAL-RECEIPT-002` `LEGAL-RECEIPT-003` `LEGAL-RECEIPT-004` |
+| [Rent receipts](https://www.service-public.gouv.fr/particuliers/vosdroits/F2066): free full receipt on request; separate partial-payment acknowledgment; email requires tenant agreement. | Generate distinct archived PDFs and record request date, electronic delivery agreement, signed/sent status, channel and date. Show pending requests in global **À traiter**; never mark sent on generation. | Optional due-level request; explicit consent and signed handover records for full and partial receipts `LEGAL-RECEIPT-001` `LEGAL-RECEIPT-002` `LEGAL-RECEIPT-003` `LEGAL-RECEIPT-004` |
 | [Recoverable charges](https://www.service-public.gouv.fr/particuliers/vosdroits/F947): ordinary unfurnished leases use provisions and annual actual-cost reconciliation. Furnished and qualifying shared leases may use a contractual forfait with no subsequent reconciliation ([furnished requirements](https://www.service-public.gouv.fr/particuliers/vosdroits/F2066), [colocation](https://www.service-public.gouv.fr/particuliers/vosdroits/F34661)). | Validate charge method against an explicit contract regime. Do not equate every joint tenancy with legal colocation. Flag existing ambiguous records; never silently change signed terms or historical receipts. | Server checks with explicit qualifying colocation `LEGAL-LEASE-001` `LEGAL-CHARGES-001` |
 | Annual reconciliation for provisions: justify estimated/previous costs, issue a breakdown and allocation one month before regularization, keep supporting evidence available for six months after the statement; conditional monthly collective-consumption and annual non-individual water reporting. [Service Public](https://www.service-public.gouv.fr/particuliers/vosdroits/F947). | Add financial year, actual recoverable expenses vs provisions, tenant allocation period, balance (refund or additional amount), sent statement and document evidence. A flat charge must not create an annual adjustment. Add reminders only if applicable. Connect syndic imports to document/charge categories later. | Operator-entered annual calculation and disclosure reminders. No expense imports `LEGAL-CHARGES-002` `LEGAL-CHARGES-003` |
 | [Landlord works](https://www.service-public.gouv.fr/particuliers/vosdroits/F31699): landlord handles non-tenant repairs and repairs due to wear or force majeure; inform tenant before work, respect lawful access, proportionate rent decrease when qualifying works exceed 21 days. Maintain peaceful enjoyment; never enter without tenant agreement ([ANIL](https://www.anil.org/parole-expert-logement-obligation-location-bailleur/)). | Track incident, owner/tenant responsibility decision, urgency, contractor, quotes/invoices, notices/appointments, actual dates and completion. Flag long works for manual rent adjustment with evidence, not automatic alteration of issued dues. | Responsibility, access, notice and duration warnings `LEGAL-WORKS-001` `LEGAL-WORKS-002` |
@@ -50,3 +50,30 @@ The wizard checks ordinary terms and preserves unchanged legacy terms during con
 Use **Locations → Obligations du bail** for the latest review. Each save appends a set of declarations. Conditional evidence may appear after saving. The review checks standard terms, works and departure deadlines without changing occupancy or posting payments, debts or refunds. Use the actual key return date and compare the inspections. Keep the signed evidence, official DPE and any replacement attestation outside the application. Review alerts reflect the latest declarations and current lease terms when the page is opened.
 
 The checklist cannot verify the authenticity of documents, local applicability, recoverability of costs or physical conditions. Special cases such as mobility and student leases remain outside the ordinary rules. A completed checklist is not a certificate.
+
+### Recorded departure with protected historical periods
+
+The last day owed (inclusive) is the existing lease end used for scheduling and
+overlap prevention. A known actual departure and key handover date may be recorded
+separately; the portfolio retains its legal letting status until that last day. The operator verifies notice, reletting and the last day owed; these
+facts are not inferred from keys alone ([Service Public: tenant notice](https://www.service-public.gouv.fr/particuliers/vosdroits/F1168)).
+If any affected due contains an allocated credit, actual receipt request or archived receipt, the explicit
+departure confirmation places **all** affected periods in reconciliation, preserves
+their original snapshots and payments, and records the last day owed atomically.
+Existing archived PDFs remain downloadable as historical documents. Expected rent
+and outstanding balances exclude held periods; actual received allocations remain
+visible. Existing full and partial records cannot trigger new claims, issue
+documents, record credit/corrections or mark delivery. The original due continues
+to reserve its covered days within the old lease, preventing duplicate scheduling.
+The next tenancy may start only after the verified last day owed.
+
+This release intentionally does not implement a financial rectification document
+or a legal settlement engine. Review the final account and preserve independent
+supporting paperwork. A pending reconciliation action remains until the operator explicitly confirms
+that external reconciliation was actually completed and records its date and
+supporting reference. Confirmation closes the task only; it does not create cash
+entries, change the original financial snapshot, mark document delivery or allow
+new receipts for that original due. The true revised amounts and any further bank
+activity must be tracked separately until a later reviewed financial correction
+workflow is implemented. No debt forgiveness is performed, nor may held lease
+dates be reopened/changed again through the normal editor.

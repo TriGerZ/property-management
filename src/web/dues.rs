@@ -21,7 +21,11 @@ pub(super) struct Due {
     pub(super) consent: bool,
     pub(super) delivered: String,
     pub(super) channel: String,
+    pub(super) delivery_tracked: bool,
     pub(super) charge_type_known: bool,
+    pub(super) reconciliation_required: bool,
+    pub(super) reconciliation_resolved_on: Option<NaiveDate>,
+    pub(super) reconciliation_note: Option<String>,
 }
 impl Due {
     fn settlement(&self) -> Settlement {
@@ -34,10 +38,17 @@ impl Due {
     }
 
     pub(super) fn late(&self, today: &NaiveDate) -> bool {
-        self.due_on < *today && self.settlement().is_outstanding()
+        !self.reconciliation_required && self.due_on < *today && self.settlement().is_outstanding()
     }
 
     pub(super) fn status(&self, today: &NaiveDate) -> &'static str {
+        if self.reconciliation_required {
+            return if self.reconciliation_resolved_on.is_some() {
+                "Régularisé hors application"
+            } else {
+                "À régulariser"
+            };
+        }
         match self.settlement() {
             Settlement::Overpaid { .. } => "Trop-perçu",
             Settlement::Paid if self.last_payment > Some(self.due_on) => "Payé en retard",
@@ -51,6 +62,13 @@ impl Due {
     }
 
     pub(super) fn tone(&self, today: &NaiveDate) -> &'static str {
+        if self.reconciliation_required {
+            return if self.reconciliation_resolved_on.is_some() {
+                "neutral"
+            } else {
+                "warning"
+            };
+        }
         match self.settlement() {
             Settlement::Paid => "success",
             Settlement::Overpaid { .. } | Settlement::Partial { .. } => "warning",
@@ -60,17 +78,26 @@ impl Due {
     }
 
     pub(super) fn needs_action(&self, today: &NaiveDate) -> bool {
+        if self.reconciliation_required {
+            return self.reconciliation_resolved_on.is_none();
+        }
         match self.settlement() {
             Settlement::Overpaid { .. } => true,
             Settlement::Paid => {
-                !self.issued || (!self.requested.is_empty() && self.delivered.is_empty())
+                !self.issued || (self.delivery_tracked && self.delivered.is_empty())
             }
             Settlement::Unpaid | Settlement::Partial { .. } => self.due_on < *today,
         }
     }
 
     pub(super) fn matches_filter(&self, filter: &str, today: &NaiveDate) -> bool {
+        if self.reconciliation_required {
+            return filter == "all"
+                || (filter == "reconciliation" && self.reconciliation_resolved_on.is_none())
+                || (filter == "received" && self.paid > 0);
+        }
         match filter {
+            "reconciliation" => false,
             "received" => self.settlement() != Settlement::Unpaid,
             "outstanding" => self.settlement().is_outstanding(),
             "paid" => self.settlement() == Settlement::Paid,
@@ -112,9 +139,11 @@ pub(super) fn summarize_dues(
         .filter(|d| d.period_start.with_day(1) == Some(month_start));
     let (mut expected, mut received, mut remaining) = (0, 0, 0);
     for d in month_rows {
-        expected += d.expected;
         received += d.paid;
-        remaining += d.balance().max(0);
+        if !d.reconciliation_required {
+            expected += d.expected;
+            remaining += d.balance().max(0);
+        }
     }
     if section.is_empty() || (section == "rent" && month_selected) {
         dues.retain(|d| d.period_start.with_day(1) == Some(month_start));

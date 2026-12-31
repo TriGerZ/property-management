@@ -295,9 +295,21 @@ impl Page {
                 "+",
             ));
         }
-        for d in &self.tasks {
+        for d in self.tasks.iter().filter(|d| d.needs_action(&today)) {
             let period = format!("{} · {}", d.tenant_name, d.period_start.format("%m/%Y"));
-            let (rank, title, detail, anchor, label, symbol) = if d.balance() > 0 {
+            let (rank, title, detail, anchor, label, symbol) = if d.reconciliation_required {
+                if d.reconciliation_resolved_on.is_some() {
+                    continue;
+                }
+                (
+                    0,
+                    format!("Régularisation nécessaire · {}", d.label),
+                    format!("{period} · ancien décompte à vérifier"),
+                    "#reconciliation",
+                    "Vérifier le décompte",
+                    "!",
+                )
+            } else if d.balance() > 0 {
                 (
                     0,
                     format!("Loyer en retard · {}", d.label),
@@ -320,7 +332,7 @@ impl Page {
                 )
             } else if d.issued {
                 (
-                    2,
+                    if d.requested.is_empty() { 3 } else { 2 },
                     format!("Quittance à remettre · {}", d.label),
                     format!("{period} · Paiement intégral confirmé"),
                     "#delivery",
@@ -330,7 +342,7 @@ impl Page {
             } else if self.identity_required(d.id) {
                 identity_tasks.insert(d.id);
                 (
-                    3,
+                    if d.requested.is_empty() { 3 } else { 2 },
                     format!("Coordonnées à vérifier · {}", d.label),
                     format!("{period} · Quittance à générer"),
                     "#identity-review",
@@ -339,7 +351,7 @@ impl Page {
                 )
             } else {
                 (
-                    4,
+                    if d.requested.is_empty() { 4 } else { 2 },
                     format!("Quittance à générer · {}", d.label),
                     format!("{period} · Paiement intégral confirmé"),
                     "#receipt-action",
@@ -383,7 +395,14 @@ impl Page {
             ));
         }
         for tx in &self.partial_receipt_tasks {
-            let needs_identity = self.identity_required(tx.due_id);
+            if tx.reconciliation_required
+                || tx.final_receipt_issued
+                || (tx.receipt_issued && !tx.needs_delivery())
+                || (!tx.receipt_issued && !tx.receipt_eligible)
+            {
+                continue;
+            }
+            let needs_identity = !tx.receipt_issued && self.identity_required(tx.due_id);
             if needs_identity && !identity_tasks.insert(tx.due_id) {
                 continue;
             }
@@ -393,7 +412,13 @@ impl Page {
                 self.display_money(tx.amount_cents),
                 tx.received_on.format("%d/%m/%Y")
             );
-            let (title, href, label) = if needs_identity {
+            let (title, href, label) = if tx.needs_delivery() {
+                (
+                    format!("Reçu à remettre · {}", tx.label),
+                    format!("/rent/{}#payment-delivery-{}", tx.due_id, tx.payment_id),
+                    "Suivre la remise",
+                )
+            } else if needs_identity {
                 (
                     format!("Coordonnées à vérifier · {}", tx.label),
                     format!("/rent/{}#identity-review", tx.due_id),

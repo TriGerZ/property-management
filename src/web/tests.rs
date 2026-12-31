@@ -21,7 +21,11 @@ fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
         consent: false,
         delivered: String::new(),
         channel: String::new(),
+        delivery_tracked: false,
         charge_type_known: true,
+        reconciliation_required: false,
+        reconciliation_resolved_on: None,
+        reconciliation_note: None,
     };
     assert_eq!(due.balance(), 400);
     assert!(!due.late(&day));
@@ -51,7 +55,11 @@ fn example_page() -> Page {
         consent: false,
         delivered: String::new(),
         channel: String::new(),
+        delivery_tracked: false,
         charge_type_known: true,
+        reconciliation_required: false,
+        reconciliation_resolved_on: None,
+        reconciliation_note: None,
     };
     let older = Due {
         id: 13,
@@ -75,6 +83,11 @@ fn example_page() -> Page {
         receipt_eligible: true,
         receipt_issued: false,
         final_receipt_issued: false,
+        reconciliation_required: false,
+        delivery_tracked: false,
+        consent: false,
+        delivered: String::new(),
+        channel: String::new(),
     };
     Page {
         section: String::new(),
@@ -95,6 +108,7 @@ fn example_page() -> Page {
         leases: vec![],
         edit: Lease::default(),
         lease_draft: None,
+        form_draft: forms::Draft::default(),
         availability: free_windows(&[]),
         occupied_periods: vec![],
         dues: vec![due.clone()],
@@ -172,7 +186,7 @@ fn due_detail_separates_payment_and_receipt_actions() {
     assert!(issued.contains("href=\"/receipts/12\""));
     assert!(issued.contains("Quittance générée"));
     assert!(issued.contains(">Télécharger la quittance</a>"));
-    assert!(issued.contains("Envoi non suivi"));
+    assert!(issued.contains("Remise non renseignée (historique)"));
     assert!(issued.contains("Remplacé par la quittance"));
     assert!(issued.contains("href=\"/payment-receipts/7\""));
     assert!(!issued.contains("action=\"/receipts/12\""));
@@ -423,7 +437,7 @@ fn archived_documents_show_distinct_downloads_and_truthful_delivery_status() {
     assert!(html.contains("href=\"/receipts/12\""));
     assert!(html.contains("href=\"/payment-receipts/7\""));
     assert!(html.contains("Remplacé par la quittance"));
-    assert!(html.contains("Envoi non suivi"));
+    assert!(html.contains("Remise non renseignée (historique)"));
     assert!(!html.contains("action=\"/receipts/12\""));
     assert!(!html.contains("action=\"/payment-receipts/7\""));
 }
@@ -692,6 +706,38 @@ fn example_lease_form() -> LeaseForm {
     }
 }
 
+#[test]
+fn historical_financial_tracking_requires_an_explicit_valid_boundary() {
+    let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+    let end = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+    let cutoff = NaiveDate::from_ymd_opt(2024, 7, 15).unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+    assert_eq!(
+        new_tracking(true, "", "", start, Some(end), today).unwrap(),
+        (false, None)
+    );
+    assert!(new_tracking(false, "", "", start, None, today).is_err());
+    assert_eq!(
+        new_tracking(false, "start", "", start, None, today).unwrap(),
+        (true, None)
+    );
+    assert_eq!(
+        new_tracking(false, "", "", today.with_day(1).unwrap(), None, today).unwrap(),
+        (true, Some(today.with_day(1).unwrap()))
+    );
+    for archived in [true, false] {
+        assert_eq!(
+            new_tracking(archived, "date", "2024-07-15", start, Some(end), today).unwrap(),
+            (true, Some(cutoff))
+        );
+        assert!(new_tracking(archived, "date", "2023-12-31", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "2025-01-01", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "not-a-date", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "start", "2024-07-15", start, Some(end), today).is_err());
+    }
+}
+
 #[tokio::test]
 async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
     let pool = closed_pool().await;
@@ -777,6 +823,7 @@ async fn invalid_profile_and_property_landlord_fail_before_database_access() {
         use_profile: Some(false),
         landlord_name: Some("Example company".into()),
         landlord_address: Some("Example company address".into()),
+        confirm_duplicate: None,
     };
     for form in [
         PropertyForm {
@@ -848,6 +895,7 @@ async fn invalid_payment_amount_and_reference_fail_before_database_access() {
         rent: "0".into(),
         charges: "0".into(),
         charge_type: "flat".into(),
+        proposal_revision: None,
     };
     assert!(matches!(
         partial(State(pool), Form(partial_form)).await,
@@ -868,6 +916,7 @@ async fn unconfirmed_period_requires_an_explicit_valid_charge_mode_before_databa
             rent: "450".into(),
             charges: "50".into(),
             charge_type: invalid.into(),
+            proposal_revision: None,
         };
         assert!(matches!(
             partial(State(pool.clone()), Form(form)).await,
@@ -888,16 +937,63 @@ fn pending_period_form_has_no_implicit_charge_mode() {
         tenant_name: "Example tenant".into(),
         period_start: page.today,
         period_end: page.today,
+        rent_cents: 90_000,
+        charges_cents: 10_000,
+        due_on: page.today,
+        charge_type: Some("provisions".into()),
+        partial_terms_known: false,
+        lease_version: "test".into(),
+        lease_start: page.today,
+        lease_end: Some(page.today),
     });
     let html = page.render().unwrap();
     let (_, mode) = html
         .split_once("<select name=\"charge_type\" required>")
         .unwrap();
     let (options, _) = mode.split_once("</select>").unwrap();
-    assert!(options.starts_with("<option value=\"\" selected disabled>"));
+    assert!(
+        options
+            .trim_start()
+            .starts_with("<option value=\"\" selected disabled>")
+    );
     assert!(options.contains("<option value=\"provisions\">"));
     assert!(options.contains("<option value=\"flat\">"));
     assert_eq!(options.matches(" selected").count(), 1);
+    // A known interval uses actual calendar days and keeps the proposed inputs editable.
+    let m = &mut page.pending[0];
+    m.period_start = NaiveDate::from_ymd_opt(2024, 2, 15).unwrap();
+    m.period_end = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+    m.lease_start = m.period_start;
+    m.lease_end = None;
+    m.partial_terms_known = true;
+    m.due_on = NaiveDate::from_ymd_opt(2024, 2, 5).unwrap();
+    let proposal = m.proposal().unwrap();
+    assert_eq!(
+        (
+            proposal.days,
+            proposal.month_days,
+            proposal.rent,
+            proposal.charges
+        ),
+        (15, 29, 46552, 5172)
+    );
+    assert_eq!(proposal.due_on, m.period_start);
+    let html = page.render().unwrap();
+    assert!(html.contains("15 jour(s) sur 29"));
+    assert!(html.contains("value=\"provisions\" selected"));
+    assert!(html.contains("value=\"465,52\""));
+    let m = &mut page.pending[0];
+    // An uncovered fragment caused by another existing due is not a new whole month.
+    m.period_start = NaiveDate::from_ymd_opt(2024, 2, 16).unwrap();
+    assert!(m.proposal().is_none());
+    m.period_start = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    m.lease_start = m.period_start;
+    m.period_end = m.period_start;
+    let proposal = m.proposal().unwrap();
+    assert_eq!(
+        (proposal.days, proposal.month_days, proposal.rent),
+        (1, 31, 2903)
+    );
 }
 
 #[test]
@@ -982,6 +1078,14 @@ fn dashboard_does_not_claim_everything_is_resolved_when_actions_remain() {
         tenant_name: "Example tenant".into(),
         period_start: page.today,
         period_end: page.today,
+        rent_cents: 90_000,
+        charges_cents: 10_000,
+        due_on: page.today,
+        charge_type: Some("provisions".into()),
+        partial_terms_known: false,
+        lease_version: "test".into(),
+        lease_start: page.today,
+        lease_end: Some(page.today),
     });
     let dashboard = page.render().unwrap();
     assert!(dashboard.contains("Périodes à confirmer"));
@@ -1283,6 +1387,17 @@ async fn real_router_serves_assets_probes_and_rejects_bad_routes_and_forms() {
             .await
             .unwrap();
         assert_eq!(response.status(), status, "{path}: {fields}");
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains("id=\"form-error\""));
+        assert!(html.contains("/style.css"));
+        if status.is_server_error() {
+            assert!(html.contains("Résultat à vérifier"));
+            assert!(!html.contains("Opération non enregistrée"));
+            assert!(!html.contains("<form"));
+        }
     }
 }
 
@@ -1512,4 +1627,220 @@ fn dashboard_orders_oldest_late_items_before_vacancy_and_exposes_overflow_and_id
     assert!(rent.contains("#identity-review"));
     assert!(rent.contains("Vérifier les coordonnées"));
     assert!(!rent.contains("#receipt-action"));
+}
+
+#[tokio::test]
+async fn failed_form_server_response_does_not_invite_replay() {
+    use axum::{Router, http::Method, middleware, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tower::ServiceExt;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let internal = {
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                AppError::Database(sqlx::Error::Protocol(
+                    "fictional private database detail".into(),
+                ))
+            }
+        }
+    };
+    let unavailable = {
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                AppError::Database(sqlx::Error::PoolClosed)
+            }
+        }
+    };
+    let app = Router::new()
+        .route("/settings", post(internal))
+        .route("/payments", post(unavailable))
+        .layer(middleware::from_fn_with_state(
+            closed_pool().await,
+            recover_forms,
+        ))
+        .layer(middleware::from_fn(local_only));
+    let request = |path: &str, host: &str, origin: &str, body: String| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::HOST, host)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    for (path, status) in [
+        ("/settings", StatusCode::INTERNAL_SERVER_ERROR),
+        ("/payments", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                path,
+                "localhost:8080",
+                "http://localhost:8080",
+                "name=FICTIVE_PRIVATE_DRAFT&due_id=1".into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains("Résultat à vérifier"));
+        assert!(!html.contains("<form"));
+        assert!(!html.contains("FICTIVE_PRIVATE_DRAFT"));
+        assert!(!html.contains("fictional private database detail"));
+        assert!(!html.contains("Opération non enregistrée"));
+    }
+    for (host, origin) in [
+        ("other.invalid", "http://other.invalid"),
+        ("localhost:8080", "http://other.invalid"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("/settings", host, origin, "name=Fictif".into()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let response = app
+        .oneshot(request(
+            "/settings",
+            "localhost:8080",
+            "http://localhost:8080",
+            "x".repeat(2 * 1024 * 1024 + 1),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn held_historical_due_is_not_a_new_claim() {
+    let mut page = example_page();
+    let month = page.dues[0].period_start;
+    let today = page.today;
+    page.dues[0].reconciliation_required = true;
+    let d = &page.dues[0];
+    assert!(d.needs_action(&today));
+    assert!(!d.late(&today));
+    assert!(!d.matches_filter("outstanding", &today));
+    assert!(d.matches_filter("reconciliation", &today));
+    assert_eq!(d.status(&today), "À régulariser");
+    let paid = d.paid;
+    let mut dues = vec![d.clone()];
+    let summary = summarize_dues(&mut dues, "", month, true, "all", &today);
+    assert_eq!(
+        (summary.expected, summary.remaining, summary.received),
+        (0, 0, paid)
+    );
+    assert_eq!(summary.tasks.len(), 1);
+    dues[0].reconciliation_resolved_on = Some(today);
+    assert!(!dues[0].needs_action(&today));
+    assert!(!dues[0].matches_filter("outstanding", &today));
+    assert_eq!(dues[0].status(&today), "Régularisé hors application");
+}
+
+#[test]
+fn reconciliation_recovery_never_reopens_a_resolved_historical_due() {
+    let mut page = example_page();
+    page.section = "due".into();
+    page.dues[0].reconciliation_required = true;
+    page.form_draft = forms::Draft::test_reconciliation(page.dues[0].id);
+    let html = page.render().unwrap();
+    assert!(html.contains("FICTIVE NOTE"));
+    assert!(html.contains("name=\"resolved_on\""));
+    assert!(!html.contains("action=\"/payments\""));
+    assert!(!html.contains("/rent/12/identity\""));
+    assert!(!html.contains("action=\"/rent/12/request\""));
+    page.dues[0].reconciliation_resolved_on = Some(page.today);
+    let html = page.render().unwrap();
+    assert!(!html.contains("FICTIVE NOTE"));
+    assert!(!html.contains("name=\"resolved_on\""));
+    assert!(!html.contains("action=\"/payments\""));
+}
+
+#[test]
+fn full_receipt_delivery_tasks_distinguish_new_pending_and_historical_unknown() {
+    let mut page = example_page();
+    let d = &mut page.dues[0];
+    d.paid = d.expected;
+    assert!(d.needs_action(&page.today));
+    d.issued = true;
+    assert!(!d.needs_action(&page.today));
+    d.delivery_tracked = true;
+    assert!(d.needs_action(&page.today));
+    d.delivered = page.today.to_string();
+    assert!(!d.needs_action(&page.today));
+    let p = &mut page.payments[0];
+    p.receipt_issued = true;
+    assert!(!p.needs_delivery());
+    p.delivery_tracked = true;
+    assert!(p.needs_delivery());
+    p.reconciliation_required = true;
+    assert!(!p.needs_delivery());
+    p.reconciliation_required = false;
+    p.final_receipt_issued = true;
+    assert!(!p.needs_delivery());
+    p.final_receipt_issued = false;
+    p.delivered = page.today.to_string();
+    assert!(!p.needs_delivery());
+}
+
+#[test]
+fn global_tasks_distinguish_held_periods_and_actual_document_delivery() {
+    let mut page = example_page();
+    let mut held = page.dues[0].clone();
+    held.id = 50;
+    held.reconciliation_required = true;
+    held.label = "Held example".into();
+    let mut resolved = held.clone();
+    resolved.id = 51;
+    resolved.reconciliation_resolved_on = Some(page.today);
+    let mut historical = page.dues[0].clone();
+    historical.id = 52;
+    historical.paid = historical.expected;
+    historical.issued = true;
+    let mut voluntary = historical.clone();
+    voluntary.id = 53;
+    voluntary.delivery_tracked = true;
+    page.tasks.extend([held, resolved, historical, voluntary]);
+    let tx = &mut page.partial_receipt_tasks[0];
+    tx.receipt_issued = true;
+    tx.delivery_tracked = true;
+    page.browse.identity_pending.insert(tx.due_id);
+    let actions = page.action_items();
+    assert_eq!(actions.len(), 5);
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| a.href == "/rent/50#reconciliation")
+            .count(),
+        1
+    );
+    assert!(actions.iter().any(|a| a.href == "/rent/53#delivery"));
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.href == "/rent/12#payment-delivery-7")
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|a| a.href.starts_with("/rent/51") || a.href.starts_with("/rent/52"))
+    );
+    assert!(!actions.iter().any(|a| a.href == "/rent/50#payment-form"));
 }

@@ -110,7 +110,7 @@ docker compose -p property-management-dev -f compose.yml -f compose.dev.yml down
 
 ### Upgrading to 0.2
 
-Back up the existing database before deploying. Startup applies the additive SQLx migration. No fixture runs at startup. Existing property owners, rent periods, payments, bank references and archived PDFs stay in place. Enter the shared landlord in **Paramètres** for new properties. For each older lease, verify the dates and monthly amounts and supply its type, charge mode, deadline and deposit under **Biens → Locations**. Saving fills uncovered full months from the start of the lease through the current month. Existing records cover only their actual days. Confirm any remaining partial intervals separately. Review historical gaps before activating a lease.
+Back up the existing database before deploying. Startup applies the additive SQLx migration. No fixture runs at startup. Existing property owners, rent periods, payments, bank references and archived PDFs stay in place. Enter the shared landlord in **Paramètres** for new properties. For each older lease, verify the dates and monthly amounts and supply its type, charge mode, deadline and deposit under **Biens → Locations**. Saving fills uncovered full months from the start of financial tracking through the current month. Existing leases retain tracking from their contractual start after migration; previous dues, allocations and PDF archives are not reclassified or changed. For a newly entered lease starting before the current month, explicitly choose full tracking or its first tracked day; do not treat earlier unknown payments as debt. A historical archive without an explicit financial tracking choice creates no dues. The tracking selection is fixed after creation; changing it would require a separately reviewed historical import workflow. Existing records cover only their actual days. Confirm any remaining partial intervals separately. Review historical gaps before activating a lease.
 
 ### Isolated demo
 
@@ -204,3 +204,15 @@ The protected `main` branch requires **CI gate** from GitHub Actions. It runs ev
 - On DB authentication failure, verify `.env` corresponds to the initialized database volume; do not delete a volume or rotate its password indiscriminately.
 - Never use actual tenant files, bank transactions, passwords or real property data in test fixtures, CI logs or Git history.
 - Keep technical design small. Add a new adapter, abstraction or service only when there is a real use case (KISS, SOLID, DRY, YAGNI).
+
+### Form validation recovery
+
+The web layer preserves the HTTP status of rejected URL-encoded POST forms. After validation fails, it renders the corresponding property, settings, rent, or lease-review page with an alert and the submitted values scoped to that form. Server-owned targets, available periods, eligible payment revisions, and conditional controls are reread from the database, never trusted from the draft. Stale correction/review values are not copied onto a new revision. Unavailable records or database errors fall back to a styled error page without raw parser or database details. For server errors, including an uncertain commit result, the screen asks the operator to check stored data before any retry and does not restore a submit-ready form. No write handler is retried by error recovery.
+
+The browser suite checks the SCI validation path, invalid payment input, duplicate credit rejection and invalid review year, retained values, focus and HTML escaping. The existing server-side validation rules remain authoritative.
+
+### Contextual property and lease forms
+
+The property editor exposes ownership as a primary choice. SCI properties require their own landlord identity; direct, ordinary properties may reuse the profile. A matching normalized name and address prompts an explicit confirmation, not a uniqueness prohibition. The confirmation is tied to the latest matching property, so a replay after another matching insertion triggers a new warning. This is an application-level duplicate warning, not proof that two street addresses identify the same unit.
+
+The landlord review shows known lease facts separately from declarations and supporting evidence. The current property's ownership is shown for context only. The lessor type at the time of the lease, SCI family status, actual deposit receipts, document delivery and the size of the main room are not inferred or preselected. Conditional controls reveal questions for applicable installations, diagnostics, notices and departure. All controls remain reachable without JavaScript; explicitly inapplicable facts are removed from the new review revision while earlier revisions remain unchanged. Review results are computed by the server, not by the progressive-disclosure script. The early deposit guidance applies to prospective ordinary contracts only; authoritative checks remain server-side, including legacy exceptions.

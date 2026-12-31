@@ -1,27 +1,60 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Obligations du bail</title><link rel="stylesheet" href="/style.css"></head>
-<body><main class="lease-review">
-<a class="back-link" href="/properties/{{ lease.property_id }}/leases">← Locations</a>
-<h1>Obligations du bail</h1><p>{{ lease.tenant_name }}</p>
+<title>Obligations du bail · {{ lease.property_label }}</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<a class="skip-link" href="#main">Aller au contenu principal</a>
+<main id="main" class="lease-review" tabindex="-1">
+<nav class="review-nav" aria-label="Navigation principale">
+<a href="/">Accueil</a><a href="/properties">Biens</a><a href="/rent">Loyers</a><a href="/documents">Documents</a><a href="/settings">Paramètres</a>
+</nav>
+<a class="back-link" href="/properties/{{ lease.property_id }}/leases">← Locations · {{ lease.property_label }}</a>
+<header class="header"><div><h1>Obligations du bail</h1><p class="muted">{{ lease.tenant_name }}</p></div></header>
 <p>Résidence principale en métropole, hors régimes particuliers. Ce contrôle repose sur vos déclarations. Il ne modifie ni le bail, ni les loyers, ni les documents.</p>
 {% if lease.revision>0 %}<p role="status">Dernier contrôle enregistré · n° {{ lease.revision }}</p>{% endif %}
-<form method="post" action="/leases/{{ lease.id }}/review">
+{% include "form-error.html" %}
+{% if draft.active() %}<p class="muted">Les alertes ci-dessous correspondent au dernier contrôle enregistré. Enregistrez les données corrigées pour les recalculer.</p>{% endif %}
+{% if groups.len()>1 %}
+<section class="panel review-context" aria-labelledby="lease-context-heading">
+<h2 id="lease-context-heading">Données déjà renseignées</h2>
+<dl class="data-list">
+<div><dt>Type de bail</dt><dd>{% if lease.kind=="empty" %}Location nue{% else %}Location meublée{% endif %}</dd></div>
+<div><dt>Détention actuelle du bien</dt><dd>{% if lease.property_ownership=="personal" %}En propre{% else %}SCI{% endif %}</dd></div>
+<div><dt>Signature</dt><dd>{{ self.signature_label() }}</dd></div>
+<div><dt>DPE à la signature</dt><dd>{% if let Some(grade)=lease.energy_class %}{{ grade }}{% else %}À vérifier{% endif %}</dd></div>
+<div><dt>Loyer hors charges</dt><dd>{{ self.rent_label() }}</dd></div>
+<div><dt>Dépôt contractuel</dt><dd>{{ self.deposit_label() }}</dd></div>
+</dl>
+<p class="muted small">Ces informations proviennent du bail ; elles n’attestent pas que les justificatifs ont été remis ni que le dépôt a été reçu.</p>
+<a class="btn" href="/properties/{{ lease.property_id }}/lease?edit={{ lease.id }}">Modifier le bail</a>
+</section>
+{% endif %}
+<form id="lease-review-questions" method="post" action="/leases/{{ lease.id }}/review">
 <input type="hidden" name="revision" value="{{ lease.revision }}">
+{% if groups.len()>1 %}
+{% if self.has_priority() %}<section class="callout danger" aria-labelledby="review-priority-heading"><h2 id="review-priority-heading">Contrôles prioritaires</h2>
+<ul>{% for group in groups %}{% for note in group.priority %}<li>{{ note }}</li>{% endfor %}{% endfor %}</ul></section>{% endif %}
+<h2>Points à examiner</h2>
+<p class="muted">Ouvrez une rubrique à la fois. Les indications correspondent au dernier contrôle ; les résultats sont recalculés à l’enregistrement.</p>
+<noscript><p>Sans JavaScript, toutes les questions des rubriques ouvertes sont disponibles. Renseignez seulement celles qui s’appliquent à votre situation.</p></noscript>
+{% endif %}
 {% for group in groups %}
-<section class="panel form-panel">
-<h2>{{ group.title }}</h2>
-{% if !group.notes.is_empty() %}<ul>{% for note in group.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
-{% if !group.fields.is_empty() %}
-<details><summary>Renseigner ou modifier · {{ group.title }}</summary>
+{% if group.fields.is_empty() %}
+<section class="panel"><h2>{{ group.title }}</h2>{% for note in group.notes %}<p>{{ note }}</p>{% endfor %}</section>
+{% else %}
+<details class="panel review-section" id="review-group-{{ loop.index }}" {% if group.reopened %}open{% endif %} {% if !draft.active() %}name="review-sections"{% endif %}>
+<summary><span>{{ group.title }}</span><span class="badge {% if !group.priority.is_empty() %}danger{% else if group.pending>0 %}warning{% else %}neutral{% endif %}">{% if !group.priority.is_empty() %}Prioritaire{% else if group.pending>0 %}{{ group.pending }} réponse(s) à vérifier{% else if group.indication_count()>0 %}{{ group.indication_count() }} indication(s){% else %}Détails{% endif %}</span></summary>
+{% if !group.priority.is_empty() %}<ul class="review-notes">{% for note in group.priority %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+{% if !group.notes.is_empty() %}<ul class="review-notes">{% for note in group.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+{% if group.pending>0 %}<p class="callout warning">{{ group.pending }} élément(s) à renseigner ou vérifier ci-dessous.</p>{% endif %}
+{% if loop.first %}<p class="muted small">Confirmez le type de bailleur lors de ce bail. La détention actuelle du bien ne permet pas de déduire le régime à la signature.</p>{% endif %}
 <div class="fields">{% for field in group.fields %}
-<label>{{ field.label }}
+<label {% if !field.condition().is_empty() %}data-review-condition="{{ field.condition() }}"{% endif %}>{{ field.label }}
 {% if field.kind=="select" %}<select name="{{ field.name }}"><option value="">À vérifier</option>
 {% for option in field.options %}<option value="{{ option.0 }}" {% if field.value==option.0 %}selected{% endif %}>{{ option.1 }}</option>{% endfor %}
 </select>{% else %}<input type="{{ field.kind }}" name="{{ field.name }}" value="{{ field.value }}" {% if field.kind=="number" %}min="0"{% endif %}>{% endif %}
-</label>{% endfor %}</div></details>
-{% endif %}</section>
+</label>{% endfor %}</div>
+</details>
+{% endif %}
 {% endfor %}
-{% if groups.len()>1 %}<p>Enregistrez pour recalculer les alertes et afficher les pièces conditionnelles.</p>
-<button class="btn primary" type="submit">Enregistrer le contrôle</button>{% endif %}
+{% if groups.len()>1 %}<div class="actions review-actions"><button class="btn primary" type="submit">Enregistrer le contrôle</button><a class="btn" href="/properties/{{ lease.property_id }}/leases">Annuler</a></div>{% endif %}
 </form></main></body></html>
