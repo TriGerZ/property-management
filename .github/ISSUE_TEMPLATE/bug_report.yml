@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a reproducible problem with the application.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Reproduce the problem with fictional data, ideally using the demo.
+        Never include personal data, tenant documents, credentials, raw logs, or screenshots of a real portfolio.
+        [Report security vulnerabilities privately](https://github.com/TriGerZ/property-management/security/advisories/new).
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Explain how to trigger the problem using fictional data.
+      placeholder: |
+        1. Open...
+        2. Select...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior
+      description: What actually happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: "Example: 0.2 or commit SHA"
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include your operating system, browser, and whether you used Docker Compose or native development, if relevant.
+      placeholder: "Example: Windows 11 / WSL 2, Edge, Docker Compose"
