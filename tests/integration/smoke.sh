@@ -157,7 +157,7 @@ expect_race_pair '303,400'
 get 200 /leases/1/review
 grep -Fq 'Forfait : aucune régularisation ultérieure' "$tmp/response"
 post 400 /leases/1/review 'revision=0&actual=10'
-post 303 /leases/1/review 'revision=0&area=8.99&height=220&volume=19.99&lessor=company&term=36&renewal=2028-01-01&grade=F&built=1948&gas=no&electric=yes&electric_on=2000-01-01&risks=yes&noise=no&remote=yes&water=yes&days=22&repair=wear&access=no&trouble=yes&notice=yes&keys=2028-01-31&same=yes&received=900&deductions=1&proof_DeductionProof=yes'
+post 303 /leases/1/review 'revision=0&area=8.99&height=220&volume=19.99&lessor=company&term=36&renewal=2028-01-01&grade=F&built=1948&gas=no&electric=yes&electric_on=2000-01-01&risks=yes&noise=no&remote=yes&water=yes&days=22&repair=wear&access=no&trouble=yes&notice=yes&leaving=yes&same=yes&received=900&deductions=1&proof_DeductionProof=yes'
 post 400 /leases/1/review 'revision=0&days=1'
 get 200 /leases/1/review
 grep -Fq 'Dimensions insuffisantes' "$tmp/response"
@@ -173,7 +173,7 @@ grep -Fq 'Transmettre la facture et la qualité' "$tmp/response"
 grep -Fq 'Plus de 21 jours' "$tmp/response"
 grep -Fq 'Ne pas entrer sans accord' "$tmp/response"
 grep -Fq 'Informer le locataire des troubles' "$tmp/response"
-grep -Fq '29/02/2028' "$tmp/response"
+grep -Fq 'Solde ou délai à vérifier' "$tmp/response"
 grep -Fq '899,00 €' "$tmp/response"
 post 400 /leases "$lease&start_on=2024-02-01&end_on="
 grep -Fq 'id="lease-error"' "$tmp/response"
@@ -850,3 +850,81 @@ grep -Fq 'Les conditions applicables à cette période ne sont pas établies' "$
 post 303 /partial "$proposal_form"
 [[ $(sql "SELECT rent_cents+charges_cents FROM rent_dues WHERE lease_id=$proposal_lease AND cancelled_at IS NULL") == 11000 ]]
 echo 'Explicit proposal confirmation and stale amendment protection passed.'
+
+# Cancelled dues retain original input and complete financial revision chains
+# in a separate read-only lease archive, never in the current claims ledger.
+post 303 /properties 'id=0&label=Audit+history&address=Audit+history+address&kind=Studio&rooms=1&surface=30&ownership=personal'
+audit_prop=$(sql "SELECT id FROM properties WHERE label='Audit history'")
+audit_terms="property_id=$audit_prop&tenant_name=Archive+audit&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=100&rent=100&charges=0&start_on=2024-01-01"
+post 303 /leases "id=0&$audit_terms&end_on=2024-03-31&tracking_mode=start"
+audit_lease=$(sql "SELECT id FROM leases WHERE property_id=$audit_prop")
+audit_src=$(sql "SELECT id FROM rent_ledger WHERE property_id=$audit_prop AND period_start='2024-01-01'")
+audit_reverse=$(sql "SELECT id FROM rent_ledger WHERE property_id=$audit_prop AND period_start='2024-03-01'")
+post 303 /properties 'id=0&label=Audit+target&address=Audit+target+address&kind=Studio&rooms=1&surface=30&ownership=personal'
+audit_target_prop=$(sql "SELECT id FROM properties WHERE label='Audit target'")
+post 303 /leases "id=0&property_id=$audit_target_prop&tenant_name=Audit+target&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=100&rent=100&charges=0&start_on=2024-01-01&end_on=2024-01-31&tracking_mode=start"
+audit_target=$(sql "SELECT id FROM rent_ledger WHERE property_id=$audit_target_prop")
+post 303 /payments "due_id=$audit_src&external_reference=AUDIT-MOVE&amount=100&received_on=2024-01-01"
+post 303 /payments "due_id=$audit_src&external_reference=AUDIT-REFUND&amount=50&received_on=2024-01-02"
+audit_move_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-MOVE'")
+audit_refund_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-REFUND'")
+post 303 "/payments/$audit_refund_payment/corrections" "due_id=$audit_src&revision=0&kind=refund&amount=50&refund_on=2024-01-03&reason=Real+refund"
+post 303 "/payments/$audit_move_payment/corrections" "due_id=$audit_src&revision=0&kind=transfer&target=$audit_target&reason=Wrong+due"
+post 303 /payments "due_id=$audit_reverse&external_reference=AUDIT-REVERSE&amount=20&received_on=2024-03-01"
+audit_reverse_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-REVERSE'")
+post 303 "/payments/$audit_reverse_payment/corrections" "due_id=$audit_reverse&revision=0&kind=reverse&reason=Erroneous+entry"
+audit_edit="id=$audit_lease&$audit_terms&end_on=2024-01-15&departure_on=2024-01-15&keys_returned_on=2024-01-15"
+post 200 /leases "$audit_edit"
+audit_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$audit_key" ]]
+post 303 /leases "$audit_edit&retire_unpaid=true&exit_key=$audit_key&final_deadline=2024-01-01&final_rent=4839&final_charges=0"
+[[ $(sql "SELECT count(*) FROM rent_ledger WHERE id IN ($audit_src,$audit_reverse)") == 0 ]]
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id IN ($audit_move_payment,$audit_refund_payment,$audit_reverse_payment)") == 3 ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$audit_target") == 10000 ]]
+get 404 "/rent/$audit_src"
+get 200 "/properties/$audit_prop/leases"
+grep -Fq "href=\"/leases/$audit_lease/financial-history\"" "$tmp/response"
+get 200 "/leases/$audit_lease/financial-history"
+for evidence in 'AUDIT-REFUND' 'Remboursement réel déclaré' '03/01/2024' '50,00 € remboursés' 'AUDIT-MOVE' 'Réaffectation' 'AUDIT-REVERSE' 'Annulation de saisie' 'Erroneous entry'; do
+  grep -Fq "$evidence" "$tmp/response"
+done
+assert_absent 'method="post"' "$tmp/response"
+post 404 /payments "due_id=$audit_src&amount=1&received_on=2024-01-01&external_reference=AUDIT-CANCELLED"
+get 200 "/rent?month=&property=$audit_prop"
+assert_absent "id=\"due-$audit_src\"" "$tmp/response"
+echo 'Cancelled history preserves real refunds, moved credits and reversed entries without resurrecting claims.'
+
+# The key date is recorded only on the lease, and verified deposit reminders
+# stay independent of the dashboard's visible month; completed/unknown/conflicting
+# facts cannot create a stale or invented reminder.
+get 200 "/leases/$audit_lease/review"
+grep -Fq 'Remise des clés enregistrée dans le bail : 15/01/2024' "$tmp/response"
+assert_absent 'name="keys"' "$tmp/response"
+post 400 "/leases/$audit_lease/review" 'revision=0&lease_keys_on=2024-01-14&same=yes&received=100&deductions=0&deposit_state=pending'
+post 400 "/leases/$audit_lease/review" 'revision=0&lease_keys_on=2024-01-15&keys=2024-01-14&same=yes&received=100&deductions=0&deposit_state=pending'
+post 400 "/leases/$audit_lease/review" 'revision=0&lease_keys_on=2024-01-15&same=yes&deposit_state=pending'
+post 303 "/leases/$audit_lease/review" 'revision=0&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=pending'
+audit_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$audit_lease")
+for month in 2024-01 2025-02; do
+  get 200 "/?month=$month"
+  grep -Fq "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response"
+  grep -Fq 'Dépôt à restituer · Audit history' "$tmp/response"
+done
+post 400 "/leases/$audit_lease/review" "revision=$audit_revision&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=returned&deposit_returned_on=9999-12-31&deposit_returned_amount=100&deposit_reference=Fake"
+post 303 "/leases/$audit_lease/review" "revision=$audit_revision&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=returned&deposit_returned_on=2024-01-20&deposit_returned_amount=100&deposit_reference=Fictional+bank+proof"
+get 200 "/leases/$audit_lease/review"
+grep -Fq 'Restitution intégrale déclarée effectuée' "$tmp/response"
+get 200 /
+assert_absent "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response"
+# Legacy conflicting known facts are preserved in the previous immutable review.
+sql "INSERT INTO lease_reviews(lease_id,facts) VALUES($audit_lease,'{\"keys\":\"2024-01-14\",\"same\":\"yes\",\"received\":\"100\",\"deductions\":\"0\",\"deposit_keys\":\"2024-01-15\",\"deposit_state\":\"pending\"}')"
+legacy_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$audit_lease")
+get 200 "/leases/$audit_lease/review"
+grep -Fq 'Ancienne date de remise dans un contrôle : 14/01/2024' "$tmp/response"
+get 200 /
+assert_absent "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response"
+post 303 "/leases/$audit_lease/review" "revision=$legacy_revision&lease_keys_on=2024-01-15&keys_resolution=use_lease&same=yes&received=100&deductions=0&deposit_state=pending"
+[[ $(sql "SELECT facts->>'keys' FROM lease_reviews WHERE id=$legacy_revision") == 2024-01-14 ]]
+get 200 /
+grep -Fq "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response"
+echo 'Deposit reminder uses one actual key date, verified outstanding balance and immutable completion review.'

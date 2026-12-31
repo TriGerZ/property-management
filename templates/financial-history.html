@@ -20,7 +20,7 @@
 {% if payment.issued %}<a class="btn" href="/payment-receipts/{{ payment.id }}">Télécharger le reçu historique</a>{% endif %}
 {% for revision in self.revisions_for(payment.id) %}
 <p>Saisie le {{ revision.changed_on.format("%d/%m/%Y") }} · {% if revision.kind=="refund" %}Remboursement réel déclaré{% else if revision.kind=="transfer" %}Réaffectation de l’échéance n° {{ revision.from_due }} vers la n° {{ revision.due_id }}{% else if revision.kind=="reverse" %}Annulation de saisie{% else %}Rectification de saisie{% endif %} · {{ revision.reason }}.</p>
-{% if revision.kind=="refund" %}<p>{% if let Some(day)=revision.refund_on %}Date réelle du remboursement : {{ day.format("%d/%m/%Y") }}{% else %}Date réelle du remboursement non renseignée{% endif %}{% if let Some(amount)=revision.refund_cents %} · {{ self.money(amount) }} € remboursés{% endif %}.</p>{% endif %}
+{% if revision.kind=="refund" %}<p>{% if let Some(day)=revision.refund_on %}Date réelle du remboursement : {{ day.format("%d/%m/%Y") }}{% else %}Date réelle du remboursement non renseignée{% endif %}{% if let Some(amount)=revision.refund_cents %} · {{ self.money(*amount) }} € remboursés{% endif %}.</p>{% endif %}
 <p>Après correction : {{ self.money(revision.amount_cents) }} € affectés au {{ revision.received_on.format("%d/%m/%Y") }} · Échéance n° {{ revision.due_id }}.</p>
 {% endfor %}
 </article>

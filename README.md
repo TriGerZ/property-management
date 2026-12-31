@@ -73,3 +73,5 @@ See the [developer guide](docs/development.md#5-tests) for prerequisites and tar
 - [Landlord obligations](docs/landlord-obligations.md), [receipt rules](docs/rent-receipts.md) and [what compliance checks verify](docs/compliance-checks.md)
 - [CI quality and security policy](docs/ci-quality.md)
 - [Security and private reporting](SECURITY.md)
+
+Cancelled dues are excluded from active claims and summaries, but their original entries, receipt archives and full revision chains remain consultable in each lease's read-only financial history. The archive distinguishes cancellation of an erroneous entry from a declared actual refund; it does not calculate a new balance or provide a bank ledger.

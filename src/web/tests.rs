@@ -117,6 +117,7 @@ fn example_page() -> Page {
         review: Default::default(),
         partial_receipts: vec![],
         partial_receipt_tasks: vec![credit],
+        deposit_tasks: vec![],
         pending: vec![],
         today,
         expected: 94_000,

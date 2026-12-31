@@ -14,8 +14,8 @@ use crate::receipt;
 
 mod corrections;
 pub use corrections::{confirm_identity, correct_payment};
-mod availability;
 pub mod audit_history;
+mod availability;
 pub mod compliance;
 pub mod delivery;
 mod dues;
@@ -904,6 +904,7 @@ impl Page {
             && self.pending.is_empty()
             && self.tasks.is_empty()
             && self.partial_receipt_tasks.is_empty()
+            && self.deposit_tasks.is_empty()
     }
 
     // Inputs keep an ungrouped decimal representation, accepted by the cent parser.
@@ -975,6 +976,7 @@ struct Page {
     review: corrections::Review,
     partial_receipts: Vec<Payment>,
     partial_receipt_tasks: Vec<Payment>,
+    deposit_tasks: Vec<compliance::DepositTask>,
     pending: Vec<Pending>,
     today: NaiveDate,
     expected: i64,
@@ -1282,6 +1284,11 @@ async fn render_impl(
     } else {
         vec![]
     };
+    let deposit_tasks = if section.is_empty() {
+        compliance::deposit_tasks(&pool).await?
+    } else {
+        vec![]
+    };
     let RentSummary {
         tasks,
         expected,
@@ -1383,6 +1390,7 @@ async fn render_impl(
             review: corrections::review(&pool, due_id).await?,
             partial_receipts,
             partial_receipt_tasks,
+            deposit_tasks,
             pending,
             today,
             expected,

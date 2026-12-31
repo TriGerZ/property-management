@@ -58,14 +58,22 @@ struct HistoryPage {
 }
 
 impl HistoryPage {
-    fn payments_for(&self, due_id: impl std::borrow::Borrow<i64>) -> impl Iterator<Item = &OriginalPayment> {
+    fn payments_for(
+        &self,
+        due_id: impl std::borrow::Borrow<i64>,
+    ) -> impl Iterator<Item = &OriginalPayment> {
         let due_id = *due_id.borrow();
         self.payments.iter().filter(move |p| p.due_id == due_id)
     }
 
-    fn revisions_for(&self, payment_id: impl std::borrow::Borrow<i64>) -> impl Iterator<Item = &Revision> {
+    fn revisions_for(
+        &self,
+        payment_id: impl std::borrow::Borrow<i64>,
+    ) -> impl Iterator<Item = &Revision> {
         let payment_id = *payment_id.borrow();
-        self.revisions.iter().filter(move |r| r.payment_id == payment_id)
+        self.revisions
+            .iter()
+            .filter(move |r| r.payment_id == payment_id)
     }
 
     fn money(&self, cents: impl std::borrow::Borrow<i64>) -> String {
