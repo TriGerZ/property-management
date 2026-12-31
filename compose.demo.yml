@@ -14,8 +14,10 @@ services:
       retries: 20
   demo:
     build: .
+    image: property-management:demo
     environment:
       DATABASE_URL: postgresql://postgres:fictional@demo-db/portfolio_demo
+      BIND_ADDR: 0.0.0.0:8080
       TZ: Europe/Paris
     ports:
       - "127.0.0.1:8082:8080"

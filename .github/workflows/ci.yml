@@ -159,6 +159,18 @@ jobs:
             echo 'Unexpected unique-constraint error in the application log.' >&2
             exit 1
           fi
+      - name: Verify the fictional demo stack
+        run: |
+          docker tag property-management:ci property-management:demo
+          bash scripts/demo.sh --no-build
+          bash scripts/test-demo.sh
+          bash scripts/demo.sh --no-build
+          bash scripts/test-demo.sh
+      - name: Demo stack logs and cleanup
+        if: always()
+        run: |
+          docker compose -p portfolio-demo -f compose.demo.yml logs
+          docker compose -p portfolio-demo -f compose.demo.yml down --timeout 1
       - name: Application logs and cleanup
         if: always()
         run: |
