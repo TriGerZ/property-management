@@ -43,6 +43,36 @@ async function pdfFrom(page, control, filename) {
   return bytes;
 }
 
+// A successful generation must return to the HTML detail with a separate link,
+// and must not even request a PDF as part of the POST/redirect/navigation.
+async function generateDocument(page, button, downloadLink, targetHash) {
+  const downloads = [];
+  const pdfRequests = [];
+  const onDownload = event => downloads.push(event.suggestedFilename());
+  const onRequest = request => {
+    if (request.method() === "GET" && /^\/(?:payment-)?receipts\/\d+$/.test(new URL(request.url()).pathname)) {
+      pdfRequests.push(request.url());
+    }
+  };
+  const expected = new URL(page.url());
+  expected.hash = targetHash;
+  page.on("download", onDownload);
+  page.on("request", onRequest);
+  try {
+    const post = page.waitForResponse(response => response.request().method() === "POST"
+      && /^\/(?:payment-)?receipts\/\d+$/.test(new URL(response.url()).pathname));
+    await Promise.all([page.waitForURL(expected.href), button.click()]);
+    assert.equal((await post).status(), 303);
+    await downloadLink.waitFor({ state: "visible" });
+    assert.equal(await button.count(), 0, "Generation action must not remain after success");
+    assert.deepEqual(pdfRequests, [], "Generation must not make an automatic PDF GET");
+    assert.deepEqual(downloads, [], "Generation must not trigger a download");
+  } finally {
+    page.off("download", onDownload);
+    page.off("request", onRequest);
+  }
+}
+
 export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, checkAccessibility) {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto(base.href);
@@ -76,15 +106,25 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await checkAccessibility(page, "320px partial payment");
   const partialFilename = /^recu-paiement-\d+\.pdf$/;
   const finalFilename = /^quittance-\d+\.pdf$/;
-  const partialBytes = await pdfFrom(page, history.getByRole("button", { name: "Générer le reçu" }), partialFilename);
-  await page.reload();
+  const partialButton = history.getByRole("button", { name: "Générer le reçu" });
+  const partialLink = history.getByRole("link", { name: "Télécharger le reçu" });
+  const paymentAnchor = await partialButton.evaluate(el => el.closest(".movement-row").id);
+  await generateDocument(page, partialButton, partialLink, paymentAnchor);
   await history.getByText("Reçu généré", { exact: true }).waitFor();
+  await checkReflow(page, "generated partial receipt");
+  const partialBytes = await pdfFrom(page, partialLink, partialFilename);
   await payment(page, "592,05", "TEST-MOBILE-SOLDE", "2024-05-06");
   assert.equal(await page.locator("#payment-form").count(), 0);
-  const finalBytes = await pdfFrom(page, page.getByRole("button", { name: "Générer et télécharger la quittance" }), finalFilename);
-  await page.reload();
+  const finalButton = page.getByRole("button", { name: "Générer la quittance" });
+  const finalLink = page.locator("#receipt-action").getByRole("link", { name: "Télécharger la quittance" });
+  await generateDocument(page, finalButton, finalLink, "receipt-action");
   await history.getByText("Remplacé par la quittance", { exact: true }).waitFor();
-  await page.getByRole("heading", { name: "Quittance émise" }).waitFor();
+  await page.getByRole("heading", { name: "Quittance générée" }).waitFor();
+  await checkReflow(page, "generated full receipt");
+  await checkAccessibility(page, "320px generated full receipt");
+  const finalBytes = await pdfFrom(page, finalLink, finalFilename);
+  await page.reload();
+  await page.getByRole("heading", { name: "Quittance générée" }).waitFor();
   assert.deepEqual(await pdfFrom(page, history.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
 
   await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: /Documents/ }).click();
@@ -92,7 +132,7 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await checkAccessibility(page, "320px archived documents");
   const archived = page.locator(".document-row").filter({ hasText: tenant });
   assert.equal(await archived.count(), 2, "Both documents must remain visible for this tenancy");
-  assert.deepEqual(await pdfFrom(page, archived.getByRole("link", { name: "Télécharger PDF" }), finalFilename), finalBytes);
+  assert.deepEqual(await pdfFrom(page, archived.filter({ has: page.getByRole("heading", { name: /^Quittance ·/ }) }).getByRole("link", { name: "Télécharger la quittance" }), finalFilename), finalBytes);
   assert.deepEqual(await pdfFrom(page, archived.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
   console.log("320px keyboard, reflow and partial-to-final receipt journey passed");
 }

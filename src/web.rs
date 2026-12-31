@@ -890,7 +890,7 @@ pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> R
         .await?;
     }
     tx.commit().await?;
-    Ok(Redirect::to(&format!("/receipts/{id}")))
+    Ok(Redirect::to(&format!("/rent/{id}#receipt-action")))
 }
 pub async fn download_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Response> {
     let pdf: Vec<u8> = sqlx::query_scalar("SELECT pdf FROM receipts WHERE due_id=$1")
@@ -956,7 +956,7 @@ pub async fn issue_payment_receipt(
             .await?;
     }
     tx.commit().await?;
-    Ok(Redirect::to(&format!("/payment-receipts/{id}")))
+    Ok(Redirect::to(&format!("/rent/{due_id}#payment-{id}")))
 }
 
 pub async fn download_payment_receipt(

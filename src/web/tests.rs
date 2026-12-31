@@ -149,11 +149,15 @@ fn due_detail_separates_payment_and_receipt_actions() {
     page.dues[0].paid = page.dues[0].expected;
     let settled = page.render().unwrap();
     assert!(settled.contains("action=\"/receipts/12\""));
+    assert!(settled.contains(">Générer la quittance</button>"));
+    assert!(!settled.contains("href=\"/receipts/12\""));
     assert!(!settled.contains("action=\"/payments\""));
     page.dues[0].issued = true;
     page.payments[0].final_receipt_issued = true;
     let issued = page.render().unwrap();
     assert!(issued.contains("href=\"/receipts/12\""));
+    assert!(issued.contains("Quittance générée"));
+    assert!(issued.contains(">Télécharger la quittance</a>"));
     assert!(issued.contains("Envoi non suivi"));
     assert!(issued.contains("Remplacé par la quittance"));
     assert!(issued.contains("href=\"/payment-receipts/7\""));
@@ -387,7 +391,7 @@ fn navigation_and_filters_remain_scoped_to_the_property() {
     page.section = "documents".into();
     page.dues.clear();
     let html = page.render().unwrap();
-    assert!(html.contains("Aucune quittance émise"));
+    assert!(html.contains("Aucune quittance générée"));
     assert!(html.contains("Aucun reçu de paiement partiel généré"));
     assert!(html.contains("href=\"/properties/42/rent\""));
 }
