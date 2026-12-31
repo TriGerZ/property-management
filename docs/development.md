@@ -31,15 +31,17 @@ Rustup selects the stable release pinned in `rust-toolchain.toml` from the repos
 
 If `code` is not on PATH, open VS Code and choose **File > Open Folder**. Authenticate to GitHub using your existing account and approved Git credential manager; do not copy credentials into the source tree.
 
-Create `.env` once, using a long random hexadecimal password. **Do not overwrite an existing `.env`**; PostgreSQL keeps its initialized password in the persistent volume.
+On a fresh installation create `.env` once with two independent random hexadecimal passwords. For a database initialized with the old superuser setup, follow the [non-destructive upgrade](backup-restore.md#upgrade-an-existing-volume); changing environment variables cannot change roles in a volume. **Do not overwrite an existing `.env`**; PostgreSQL keeps its initialized password in the persistent volume.
 
 macOS / Bash / WSL:
 
 ```sh
 if [ ! -f .env ]; then
+  umask 077
+  admin=$(openssl rand -hex 32)
   secret=$(openssl rand -hex 32)
-  printf 'POSTGRES_PASSWORD=%s\nDATABASE_URL=postgresql://property_manager:%s@127.0.0.1:5433/property_management\n' "$secret" "$secret" > .env
-  unset secret
+  printf 'POSTGRES_ADMIN_PASSWORD=%s\nPOSTGRES_PASSWORD=%s\nDATABASE_URL=postgresql://property_manager:%s@127.0.0.1:5433/property_management\n' "$admin" "$secret" "$secret" > .env
+  unset secret admin
 fi
 ```
 
@@ -50,10 +52,12 @@ if (-not (Test-Path .env)) {
     $bytes = New-Object byte[] 32
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $rng.GetBytes($bytes)
-    $rng.Dispose()
     $secret = -join ($bytes | ForEach-Object { $_.ToString('x2') })
-    @("POSTGRES_PASSWORD=$secret", "DATABASE_URL=postgresql://property_manager:$secret@127.0.0.1:5433/property_management") | Set-Content -Encoding ascii .env
-    Remove-Variable secret
+    $rng.GetBytes($bytes)
+    $admin = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+    $rng.Dispose()
+    @("POSTGRES_ADMIN_PASSWORD=$admin", "POSTGRES_PASSWORD=$secret", "DATABASE_URL=postgresql://property_manager:$secret@127.0.0.1:5433/property_management") | Set-Content -Encoding ascii .env
+    Remove-Variable secret,admin
 }
 ```
 

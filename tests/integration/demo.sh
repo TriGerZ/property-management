@@ -10,7 +10,7 @@ db_container="${TEST_DB_CONTAINER:?Set disposable demo database container}"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 sql() {
-  docker exec "$db_container" psql -X -qAt -U postgres -d portfolio_demo -v ON_ERROR_STOP=1 -c "$1"
+  docker exec "$db_container" sh /opt/pm/as-owner.sh psql -X -qAt -U property_manager -d portfolio_demo -v ON_ERROR_STOP=1 -c "$1"
 }
 [[ $(sql 'SELECT current_database()') == portfolio_demo ]]
 [[ $(sql 'SELECT count(*) FROM properties') == 6 ]]

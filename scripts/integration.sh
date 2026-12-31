@@ -31,8 +31,8 @@ run_suite() (
   export INTEGRATION_TEST_TOKEN
   INTEGRATION_TEST_TOKEN=$(openssl rand -hex 32)
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then echo "::add-mask::$INTEGRATION_TEST_TOKEN"; fi
-  "${stack[@]}" up -d --no-build test-db
-  export TEST_DB_CONTAINER TEST_DB_NAME=property_management_test TEST_DB_USER=property_management_test TEST_APP_IMAGE=property-management:ci
+  "${stack[@]}" up -d --wait --no-build test-db
+  export TEST_DB_CONTAINER TEST_DB_NAME=property_management_test TEST_DB_USER=property_manager TEST_APP_IMAGE=property-management:ci
   TEST_DB_CONTAINER=$("${stack[@]}" ps -q test-db)
   # Run migration test against a separate rollback-only schema before app startup.
   if [[ "$selected" == backend ]]; then
@@ -41,7 +41,7 @@ run_suite() (
       if "${stack[@]}" exec -T test-db pg_isready -h 127.0.0.1 >/dev/null 2>&1; then break; fi
       sleep 1
     done
-    "${stack[@]}" exec -T -w /tmp test-db psql -h 127.0.0.1 -v ON_ERROR_STOP=1 < tests/integration/upgrade.sql
+    "${stack[@]}" exec -T -w /tmp test-db sh /opt/pm/as-owner.sh psql -h 127.0.0.1 -v ON_ERROR_STOP=1 < tests/integration/upgrade.sql
   fi
   "${stack[@]}" up -d --no-build app
   export TEST_BASE_URL

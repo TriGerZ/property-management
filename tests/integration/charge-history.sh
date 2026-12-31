@@ -14,7 +14,7 @@ db_user="${TEST_DB_USER:?Set the disposable database user}"
 }
 command -v pdftotext >/dev/null || { echo 'Install Poppler (poppler-utils) to verify generated PDF text.' >&2; exit 1; }
 sql() {
-    docker exec -i "$db_container" psql -X -qAt -v ON_ERROR_STOP=1 -U "$db_user" -d "$db_name" -c "$1"
+    docker exec -i "$db_container" sh /opt/pm/as-owner.sh psql -X -qAt -v ON_ERROR_STOP=1 -U "$db_user" -d "$db_name" -c "$1"
 }
 [[ "$(sql 'SELECT current_database()')" == "$db_name" ]]
 [[ "$(sql "SELECT count(*) FROM properties WHERE label='Charge history integration fixture'")" == 0 ]]

@@ -29,7 +29,7 @@ if "$test_mode"; then
   marker=$(curl --noproxy '*' -fsS --max-time 10 -H "X-Integration-Test-Token: $INTEGRATION_TEST_TOKEN" "$base/integration-check")
   [[ "$marker" == property-management:disposable-empty || "$marker" == property-management:disposable-ready ]]
 fi
-ids=$("${stack[@]}" exec -T demo-db psql -X -qAt -U postgres -d portfolio_demo -v ON_ERROR_STOP=1 < scripts/demo-data.sql)
+ids=$("${stack[@]}" exec -T demo-db sh /opt/pm/as-owner.sh psql -X -qAt -U property_manager -d portfolio_demo -v ON_ERROR_STOP=1 < scripts/demo-data.sql)
 while IFS='|' read -r kind id; do
   [[ -n "$id" ]] || continue
   [[ "$id" =~ ^[0-9]+$ ]] || exit 1
