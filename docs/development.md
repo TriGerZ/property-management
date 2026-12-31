@@ -132,7 +132,7 @@ cargo install cargo-llvm-cov --locked --version 0.9.4
 cargo llvm-cov --locked --lib --bins
 ```
 
-GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. It does not impose a threshold until a baseline is established. The backend and browser jobs test the packaged application independently; their results are not included in unit-test coverage.
+GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. CI enforces a 64.5% line coverage floor against the measured 64.72% baseline. See the [CI quality policy](ci-quality.md) for the scope, audit thresholds and pin updates. The backend and browser jobs test the packaged application independently; their results are not included in unit-test coverage.
 
 Run the integration suite from the repository root. Docker Compose (2.24.4+ for the isolated demo port override), Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS). Browser tests require Node.js 22.12+ and npm. Playwright may also require Chromium system libraries on Linux; install them with `npx playwright install-deps chromium` from the browser test directory if needed.
 

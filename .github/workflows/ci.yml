@@ -59,6 +59,7 @@ jobs:
           shellcheck scripts/*.sh tests/integration/*.sh
           node --check static/app.js
           node --check tests/integration/browser/browser.mjs
+          python3 -m unittest discover -s tests/tooling
           python3 scripts/check-compliance.py
       - name: Check Docker and local Rust versions match
         run: |
@@ -142,8 +143,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/coverage"
           exclude_dependencies='(^|/)\.?(cargo)/(registry|git)/'
           # Generate LCOV directly so cargo-llvm-cov clears stale coverage profiles.
-          cargo llvm-cov --locked --lib --bins --ignore-filename-regex "$exclude_dependencies" --lcov --output-path "$RUNNER_TEMP/coverage/lcov.info"
-          cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --summary-only | tee "$RUNNER_TEMP/coverage/summary.txt"
+          cargo llvm-cov --locked --lib --bins --ignore-filename-regex "$exclude_dependencies" --lcov --output-path "$RUNNER_TEMP/coverage/lcov.info" -- --color never 2>&1 | tee "$RUNNER_TEMP/unit-results.txt"
+          python3 scripts/check-compliance.py --unit-results "$RUNNER_TEMP/unit-results.txt"
+          cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --summary-only --fail-under-lines 64.5 | tee "$RUNNER_TEMP/coverage/summary.txt"
           cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --html --output-dir "$RUNNER_TEMP/coverage"
           {
             echo '## Rust unit-test coverage'
@@ -203,6 +205,21 @@ jobs:
             echo "image_id=$(docker image inspect --format '{{.Id}}' property-management:ci)"
             echo "revision=$revision"
           } >> "$GITHUB_OUTPUT"
+      - name: Scan the exact packaged image for fixable high and critical vulnerabilities
+        run: |
+          version=0.77.0
+          archive="trivy_${version}_Linux-64bit.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/aquasecurity/trivy/releases/download/v$version/$archive" \
+            --output "$RUNNER_TEMP/$archive"
+          (
+            cd "$RUNNER_TEMP"
+            echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $archive" | sha256sum --check
+            tar -xzf "$archive" trivy
+          )
+          gzip -dc "$RUNNER_TEMP/ci-image/property-management.tar.gz" > "$RUNNER_TEMP/scan-image.tar"
+          "$RUNNER_TEMP/trivy" image --input "$RUNNER_TEMP/scan-image.tar" --scanners vuln \
+            --pkg-types os,library --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress
       - name: Upload the tested image
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -275,6 +292,9 @@ jobs:
           node-version: '24.24.0'
           cache: npm
           cache-dependency-path: tests/integration/browser/package-lock.json
+      - name: Audit the browser test lockfile, including development dependencies
+        working-directory: tests/integration/browser
+        run: npm audit --package-lock-only --include=dev --audit-level=high
       - name: Install pinned browser test dependencies
         run: |
           npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
