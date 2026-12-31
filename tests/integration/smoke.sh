@@ -145,6 +145,18 @@ race 'SELECT id FROM properties WHERE id=1 FOR UPDATE' /leases "$lease_period" /
 expect_race_pair '303,400'
 [[ $(sql 'SELECT count(*) FROM leases WHERE property_id=1') == 1 ]]
 post 400 /leases "$lease&start_on=2024-02-01&end_on="
+grep -Fq 'id="lease-error"' "$tmp/response"
+grep -Fq 'du 15/01/2024 au 10/03/2024' "$tmp/response"
+grep -Fq 'name="start_on" value="2024-02-01"' "$tmp/response"
+grep -Fq 'value="Locataire test"' "$tmp/response"
+grep -Fq 'data-max="2024-01-14"' "$tmp/response"
+grep -Fq 'data-min="2024-03-11"' "$tmp/response"
+post 400 /leases "$lease&start_on=2024-03-10&end_on=2024-03-10"
+grep -Fq 'id="lease-error"' "$tmp/response"
+[[ $(sql 'SELECT count(*) FROM leases WHERE property_id=1') == 1 ]]
+get 200 '/properties/1/lease?edit=1'
+grep -Fq 'Toutes les dates' "$tmp/response"
+
 for _ in 1 2; do
   request -fsS "$base/rent" > "$tmp/rent"
   grep -q '29/02/2024' "$tmp/rent"
