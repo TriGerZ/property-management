@@ -165,6 +165,8 @@ struct Contract {
     id: i64,
     property_id: i64,
     tenant_name: String,
+    property_label: String,
+    property_ownership: String,
     kind: String,
     charge_type: String,
     rent_cents: i64,
@@ -178,15 +180,15 @@ struct Contract {
 }
 
 async fn contract(db: &mut sqlx::PgConnection, id: i64) -> Result<Contract> {
-    Ok(sqlx::query_as("SELECT id,property_id,tenant_name,coalesce(kind,'') kind,coalesce(charge_type,'') charge_type,rent_cents,deposit_cents,qualifying_share,advance_months,signed_on,energy_class,
-    coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today FROM leases WHERE id=$1")
+    Ok(sqlx::query_as("SELECT l.id,l.property_id,l.tenant_name,p.label property_label,p.ownership property_ownership,coalesce(l.kind,'') kind,coalesce(charge_type,'') charge_type,rent_cents,deposit_cents,qualifying_share,advance_months,signed_on,energy_class,
+    coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today FROM leases l JOIN properties p ON p.id=l.property_id WHERE l.id=$1")
         .bind(id).fetch_one(db).await?)
 }
 
 pub async fn review(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Html<String>> {
     let mut db = pool.acquire().await?;
     let lease = contract(&mut db, id).await?;
-    let facts = sqlx::query_as::<_, (String, String)>(
+    let mut facts: Facts = sqlx::query_as::<_, (String, String)>(
         "SELECT key,value FROM lease_reviews, jsonb_each_text(facts) WHERE id=$1",
     )
     .bind(lease.revision)
@@ -194,6 +196,11 @@ pub async fn review(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<H
     .await?
     .into_iter()
     .collect();
+    // Direct ownership identifies an individual lessor. SCI family status and
+    // all actual evidence/delivery facts still require explicit declaration.
+    if lease.revision == 0 && lease.property_ownership == "personal" {
+        facts.entry("lessor".into()).or_insert_with(|| "family".into());
+    }
     Ok(Html(build(lease, &facts)?.render()?))
 }
 
@@ -213,14 +220,31 @@ pub async fn save(
             "Contrôle modifié entre-temps. Rechargez la page.",
         ));
     }
-    // Fields visible before a change can cease to apply (e.g. no gas).
-    // Remove only those conditional answers, retaining earlier revisions.
-    for name in ["gas", "electric"] {
-        if facts.get(name).is_some_and(|v| v == "no") {
-            facts.remove(&format!("{name}_issued"));
-            facts.remove(&format!("{name}_until"));
-        }
+    normalize_conditions(&mut facts);
+    let page = build(lease, &facts)?;
+    let fields = page.groups.iter().flat_map(|group| &group.fields);
+    if facts
+        .keys()
+        .any(|key| !fields.clone().any(|field| field.name == *key))
+    {
+        return Err(AppError::Invalid("Champ de contrôle invalide."));
     }
+    let (keys, values): (Vec<_>, Vec<_>) = facts.into_iter().unzip();
+    sqlx::query(
+        "INSERT INTO lease_reviews(lease_id,facts) VALUES($1,jsonb_object($2::text[],$3::text[]))",
+    )
+    .bind(id)
+    .bind(keys)
+    .bind(values)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Redirect::to(&format!("/leases/{id}/review")))
+}
+
+// Discard only answers made inapplicable by an explicit new declaration.
+// Earlier review revisions remain immutable; unknown applicability is not proof.
+fn normalize_conditions(facts: &mut Facts) {
     if facts.get("notice").is_none_or(|v| v != "yes") {
         facts.remove("proof_NoticeInformation");
     }
@@ -243,25 +267,29 @@ pub async fn save(
             facts.remove(key);
         }
     }
-    let page = build(lease, &facts)?;
-    let fields = page.groups.iter().flat_map(|group| &group.fields);
-    if facts
-        .keys()
-        .any(|key| !fields.clone().any(|field| field.name == *key))
-    {
-        return Err(AppError::Invalid("Champ de contrôle invalide."));
+    for name in ["gas", "electric", "risks", "noise"] {
+        if facts.get(name).is_some_and(|v| v == "no") {
+            facts.remove(&format!("{name}_on"));
+            facts.remove(&format!("{name}_issued"));
+            facts.remove(&format!("{name}_until"));
+        }
     }
-    let (keys, values): (Vec<_>, Vec<_>) = facts.into_iter().unzip();
-    sqlx::query(
-        "INSERT INTO lease_reviews(lease_id,facts) VALUES($1,jsonb_object($2::text[],$3::text[]))",
-    )
-    .bind(id)
-    .bind(keys)
-    .bind(values)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Redirect::to(&format!("/leases/{id}/review")))
+    if facts
+        .get("built")
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|year| (1949..=9999).contains(&year))
+    {
+        facts.remove("lead_issued");
+        facts.remove("lead_until");
+    }
+    if facts.get("repair").is_some_and(|v| v == "none") {
+        for name in ["days", "notified", "access"] {
+            facts.remove(name);
+        }
+    }
+    if facts.get("renewal").is_none_or(String::is_empty) {
+        facts.remove("grade");
+    }
 }
 
 #[derive(Template)]
@@ -276,6 +304,35 @@ struct Group {
     title: &'static str,
     fields: Vec<Field>,
     notes: Vec<String>,
+    priority: Vec<String>,
+    pending: usize,
+}
+
+impl Group {
+    fn attention_count(&self) -> usize {
+        self.notes.len() + self.pending + self.priority.len()
+    }
+}
+
+impl ReviewPage {
+    fn has_priority(&self) -> bool {
+        self.groups.iter().any(|group| !group.priority.is_empty())
+    }
+    fn rent_label(&self) -> String {
+        crate::receipt::money(self.lease.rent_cents)
+    }
+    fn deposit_label(&self) -> String {
+        self.lease
+            .deposit_cents
+            .map(crate::receipt::money)
+            .unwrap_or_else(|| "À vérifier".into())
+    }
+    fn signature_label(&self) -> String {
+        self.lease
+            .signed_on
+            .map(|day| day.format("%d/%m/%Y").to_string())
+            .unwrap_or_else(|| "À vérifier".into())
+    }
 }
 
 type Options = &'static [(&'static str, &'static str)];
@@ -296,6 +353,24 @@ struct Field {
     value: String,
     options: Options,
 }
+impl Field {
+    fn condition(&self) -> &'static str {
+        match self.name.as_str() {
+            "grade" => "renewal",
+            "lead_issued" | "lead_until" => "built",
+            "gas_on" | "gas_issued" | "gas_until" => "gas",
+            "electric_on" | "electric_issued" | "electric_until" => "electric",
+            "risks_issued" | "risks_until" => "risks",
+            "noise_issued" | "noise_until" => "noise",
+            "proof_NoticeInformation" => "notice",
+            "proof_ExitInspectionAndKeys" | "proof_ExitInventory" | "proof_ForwardingAddress"
+            | "keys" | "same" | "deductions" => "leaving",
+            "proof_DeductionProof" => "deductions",
+            "days" | "notified" | "access" => "repair",
+            _ => "",
+        }
+    }
+}
 
 struct Section<'a> {
     facts: &'a Facts,
@@ -314,6 +389,9 @@ impl<'a> Section<'a> {
     }
     fn note(&mut self, text: impl Into<String>) {
         self.group.notes.push(text.into());
+    }
+    fn priority(&mut self, text: impl Into<String>) {
+        self.group.priority.push(text.into());
     }
     fn input(
         &mut self,
@@ -387,7 +465,7 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         if let Err(AppError::Invalid(message)) =
             terms.financial(&lease.kind, &lease.charge_type, lease.rent_cents, deposit)
         {
-            entry.note(message);
+            entry.priority(message);
         }
     } else {
         entry.note("Dépôt à vérifier.");
@@ -396,7 +474,7 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         entry.note("Périodicité de paiement à vérifier.");
     }
     if let Err(AppError::Invalid(message)) = terms.energy(&lease.kind) {
-        entry.note(message);
+        entry.priority(message);
     }
     if terms.signed.is_none() || terms.label.is_none() {
         entry.note("Date de signature ou classe DPE à compléter sur le bail.");
@@ -442,11 +520,11 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         height.unwrap_or(0),
         volume.unwrap_or(0) * 10,
     ) {
-        entry.note(if area.is_some() && height.is_some() && volume.is_some() {
-            "Dimensions insuffisantes : ne pas remettre en location."
+        if area.is_some() && height.is_some() && volume.is_some() {
+            entry.priority("Dimensions insuffisantes : ne pas remettre en location.");
         } else {
-            "Vérifiez 9 m² avec 2,20 m de hauteur ou 20 m³."
-        });
+            entry.note("Vérifiez 9 m² avec 2,20 m de hauteur ou 20 m³.");
+        }
     }
     let mut groups = vec![
         entry.group,
@@ -489,15 +567,17 @@ fn diagnostics(facts: &Facts, lease: &Contract) -> Result<Group> {
         return Err(AppError::Invalid("Année invalide."));
     }
     let mut checks = vec![
-        ("dpe", "DPE", Diagnostic::Energy),
-        ("lead", "Plomb", Diagnostic::Lead { built }),
+        ("dpe", "DPE", Some(Diagnostic::Energy)),
+        ("lead", "Plomb", Some(Diagnostic::Lead { built })),
     ];
     for (name, label) in [("gas", "Gaz"), ("electric", "Électricité")] {
         let present = s.select(name, &format!("{label} · installation présente"), YES_NO)?;
         let installed = s.day(&format!("{name}_on"), &format!("{label} · installation"))?;
-        if present != "no" {
-            checks.push((name, label, Diagnostic::GasOrElectricity { installed }));
-        }
+        checks.push((
+            name,
+            label,
+            (present != "no").then_some(Diagnostic::GasOrElectricity { installed }),
+        ));
     }
     for (name, label) in [("risks", "Risques"), ("noise", "Bruit aérien")] {
         let in_zone = match s.select(name, &format!("{label} · zone concernée"), YES_NO)? {
@@ -505,7 +585,7 @@ fn diagnostics(facts: &Facts, lease: &Contract) -> Result<Group> {
             "no" => Some(false),
             _ => None,
         };
-        checks.push((name, label, Diagnostic::RiskOrNoise { in_zone }));
+        checks.push((name, label, Some(Diagnostic::RiskOrNoise { in_zone })));
     }
     if event.is_none() {
         s.note("Date de contrôle manquante. Complétez la signature ou le renouvellement.");
@@ -523,7 +603,9 @@ fn diagnostics(facts: &Facts, lease: &Contract) -> Result<Group> {
             issued,
             valid_through,
         });
-        let Some(day) = event else { continue };
+        let (Some(day), Some(check)) = (event, check) else {
+            continue;
+        };
         match check.annex(day, report.as_ref()) {
             Review::Required => s.note(format!(
                 "{label_text} : rapport remis manquant ou invalide à cette date."
@@ -533,7 +615,7 @@ fn diagnostics(facts: &Facts, lease: &Contract) -> Result<Group> {
         }
         if name == "dpe" {
             if energy_class(day, label) == Review::Required {
-                s.note("DPE incompatible : ne pas louer ou renouveler sans réexamen.");
+                s.priority("DPE incompatible : ne pas louer ou renouveler sans réexamen.");
             }
             if report
                 .as_ref()
@@ -600,10 +682,27 @@ fn evidence_label(item: Evidence) -> &'static str {
 }
 
 fn checklist(s: &mut Section<'_>, stage: Stage, kind: Lease, extra: &[Evidence]) -> Result<()> {
+    checklist_if(s, stage, kind, extra, true)
+}
+
+fn checklist_if(
+    s: &mut Section<'_>,
+    stage: Stage,
+    kind: Lease,
+    extra: &[Evidence],
+    applicable: bool,
+) -> Result<()> {
     for item in missing_evidence(stage, kind, Some(extra), &[]).unwrap_or_default() {
         let label = evidence_label(item);
-        if s.select(&format!("proof_{item:?}"), label, YES_NO)? != "yes" {
-            s.note(format!("À vérifier : {label}."));
+        let value = s.select(&format!("proof_{item:?}"), label, YES_NO)?;
+        if applicable
+            && value != "yes"
+            && (item != Evidence::DeductionProof
+                || s.facts
+                    .get("deductions")
+                    .is_some_and(|v| cents(v).is_ok_and(|amount| amount > 0)))
+        {
+            s.group.pending += 1;
         }
     }
     Ok(())
@@ -639,7 +738,7 @@ fn evidence(facts: &Facts, kind: Lease) -> Result<Group> {
             )?,
             "yes" | "na"
         ) {
-            s.note(format!("Applicabilité ou pièce à vérifier : {label}."));
+            s.group.pending += 1;
         }
     }
     Ok(s.group)
@@ -691,6 +790,7 @@ fn works(facts: &Facts) -> Result<Group> {
         "repair",
         "Nature de la réparation",
         &[
+            ("none", "Aucun travail concerné"),
             ("major", "Grosse réparation"),
             ("wear", "Vétusté"),
             ("force", "Force majeure"),
@@ -743,16 +843,22 @@ fn departure(facts: &Facts, kind: Lease, today: NaiveDate) -> Result<Group> {
     };
     let received = s.amount("received", "Dépôt réellement reçu (€)")?;
     let deductions = s.amount("deductions", "Retenues (€), zéro si aucune")?;
-    if notice == "yes" {
-        checklist(&mut s, Stage::LandlordSaleOrOccupationNotice, kind, &[])?;
-    }
-    if leaving == "yes" || keys.is_some() || deductions.is_some() {
-        let extra = if deductions.is_some_and(|n| n > 0) {
-            &[Evidence::DeductionProof][..]
-        } else {
-            &[]
-        };
-        checklist(&mut s, Stage::Departure, kind, extra)?;
+    checklist_if(
+        &mut s,
+        Stage::LandlordSaleOrOccupationNotice,
+        kind,
+        &[],
+        notice == "yes",
+    )?;
+    let departing = leaving == "yes" || keys.is_some() || deductions.is_some();
+    checklist_if(
+        &mut s,
+        Stage::Departure,
+        kind,
+        &[Evidence::DeductionProof],
+        departing,
+    )?;
+    if departing {
         if let Some(deadline) = deposit_deadline(keys, same) {
             s.note(format!(
                 "Date limite ordinaire de restitution : {}. {}",
@@ -793,6 +899,8 @@ mod tests {
             id: 1,
             property_id: 2,
             tenant_name: "Locataire fictif".into(),
+            property_label: "Bien fictif".into(),
+            property_ownership: "personal".into(),
             kind: kind.into(),
             charge_type: "provisions".into(),
             rent_cents: 90000,
@@ -804,6 +912,41 @@ mod tests {
             revision: 1,
             today: date("2026-12-31").unwrap().unwrap(),
         }
+    }
+
+    #[test]
+    fn inapplicable_review_answers_are_not_retained_as_current_evidence() {
+        let mut facts = Facts::from_iter(
+            [
+                ("gas", "no"),
+                ("gas_on", "2005-01-01"),
+                ("gas_issued", "2024-01-01"),
+                ("risks", "no"),
+                ("risks_until", "2027-01-01"),
+                ("electric", ""),
+                ("electric_on", "2001-01-01"),
+                ("built", "1949"),
+                ("lead_issued", "2024-01-01"),
+                ("renewal", ""),
+                ("grade", "D"),
+                ("proof_NoticeInformation", "yes"),
+                ("reference", "Dossier fictif"),
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned())),
+        );
+        normalize_conditions(&mut facts);
+        for name in [
+            "gas_on",
+            "gas_issued",
+            "risks_until",
+            "lead_issued",
+            "grade",
+            "proof_NoticeInformation",
+        ] {
+            assert!(!facts.contains_key(name), "{name}");
+        }
+        assert_eq!(facts["electric_on"], "2001-01-01");
+        assert_eq!(facts["reference"], "Dossier fictif");
     }
 
     #[test]

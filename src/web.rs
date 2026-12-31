@@ -106,11 +106,20 @@ pub struct PropertyForm {
     use_profile: Option<bool>,
     landlord_name: Option<String>,
     landlord_address: Option<String>,
+    confirm_duplicate: Option<i64>,
 }
+
+#[derive(Template)]
+#[template(path = "property-confirm.html")]
+struct PropertyConfirmation {
+    form: PropertyForm,
+    matching_id: i64,
+}
+
 fn property_url(id: i64, section: &str) -> Redirect {
     Redirect::to(&format!("/properties/{id}/{section}"))
 }
-pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -> Result<Redirect> {
+pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -> Result<Response> {
     let label = required(&f.label)?;
     let address = required(&f.address)?;
     if f.id < 0 || !matches!(f.ownership.as_str(), "personal" | "sci") {
@@ -138,6 +147,44 @@ pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -
         required(f.landlord_name.as_deref().unwrap_or_default())?;
         required(f.landlord_address.as_deref().unwrap_or_default())?;
     }
+    // Serialize the duplicate check with property edits/creation. An exact
+    // normalized name/address match is a warning, not a uniqueness constraint:
+    // separate units may share the same street address and display name.
+    // The highest matching ID is a confirmation snapshot: subsequent inserts
+    // cause a fresh warning rather than letting a repeated submission create
+    // another identical property. Unchanged edits need no new confirmation.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT singleton FROM landlord FOR UPDATE")
+        .execute(&mut *tx)
+        .await?;
+    let matching_id = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM properties WHERE id<>$1 AND lower(trim(label))=lower($2)
+         AND lower(trim(address))=lower($3)
+         AND NOT EXISTS (SELECT 1 FROM properties existing WHERE existing.id=$1
+            AND lower(trim(existing.label))=lower($2) AND lower(trim(existing.address))=lower($3))
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(f.id)
+    .bind(label)
+    .bind(address)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(matching_id) = matching_id
+        && f.confirm_duplicate != Some(matching_id)
+    {
+        tx.rollback().await?;
+        return Ok((
+            StatusCode::CONFLICT,
+            Html(
+                PropertyConfirmation {
+                    form: f,
+                    matching_id,
+                }
+                .render()?,
+            ),
+        )
+            .into_response());
+    }
     let statement = if f.id == 0 {
         "INSERT INTO properties(label,address,kind,surface,rooms,ownership,landlord_name,use_profile,landlord_address)
          SELECT $1,$2,$3,nullif($4,'')::numeric,nullif($5,'')::integer,$6,
@@ -161,14 +208,15 @@ pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -
         .bind(f.use_profile)
         .bind(landlord_name)
         .bind(landlord_address)
-        .fetch_optional(&pool)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or(if f.id == 0 {
             AppError::Invalid("Vérifiez le bien et les paramètres du bailleur.")
         } else {
             AppError::Missing
         })?;
-    Ok(property_url(id, "overview"))
+    tx.commit().await?;
+    Ok(property_url(id, "overview").into_response())
 }
 
 #[derive(Clone, Default, Deserialize)]

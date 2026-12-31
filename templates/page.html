@@ -154,7 +154,7 @@
               <a class="btn primary" href="/settings">Configurer le bailleur</a>
             </div>
           {% else %}
-            <form class="panel form-panel" method="post" action="/properties">
+            <form id="property-editor" class="panel form-panel" method="post" action="/properties">
               <input type="hidden" name="id" value="{{ p.id }}">
               <label>Nom du bien<input name="label" required maxlength="200" value="{{ p.label }}" placeholder="Studio des Lilas"></label>
               <label>Adresse<input name="address" required maxlength="200" value="{{ p.address }}"></label>
@@ -165,6 +165,7 @@
                   <label>Surface (m²)<input name="surface" type="number" step=".01" min=".01" value="{{ p.surface }}"></label>
                   <label>Pièces<input name="rooms" type="number" min="1" value="{{ p.rooms }}"></label>
                 </div>
+              </details>
                 <label>Détention
                   <select name="ownership">
                     <option value="personal" {% if p.ownership!="sci" %}selected{% endif %}>En propre</option>
@@ -172,15 +173,17 @@
                   </select>
                 </label>
                 <label>Bailleur sur les quittances
-                  <select name="use_profile">
+                  <select name="use_profile" aria-describedby="ownership-help">
                     <option value="true" {% if p.id==0 || p.use_profile %}selected{% endif %}>Coordonnées des paramètres</option>
                     <option value="false" {% if p.id>0 && !p.use_profile %}selected{% endif %}>Bailleur propre à ce bien (obligatoire pour une SCI)</option>
                   </select>
                 </label>
+                <p class="muted small" id="ownership-help">Une SCI doit utiliser ses propres coordonnées, distinctes du bailleur personnel.</p>
+                <div id="specific-landlord">
                 <label>Nom ou raison sociale du bailleur spécifique<input name="landlord_name" maxlength="200" value="{{ p.landlord_name }}"></label>
                 <label>Adresse du bailleur spécifique<input name="landlord_address" maxlength="200" value="{{ p.landlord_address }}"></label>
                 <p class="muted small">Ces deux champs sont utilisés uniquement si un bailleur spécifique est sélectionné.</p>
-              </details>
+                </div>
               <div class="actions">
                 <a class="btn" href="/properties{% if p.id>0 %}/{{ p.id }}/overview{% endif %}">Annuler</a>
                 <button type="submit" class="btn primary">Enregistrer le bien</button>

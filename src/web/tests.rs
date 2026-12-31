@@ -776,6 +776,7 @@ async fn invalid_profile_and_property_landlord_fail_before_database_access() {
         use_profile: Some(false),
         landlord_name: Some("Example company".into()),
         landlord_address: Some("Example company address".into()),
+        confirm_duplicate: None,
     };
     for form in [
         PropertyForm {

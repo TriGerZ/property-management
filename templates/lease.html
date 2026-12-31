@@ -16,7 +16,7 @@
 <option value="furnished" {% if l.kind=="furnished" %}selected{% endif %}>Location meublée</option>
 <option value="other" {% if l.kind=="other" %}selected{% endif %}>Autre</option></select></label>
 
-<label>Colocation nue relevant du régime de la colocation<select name="qualifying_share"><option value="">Non ou sans objet</option><option value="yes" {% if l.qualifying_share=="yes" %}selected{% endif %}>Oui, régime vérifié</option></select></label>
+<label id="qualifying-share-label">Colocation nue relevant du régime de la colocation<select name="qualifying_share"><option value="">Non ou sans objet</option><option value="yes" {% if l.qualifying_share=="yes" %}selected{% endif %}>Oui, régime vérifié</option></select></label>
 <div class="fields"><label>Date de signature<input type="date" name="signed_on" value="{{ l.signed_on }}"></label>
 <label>Classe DPE à la signature<select name="energy_class"><option value="">À vérifier</option>{% for grade in ["A","B","C","D","E","F","G"] %}<option value="{{ grade }}" {% if l.energy_class==*grade %}selected{% endif %}>{{ grade }}</option>{% endfor %}</select></label></div>
 <p class="callout warning">Résidence principale en métropole. Vérifiez le DPE et les pièces dans « Obligations du bail ». Une donnée manquante ou un régime particulier nécessite un contrôle manuel.</p>
@@ -44,9 +44,9 @@
 <div class="fields">
 <label>Loyer mensuel (€)<input name="rent" inputmode="decimal" required value="{{ l.rent }}"></label>
 <label>Charges (€)<input name="charges" inputmode="decimal" required value="{{ l.charges }}"></label></div>
-<label>Mode de charges<select required name="charge_type"><option value="">Choisir</option><option value="provisions" {% if l.charge_type=="provisions" %}selected{% endif %}>Provisions</option><option value="flat" {% if l.charge_type=="flat" %}selected{% endif %}>Forfait</option></select></label>
+<label>Mode de charges<select required name="charge_type" aria-describedby="charge-mode-help"><option value="">Choisir</option><option value="provisions" {% if l.charge_type=="provisions" %}selected{% endif %}>Provisions</option><option value="flat" {% if l.charge_type=="flat" %}selected{% endif %}>Forfait</option></select><small id="charge-mode-help">Le forfait est réservé au meublé ou à une colocation nue éligible.</small></label>
 <div class="fields"><label>Jour d’échéance<input name="due_day" type="number" min="1" max="31" required value="{{ l.due_day }}"></label>
-<label>Dépôt de garantie (€)<input name="deposit" inputmode="decimal" required value="{{ l.deposit }}"></label></div>
+<label>Dépôt de garantie (€)<input name="deposit" inputmode="decimal" required aria-describedby="deposit-help" value="{{ l.deposit }}"><small id="deposit-help">Hors charges : au plus un mois de loyer en location nue, deux en meublé ; aucun si loyer payé trimestriellement à l’avance.</small></label></div>
 <label>Paiement du loyer à l’avance<select name="advance_months"><option value="">À vérifier</option>
 <option value="1" {% if l.advance_months=="1" %}selected{% endif %}>Chaque mois</option>
 <option value="2" {% if l.advance_months=="2" %}selected{% endif %}>Tous les deux mois</option>

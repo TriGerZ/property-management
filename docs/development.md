@@ -204,3 +204,9 @@ The protected `main` branch requires **CI gate** from GitHub Actions. It runs ev
 - On DB authentication failure, verify `.env` corresponds to the initialized database volume; do not delete a volume or rotate its password indiscriminately.
 - Never use actual tenant files, bank transactions, passwords or real property data in test fixtures, CI logs or Git history.
 - Keep technical design small. Add a new adapter, abstraction or service only when there is a real use case (KISS, SOLID, DRY, YAGNI).
+
+### Contextual property and lease forms
+
+The property editor exposes ownership as a primary choice. SCI properties require their own landlord identity; direct, ordinary properties may reuse the profile. A matching normalized name and address prompts an explicit confirmation, not a uniqueness prohibition. The confirmation is tied to the latest matching property, so a replay after another matching insertion triggers a new warning. This is an application-level duplicate warning, not proof that two street addresses identify the same unit.
+
+The landlord review shows known lease facts separately from declarations and supporting evidence. The first review may suggest an individual lessor for a property held directly; SCI family status, actual deposit receipts, document delivery and the size of the main room are not inferred. Conditional controls reveal questions for applicable installations, diagnostics, notices and departure. All controls remain reachable without JavaScript; explicitly inapplicable facts are removed from the new review revision while earlier revisions remain unchanged. Review results are computed by the server, not by the progressive-disclosure script. The early deposit guidance applies to prospective ordinary contracts only; authoritative checks remain server-side, including legacy exceptions.
