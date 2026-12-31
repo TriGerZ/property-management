@@ -205,6 +205,10 @@ expect_race_pair '303,409'
 [[ $(sql "SELECT count(*) || ':' || sum(amount_cents) FROM payments WHERE due_id=1") == 1:90000 ]]
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='TEST-001'") == 1 ]]
 post 400 /receipts/1 ''
+today=$(sql 'SELECT current_date')
+post 303 /rent/1/request "requested_on=$today&consent=no&delivered_on=&channel="
+get 200 /rent/1
+grep -q 'règlement intégral en attente' "$tmp/response"
 request -fsS "$base/?month=2026-12" -o "$tmp/partial-dashboard.html"
 grep -q 'Reçu à générer' "$tmp/partial-dashboard.html"
 request -fsS "$base/rent/1" -o "$tmp/partial-detail.html"
@@ -220,6 +224,22 @@ cmp "$tmp/partial-receipt.pdf" "$tmp/partial-receipt-duplicate.pdf"
 request -fsS "$base/" -o "$tmp/partial-dashboard-after.html"
 if grep -q 'Reçu à générer' "$tmp/partial-dashboard-after.html"; then
   echo 'Issued partial receipt remains actionable' >&2
+  exit 1
+fi
+# The generated PDF remains actionable for delivery across reporting periods.
+grep -q 'Reçu à remettre' "$tmp/partial-dashboard-after.html"
+get 200 '/?month=2020-01'
+grep -q 'Reçu à remettre' "$tmp/response"
+today=$(sql 'SELECT current_date')
+partial_delivery="delivered_on=$today&channel=email&signed=yes"
+post 400 /payment-receipts/1/delivery "$partial_delivery&consent=no"
+post 400 /payment-receipts/1/delivery "${partial_delivery/signed=yes/signed=}&consent=yes"
+post 303 /payment-receipts/1/delivery "$partial_delivery&consent=yes"
+post 400 /payment-receipts/1/delivery "$partial_delivery&consent=yes"
+[[ $(sql "SELECT count(*) FROM payment_receipt_deliveries WHERE payment_id=1 AND signed_confirmed AND channel='email' AND email_agreed") == 1 ]]
+get 200 '/?month=2020-01'
+if grep -q 'Reçu à remettre' "$tmp/response"; then
+  echo 'Delivered partial receipt remains in actions' >&2
   exit 1
 fi
 post 409 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
@@ -245,10 +265,11 @@ get 200 '/?month=2020-01'
 grep -Fq 'Quittance à remettre' "$tmp/response"
 post 400 /rent/1/request "$delivery&consent=no"
 post 400 /rent/1/request "${delivery/signed=yes/signed=}&consent=yes"
-post 303 /rent/1/request "$delivery&consent=yes"
+post 303 /rent/1/request "${delivery/requested_on=$today/requested_on=}&consent=yes"
 post 400 /rent/1/request "$delivery&consent=yes"
 get 200 /rent/1
 grep -Fq 'par courriel avec accord' "$tmp/response"
+[[ $(sql 'SELECT count(*) FROM receipt_requests WHERE due_id=1 AND requested_on IS NOT NULL AND signed_confirmed') == 1 ]]
 request -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
 head -c 5 "$tmp/receipt.pdf" | grep -q '^%PDF-'
 post 303 /leases "id=1&property_id=1&tenant_name=Locataire+modifie&tenant_email=&kind=furnished&charge_type=provisions&due_day=1&deposit=900&rent=1000&charges=99&start_on=2024-01-15&end_on=2024-03-10"
@@ -299,7 +320,7 @@ grep -q 'Télécharger la quittance' "$tmp/filtered.html"
 request -fsS "$base/rent/1" -o "$tmp/detail.html"
 grep -q 'TEST-001' "$tmp/detail.html"
 grep -q 'TEST-002' "$tmp/detail.html"
-grep -q 'Remise enregistrée' "$tmp/detail.html"
+grep -q 'Envoyée' "$tmp/detail.html"
 if grep -q 'action="/payments"' "$tmp/detail.html"; then
   echo 'Payment form shown on a settled due' >&2
   exit 1
@@ -336,6 +357,14 @@ request -fsS "$base/receipts/$jan" -o "$tmp/jan.pdf"
 issue_document "/receipts/$jan" "/rent/$jan#receipt-action"
 request -fsS "$base/receipts/$jan" -o "$tmp/jan-retry.pdf"
 cmp "$tmp/jan.pdf" "$tmp/jan-retry.pdf"
+# No fabricated request when a new full receipt is voluntarily delivered.
+[[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$jan AND requested_on IS NULL AND delivered_on IS NULL") == 1 ]]
+get 200 '/?month=2020-01'
+grep -Fq 'Quittance à remettre · Cross-property control' "$tmp/response"
+post 303 "/rent/$jan/request" "consent=no&delivered_on=$today&channel=paper&signed=yes"
+[[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$jan AND requested_on IS NULL AND delivered_on IS NOT NULL AND signed_confirmed") == 1 ]]
+get 200 '/?month=2020-01'
+assert_absent 'Quittance à remettre · Cross-property control' "$tmp/response"
 
 # On a settled due, a racing excess payment cannot coexist with an issued
 # receipt. The first request may win either way, but only one can succeed.

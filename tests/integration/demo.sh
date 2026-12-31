@@ -45,6 +45,10 @@ curl --noproxy '*' -fsS --max-time 30 "$base/documents" -o "$tmp/documents"
 grep -q 'Télécharger la quittance' "$tmp/documents"
 grep -q 'Reçus de paiement partiel' "$tmp/documents"
 grep -q 'Remplacé par la quittance' "$tmp/documents"
+grep -q 'Remise non renseignée (historique)' "$tmp/documents"
+# Newly issued current partial receipt is pending; imported archive rows are unknown.
+[[ $(sql 'SELECT count(*) FROM receipt_requests WHERE delivered_on IS NULL') == 0 ]]
+[[ $(sql 'SELECT count(*) FROM payment_receipt_deliveries WHERE delivered_on IS NULL') == 1 ]]
 
 id=$(sql "SELECT id FROM properties WHERE label='Les Amandiers'")
 curl --noproxy '*' -fsS --max-time 30 "$base/properties/$id/leases" -o "$tmp/leases"

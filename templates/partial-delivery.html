@@ -1,0 +1,11 @@
+<details class="panel" id="payment-delivery-{{ tx.payment_id }}" {% if tx.needs_delivery() %}open{% endif %}><summary>Remise du reçu du {{ tx.received_on.format("%d/%m/%Y") }} · {{ self.display_money(tx.amount_cents) }} €</summary>
+{% if !tx.delivered.is_empty() %}<p>Remise signée le {{ self.date_label(tx.delivered) }} {% if tx.channel=="email" %}par courriel avec accord{% else %}sur papier{% endif %}.</p>
+{% else %}
+<p class="muted small">{% if tx.final_receipt_issued %}Ce reçu a été remplacé par la quittance. Vous pouvez renseigner une remise réellement effectuée.{% else if tx.delivery_tracked %}À remettre. Signez le reçu avant sa transmission.{% else %}Remise non renseignée (historique). Enregistrer le suivi active le rappel de remise.{% endif %} Aucun envoi depuis l’application.</p>
+<form method="post" action="/payment-receipts/{{ tx.payment_id }}/delivery">
+<label>Accord explicite pour le courriel<select name="consent"><option value="no">Non ou inconnu</option><option value="yes" {% if tx.consent %}selected{% endif %}>Oui, accord recueilli</option></select></label>
+<label>Remise effective<select name="channel"><option value="">En attente</option><option value="paper">Papier</option><option value="email">Courriel avec accord</option></select></label>
+<label>Date de remise<input type="date" name="delivered_on" max="{{ today }}"></label>
+<label>Signature avant remise<select name="signed"><option value="">Non confirmée</option><option value="yes">Reçu signé</option></select></label>
+<button type="submit" class="btn">Enregistrer le suivi du reçu</button>
+</form>{% endif %}</details>

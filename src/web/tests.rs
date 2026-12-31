@@ -21,6 +21,7 @@ fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
         consent: false,
         delivered: String::new(),
         channel: String::new(),
+        delivery_tracked: false,
         charge_type_known: true,
     };
     assert_eq!(due.balance(), 400);
@@ -51,6 +52,7 @@ fn example_page() -> Page {
         consent: false,
         delivered: String::new(),
         channel: String::new(),
+        delivery_tracked: false,
         charge_type_known: true,
     };
     let older = Due {
@@ -75,6 +77,10 @@ fn example_page() -> Page {
         receipt_eligible: true,
         receipt_issued: false,
         final_receipt_issued: false,
+        delivery_tracked: false,
+        consent: false,
+        delivered: String::new(),
+        channel: String::new(),
     };
     Page {
         section: String::new(),
@@ -171,7 +177,7 @@ fn due_detail_separates_payment_and_receipt_actions() {
     assert!(issued.contains("href=\"/receipts/12\""));
     assert!(issued.contains("Quittance générée"));
     assert!(issued.contains(">Télécharger la quittance</a>"));
-    assert!(issued.contains("Envoi non suivi"));
+    assert!(issued.contains("Remise non renseignée (historique)"));
     assert!(issued.contains("Remplacé par la quittance"));
     assert!(issued.contains("href=\"/payment-receipts/7\""));
     assert!(!issued.contains("action=\"/receipts/12\""));
@@ -422,7 +428,7 @@ fn archived_documents_show_distinct_downloads_and_truthful_delivery_status() {
     assert!(html.contains("href=\"/receipts/12\""));
     assert!(html.contains("href=\"/payment-receipts/7\""));
     assert!(html.contains("Remplacé par la quittance"));
-    assert!(html.contains("Envoi non suivi"));
+    assert!(html.contains("Remise non renseignée (historique)"));
     assert!(!html.contains("action=\"/receipts/12\""));
     assert!(!html.contains("action=\"/payment-receipts/7\""));
 }
@@ -1397,4 +1403,28 @@ fn historical_review_suppresses_issuance_and_escapes_party_names() {
     assert!(!page.render().unwrap().contains("action=\"/receipts/12\""));
     page.review.draft = None;
     assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
+}
+
+#[test]
+fn full_receipt_delivery_tasks_distinguish_new_pending_and_historical_unknown() {
+    let mut page = example_page();
+    let d = &mut page.dues[0];
+    d.paid = d.expected;
+    assert!(d.needs_action(&page.today));
+    d.issued = true;
+    assert!(!d.needs_action(&page.today));
+    d.delivery_tracked = true;
+    assert!(d.needs_action(&page.today));
+    d.delivered = page.today.to_string();
+    assert!(!d.needs_action(&page.today));
+    let p = &mut page.payments[0];
+    p.receipt_issued = true;
+    assert!(!p.needs_delivery());
+    p.delivery_tracked = true;
+    assert!(p.needs_delivery());
+    p.final_receipt_issued = true;
+    assert!(!p.needs_delivery());
+    p.final_receipt_issued = false;
+    p.delivered = page.today.to_string();
+    assert!(!p.needs_delivery());
 }
