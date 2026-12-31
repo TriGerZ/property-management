@@ -196,9 +196,7 @@ impl Target {
             | Self::Identity(_)
             | Self::Request(_)
             | Self::Reconciliation(_)
-            | Self::Receipt(_) => {
-                Some(draft.id)
-            }
+            | Self::Receipt(_) => Some(draft.id),
             Self::Correction(_) => draft
                 .values
                 .get("due_id")
