@@ -116,7 +116,7 @@ Back up the existing database before deploying. Startup applies the additive SQL
 
 Run `bash scripts/demo.sh` from the repository root. Open <http://127.0.0.1:8082> in a modern browser with JavaScript enabled for the lease wizard. The standalone Compose file has its own network, database service and PostgreSQL tmpfs. The seed checks the database name and skips a populated portfolio. It creates six fictional properties, including historic leases, paid, partial, unpaid, overpaid and vacant examples. Use `docker compose -p portfolio-demo -f compose.demo.yml down` to remove the demo. Its data disappears when PostgreSQL stops.
 
-### 5. Tests
+## 5. Tests
 
 Run in the IDE terminal before committing:
 
@@ -136,7 +136,7 @@ cargo install cargo-llvm-cov --locked --version 0.9.4
 cargo llvm-cov --locked --lib --bins
 ```
 
-GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. It does not impose a threshold until a baseline is established. The backend and browser jobs test the packaged application independently; their results are not included in unit-test coverage.
+GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. CI enforces a 64.5% line coverage floor against the measured 64.72% baseline. See the [CI quality policy](ci-quality.md) for the scope, audit thresholds and pin updates. The backend and browser jobs test the packaged application independently; their results are not included in unit-test coverage.
 
 Run the integration suite from the repository root. Docker Compose (2.24.4+ for the isolated demo port override), Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS). Browser tests require Node.js 22.12+ and npm. Playwright may also require Chromium system libraries on Linux; install them with `npx playwright install-deps chromium` from the browser test directory if needed.
 
@@ -181,7 +181,7 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | `migrations/` | Versioned PostgreSQL schema |
 | `templates/`, `static/` | French user interface |
 | `tests/integration/` | HTTP, SQL migration, concurrency, restoration and browser scenarios |
-| `.github/workflows/ci.yml` | Five independent validation jobs and a strict merge gate |
+| `.github/workflows/ci.yml` | Five validation jobs and the required CI gate |
 | `tests/compliance/requirements.json` | Dated authoritative sources, test evidence and known implementation gaps |
 | `rust-toolchain.toml` | Pinned compiler and development tools |
 | `compose*.yml` | Local runtime and development-only override |
@@ -197,7 +197,7 @@ Build image ─┬─ Backend & recovery ─────┼─ CI gate
              └─ Browser & accessibility ┘
 ```
 
-The existing job names **Rust quality** and **Packaged application integration** remain during the required-check transition. The final **CI gate** runs even when a prerequisite fails and requires explicit success from all five jobs. Add the new gate to protected-main required checks only after it has succeeded on the refactor PR, keeping the previous required checks active. After the refactor merges and the main workflow is green, retire the two compatibility checks in the ruleset. Never weaken or disable the other branch protections during the transition.
+The protected `main` branch requires **CI gate** from GitHub Actions. It runs even if a prerequisite fails and requires explicit success from all five jobs; a skipped, cancelled or failed prerequisite does not pass. See [contributing](../CONTRIBUTING.md) for the PR workflow.
 
 - If port 8080 is already in use, stop the other application container or debugger; avoid changing the default port unnecessarily.
 - If port 5433 is occupied, stop the other dev DB. Do not expose PostgreSQL to the LAN.
