@@ -55,7 +55,10 @@ impl RentDue {
     }
 
     pub fn settlement(self, allocated_cents: u64) -> Result<Settlement, RentError> {
-        Ok(Settlement::from_totals(self.total_cents()?, allocated_cents))
+        Ok(Settlement::from_totals(
+            self.total_cents()?,
+            allocated_cents,
+        ))
     }
 
     /// Only a fully reconciled rent is eligible for automatic receipt issuance.
