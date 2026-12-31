@@ -12,9 +12,11 @@ use sqlx::{FromRow, PgPool};
 
 use crate::receipt;
 
+mod dues;
 mod http;
 mod validation;
 
+use dues::{Due, RentSummary, summarize_dues};
 pub use http::{AppError, local_only};
 use http::{Result, pdf_download};
 use validation::{
@@ -344,114 +346,6 @@ struct Lease {
     deposit: String,
     status: String,
 }
-#[derive(Clone, FromRow)]
-struct Due {
-    id: i64,
-    property_id: i64,
-    label: String,
-    tenant_name: String,
-    period_start: NaiveDate,
-    period_end: NaiveDate,
-    due_on: NaiveDate,
-    expected: i64,
-    paid: i64,
-    last_payment: Option<NaiveDate>,
-    issued: bool,
-    charge_type_known: bool,
-}
-impl Due {
-    fn balance(&self) -> i64 {
-        self.expected - self.paid
-    }
-    fn late(&self, today: &NaiveDate) -> bool {
-        self.balance() > 0 && self.due_on < *today
-    }
-    fn status(&self, today: &NaiveDate) -> &'static str {
-        match self.balance() {
-            n if n < 0 => "Trop-perçu",
-            0 if self.last_payment > Some(self.due_on) => "Payé en retard",
-            0 => "Payé",
-            _ if self.late(today) && self.paid > 0 => "Partiel en retard",
-            _ if self.late(today) => "En retard",
-            _ if self.paid > 0 => "Partiel",
-            _ if self.due_on > *today => "À venir",
-            _ => "À payer",
-        }
-    }
-    fn tone(&self, today: &NaiveDate) -> &'static str {
-        if self.balance() == 0 {
-            "success"
-        } else if self.balance() < 0 || self.paid > 0 {
-            "warning"
-        } else if self.late(today) {
-            "danger"
-        } else {
-            "neutral"
-        }
-    }
-    fn needs_action(&self, today: &NaiveDate) -> bool {
-        self.late(today) || self.balance() < 0 || (self.balance() == 0 && !self.issued)
-    }
-    fn matches_filter(&self, filter: &str, today: &NaiveDate) -> bool {
-        match filter {
-            "received" => self.paid > 0,
-            "outstanding" => self.balance() > 0,
-            "paid" => self.balance() == 0,
-            "late" => self.late(today),
-            "partial" => self.paid > 0 && self.balance() > 0,
-            "overpaid" => self.balance() < 0,
-            "upcoming" => self.paid == 0 && self.due_on > *today,
-            _ => true,
-        }
-    }
-}
-struct RentSummary {
-    tasks: Vec<Due>,
-    expected: i64,
-    received: i64,
-    remaining: i64,
-}
-
-fn summarize_dues(
-    dues: &mut Vec<Due>,
-    section: &str,
-    month_start: NaiveDate,
-    month_selected: bool,
-    filter: &str,
-    today: &NaiveDate,
-) -> RentSummary {
-    // Global actions always use the complete ledger, independently of the visible month.
-    let tasks: Vec<Due> = if section.is_empty() {
-        dues.iter()
-            .filter(|d| d.needs_action(today))
-            .cloned()
-            .collect()
-    } else {
-        vec![]
-    };
-    let month_rows = dues
-        .iter()
-        .filter(|d| d.period_start.with_day(1) == Some(month_start));
-    let (mut expected, mut received, mut remaining) = (0, 0, 0);
-    for d in month_rows {
-        expected += d.expected;
-        received += d.paid;
-        remaining += d.balance().max(0);
-    }
-    if section.is_empty() || (section == "rent" && month_selected) {
-        dues.retain(|d| d.period_start.with_day(1) == Some(month_start));
-    }
-    if section == "rent" {
-        dues.retain(|d| d.matches_filter(filter, today));
-    }
-    RentSummary {
-        tasks,
-        expected,
-        received,
-        remaining,
-    }
-}
-
 #[derive(Clone, FromRow)]
 struct Payment {
     payment_id: i64,
