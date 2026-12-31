@@ -1,0 +1,98 @@
+// Browser regression for the packaged app, using the existing disposable lease.
+import assert from "node:assert/strict";
+
+async function checkReflow(page, label) {
+  const layout = await page.evaluate(() => {
+    const root = document.documentElement;
+    const outside = [];
+    for (const control of document.querySelectorAll("main a[href], main button, main select, main input, main summary, .app-nav a")) {
+      const box = control.getBoundingClientRect();
+      if (!box.width || !box.height) continue;
+      // A wide data table may scroll inside its own container, but not the page.
+      if (control.closest(".table-wrap")) continue;
+      if (box.left < -1 || box.right > root.clientWidth + 1) {
+        outside.push(control.name || control.textContent.trim());
+      }
+    }
+    return { viewport: root.clientWidth, page: root.scrollWidth, outside };
+  });
+  assert.equal(layout.viewport, 320, label + ": use 320 CSS pixels, not a scaled desktop page");
+  assert(layout.page <= layout.viewport + 1, label + ": page overflow " + JSON.stringify(layout));
+  assert.deepEqual(layout.outside, [], label + ": controls outside the viewport");
+}
+
+async function payment(page, amount, reference, receivedOn) {
+  const form = page.locator("#payment-form");
+  await form.getByLabel("Montant reçu", { exact: false }).fill(amount);
+  await form.getByLabel("Date de réception").fill(receivedOn);
+  await form.getByLabel("Référence unique", { exact: false }).fill(reference);
+  const posted = page.waitForResponse(response => response.request().method() === "POST"
+    && new URL(response.url()).pathname === "/payments");
+  await form.getByRole("button", { name: "Confirmer le paiement" }).click();
+  assert.equal((await posted).status(), 303);
+  await page.locator("#payment-history").getByText(reference, { exact: true }).waitFor();
+}
+
+async function pdfFrom(page, control, filename) {
+  const [download] = await Promise.all([page.waitForEvent("download"), control.click()]);
+  assert.match(download.suggestedFilename(), filename);
+  const chunks = [];
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+  const bytes = Buffer.concat(chunks);
+  assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
+  return bytes;
+}
+
+export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, checkAccessibility) {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(base.href);
+  await checkReflow(page, "dashboard");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.locator(".skip-link").evaluate(el => el === document.activeElement
+    && el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none"), true,
+    "The first Tab must visibly focus the skip link");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("main").evaluate(el => el === document.activeElement), true);
+  await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Biens" }).click();
+  await checkReflow(page, "property list");
+  await page.getByRole("link").filter({ hasText: propertyLabel }).click();
+  await checkReflow(page, "property overview with a long name");
+  const tabs = page.getByRole("navigation", { name: "Rubriques du bien" });
+  await tabs.getByRole("link", { name: "Locations", exact: true }).click();
+  await page.getByRole("heading", { name: tenant, exact: true }).waitFor();
+  await checkReflow(page, "lease history with a long tenant name");
+  await tabs.getByRole("link", { name: "Loyers", exact: true }).click();
+  await checkReflow(page, "rent records");
+  await page.getByRole("link", { name: "Détail des paiements" }).click();
+  await checkReflow(page, "payment entry");
+
+  // This lease covers exactly May 2024: €901.10 rent + €90.95 charges.
+  const reference = "TEST-MOBILE-" + "REFERENCE".repeat(8);
+  await payment(page, "400,00", reference, "2024-05-05");
+  const history = page.locator("#payment-history");
+  await history.getByText("Reçu à générer", { exact: true }).waitFor();
+  assert.equal(await page.locator("#receipt-action").count(), 0, "A partial payment is not a rent receipt");
+  await checkReflow(page, "partial payment history with a long bank reference");
+  await checkAccessibility(page, "320px partial payment");
+  const partialFilename = /^recu-paiement-\d+\.pdf$/;
+  const finalFilename = /^quittance-\d+\.pdf$/;
+  const partialBytes = await pdfFrom(page, history.getByRole("button", { name: "Générer le reçu" }), partialFilename);
+  await page.reload();
+  await history.getByText("Reçu généré", { exact: true }).waitFor();
+  await payment(page, "592,05", "TEST-MOBILE-SOLDE", "2024-05-06");
+  assert.equal(await page.locator("#payment-form").count(), 0);
+  const finalBytes = await pdfFrom(page, page.getByRole("button", { name: "Générer et télécharger la quittance" }), finalFilename);
+  await page.reload();
+  await history.getByText("Remplacé par la quittance", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Quittance émise" }).waitFor();
+  assert.deepEqual(await pdfFrom(page, history.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
+
+  await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: /Documents/ }).click();
+  await checkReflow(page, "archived documents");
+  await checkAccessibility(page, "320px archived documents");
+  const archived = page.locator(".document-row").filter({ hasText: tenant });
+  assert.equal(await archived.count(), 2, "Both documents must remain visible for this tenancy");
+  assert.deepEqual(await pdfFrom(page, archived.getByRole("link", { name: "Télécharger PDF" }), finalFilename), finalBytes);
+  assert.deepEqual(await pdfFrom(page, archived.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
+  console.log("320px keyboard, reflow and partial-to-final receipt journey passed");
+}

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
+import { checkNarrowRentJourney } from "./rent-journey.mjs";
 
 const rawBase = process.env.TEST_BASE_URL;
 const token = process.env.INTEGRATION_TEST_TOKEN;
@@ -64,8 +65,11 @@ async function createProperty(name) {
 }
 
 async function exerciseWizard(browser, name, viewport, isMobile) {
-  const property = await createProperty("Bien fictif navigateur " + name);
-  const tenant = "Locataire fictif " + name;
+  const propertyLabel = isMobile
+    ? "Résidence fictive du Parc · " + "LongueRéférence".repeat(4)
+    : "Bien fictif navigateur " + name;
+  const property = await createProperty(propertyLabel);
+  const tenant = isMobile ? "Locataire fictif " + "NomComposé".repeat(5) : "Locataire fictif " + name;
   const context = await browser.newContext({ viewport, isMobile, hasTouch: isMobile, deviceScaleFactor: 1 });
   try {
     const page = await context.newPage();
@@ -184,6 +188,10 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
       await checkAccessibility(page, name + " " + route);
     }
     assert.deepEqual(errors, [], "Wizard and main pages must not throw browser errors");
+    if (isMobile) {
+      await checkNarrowRentJourney(page, base, propertyLabel, tenant, checkAccessibility);
+      assert.deepEqual(errors, [], "Rent and receipt pages must not throw browser errors");
+    }
     console.log(`Browser wizard passed: ${name} (${viewport.width}×${viewport.height})`);
   } finally {
     await context.close();
