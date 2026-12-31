@@ -1,5 +1,5 @@
 {
-  "scope": "Ordinary residential rent documents in metropolitan France; not a legal compliance certificate.",
+  "scope": "Ordinary private unfurnished and furnished main residences in metropolitan France. Domain tests use explicit, reviewed facts. They do not establish application enforcement or legal compliance.",
   "reviewed_on": "2026-12-31",
   "requirements": [
     {
@@ -64,38 +64,270 @@
     },
     {
       "id": "LEGAL-RECEIPT-004",
-      "requirement": "Record the tenant's request and consent to electronic delivery, then provide the requested receipt free of charge.",
-      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F2066",
-      "status": "not-implemented",
-      "evidence": []
+      "requirement": "A requested full receipt is free. Email requires explicit agreement. Request and delivery records are outside this calculation.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F35247",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn receipt_request_never_implies_email_consent()"
+        }
+      ]
     },
     {
       "id": "LEGAL-LEASE-001",
-      "requirement": "Validate charge method according to the actual legal lease regime.",
+      "requirement": "Ordinary unfurnished leases cannot use flat charges. Furnished leases may use them without subsequent adjustment.",
       "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F947",
-      "status": "not-implemented",
-      "evidence": []
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn flat_charges_require_an_eligible_regime_and_preclude_adjustments()"
+        }
+      ]
     },
     {
       "id": "LEGAL-LEASE-002",
-      "requirement": "Validate security-deposit caps according to the legal lease regime and payment schedule.",
+      "requirement": "Limit the deposit to one or two months of base rent according to regime for one or two months paid in advance. No deposit for quarterly advance payment.",
       "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F31269",
-      "status": "not-implemented",
-      "evidence": []
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn deposit_caps_use_base_rent_and_advance_frequency()"
+        }
+      ]
     },
     {
       "id": "LEGAL-DIAGNOSTIC-001",
-      "requirement": "Check date-dependent energy and decency eligibility before new letting.",
+      "requirement": "At signing or renewal from 2025, apply the metropolitan energy class limits for 2025, 2028 and 2034 only to a valid report.",
       "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F2042",
-      "status": "not-implemented",
-      "evidence": []
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn energy_transitions_use_the_lease_event_and_verified_label()"
+        }
+      ]
     },
     {
       "id": "LEGAL-DIAGNOSTIC-002",
-      "requirement": "Track applicable diagnostic documents, validity and provision to tenants.",
+      "requirement": "Check DPE, pre-1949 lead, installations over 15 years and applicable zones against supplied report validity. Asbestos is available on request.",
       "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F33463",
-      "status": "not-implemented",
-      "evidence": []
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn diagnostic_annexes_depend_on_age_zone_and_valid_supply()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn signing_distinguishes_common_conditional_and_furnished_evidence()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-DIAGNOSTIC-003",
+      "requirement": "Do not infer a better class in 2027 or extend report validity from a replacement label.",
+      "source": "https://www.service-public.gouv.fr/particuliers/actualites/A18446",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn energy_transitions_use_the_lease_event_and_verified_label()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-DECENCY-001",
+      "requirement": "Check either main-room size alternative and require separate evidence of safety, equipment, pest control and local review.",
+      "source": "https://www.anil.org/parole-expert-logement-obligation-location-bailleur/",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn room_alternatives_and_decency_evidence()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-DECENCY-002",
+      "requirement": "Check the minimum furniture categories separately from the signed inventory.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F34769",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn furnished_equipment_is_independent_of_the_signed_inventory()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-LEASE-003",
+      "requirement": "Check signing and handover documents, furnished inventories and separately applicable annexes. Applicability requires review.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F2066",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn signing_distinguishes_common_conditional_and_furnished_evidence()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn departure_requires_key_return_comparison_and_deduction_evidence()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-LEASE-004",
+      "requirement": "Select the ordinary unfurnished form for the two reviewed signing periods and check common and applicable content categories.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F920",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn written_form_depends_on_signing_date()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn signing_distinguishes_common_conditional_and_furnished_evidence()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-LEASE-005",
+      "requirement": "Ordinary minimum terms depend on lease and lessor. Special contracts and exceptions require separate review.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F920",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn ordinary_term_and_landlord_notice_depend_on_regime()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-LEASE-006",
+      "requirement": "An unfurnished landlord notice to sell or occupy requires an information notice.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F2066",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn ordinary_term_and_landlord_notice_depend_on_regime()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-CHARGES-001",
+      "requirement": "Qualifying unfurnished colocation permits a contractual flat charge without adjustment.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F34661",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn flat_charges_require_an_eligible_regime_and_preclude_adjustments()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-CHARGES-002",
+      "requirement": "For annual provisions use justified recoverable costs, one calendar month after sending the breakdown and six months of evidence availability.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F947",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn annual_provisions_preserve_cents_and_calendar_months()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-CHARGES-003",
+      "requirement": "Check monthly consumption information for remotely metered individual allocations and annual shared water disclosures independently.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F947",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn energy_and_water_reporting_are_independent()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-WORKS-001",
+      "requirement": "Review landlord repairs, wear, force majeure and proportional rent reduction for qualifying works beyond 21 days.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F31699",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn qualifying_repairs_and_rent_reduction_threshold()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-WORKS-002",
+      "requirement": "Require prior works notification and separate agreement to enter.",
+      "source": "https://www.anil.org/parole-expert-logement-obligation-location-bailleur/",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn prior_notice_does_not_authorize_entry_or_resolve_disturbances()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-PEACE-001",
+      "requirement": "Flag reported tenant disturbances for notification and review.",
+      "source": "https://www.anil.org/parole-expert-logement-obligation-location-bailleur/",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn prior_notice_does_not_authorize_entry_or_resolve_disturbances()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-DEPOSIT-001",
+      "requirement": "Use key return and inspection comparison for ordinary one or two month deadlines. Require a forwarding address and support for deductions from the amount received.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F31269",
+      "status": "domain-only",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn departure_requires_key_return_comparison_and_deduction_evidence()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/obligations/tests.rs",
+          "anchor": "fn only_supported_deductions_reduce_the_received_deposit()"
+        }
+      ]
     }
   ]
 }
