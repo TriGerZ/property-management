@@ -1046,7 +1046,8 @@ fn deposit_follow_up(
         Some("pending") if balance > 0 => Some(DepositFollowUp::Repay { deadline, balance }),
         Some("returned")
             if balance > 0
-                && repayment_verified(facts, Some(keys), start, today, balance).unwrap_or(false) =>
+                && repayment_verified(facts, Some(keys), start, today, balance)
+                    .unwrap_or(false) =>
         {
             None
         }
@@ -1539,7 +1540,9 @@ mod tests {
         };
         let changed = date("2026-11-29").unwrap();
         assert_eq!(
-            candidate(original.clone(), changed, false).unwrap().follow_up,
+            candidate(original.clone(), changed, false)
+                .unwrap()
+                .follow_up,
             verify(changed)
         );
         assert_eq!(
