@@ -393,6 +393,7 @@ async function exerciseListNavigation(browser) {
     await page.getByRole("link", { name: "← Retour aux loyers" }).click();
     assert.equal(new URL(page.url()).searchParams.get("page"), "2");
     for (const id of [...first, ...second]) {
+      await post(`/rent/${id}/identity`, { ownership: "personal", tenant_name: "Locataire fictif navigation", tenant_address: "Adresse fictive", rental_address: "Adresse fictive", owner_name: "Bailleur fictif", owner_address: "Adresse fictive" });
       await post("/payments", { due_id: id, amount: "120", received_on: "2024-12-31", external_reference: `NAV-${property}-${id}` });
       await post(`/receipts/${id}`, {});
     }

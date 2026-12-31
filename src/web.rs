@@ -20,6 +20,7 @@ pub mod delivery;
 mod dues;
 mod forms;
 mod http;
+mod lease_terms;
 mod navigation;
 pub use forms::recover_forms;
 mod termination;
@@ -242,6 +243,11 @@ pub struct LeaseForm {
     energy_class: String,
 
     id: i64,
+    #[serde(default)]
+    lease_version: String,
+    #[serde(default)]
+    terms_effective_on: String,
+    confirm_old_terms: Option<String>,
     property_id: i64,
     tenant_name: String,
     tenant_email: String,
@@ -388,11 +394,7 @@ async fn save_lease(
     pool: &PgPool,
     f: &LeaseForm,
 ) -> std::result::Result<Option<OccupiedPeriod>, LeaseSaveError> {
-    let rent = at_step(cents(&f.rent), LeaseStep::Financial)?;
-    let charges = at_step(cents(&f.charges), LeaseStep::Financial)?;
-    at_step(check_due(rent, charges), LeaseStep::Financial)?;
     let tenant_name = at_step(required(&f.tenant_name), LeaseStep::Tenants)?;
-    let deposit = at_step(cents(&f.deposit), LeaseStep::Financial)?;
     if f.id < 0 || f.property_id <= 0 {
         return Err(AppError::Invalid("Bien ou bail invalide").into());
     }
@@ -402,16 +404,6 @@ async fn save_lease(
             LeaseStep::Dates,
         ));
     }
-    let charge_type = at_step(valid_charge_type(&f.charge_type), LeaseStep::Financial)?;
-    let due_day = f
-        .due_day
-        .parse::<i32>()
-        .ok()
-        .filter(|day| (1..=31).contains(day))
-        .ok_or(LeaseSaveError::Validation(
-            AppError::Invalid("Jour d’échéance invalide"),
-            LeaseStep::Financial,
-        ))?;
     let tenant_email = at_step(bounded_text(&f.tenant_email, 254), LeaseStep::Tenants)?;
     let tenant_postal_address = at_step(
         f.tenant_postal_address
@@ -473,15 +465,33 @@ async fn save_lease(
     // An explicitly recorded, already completed tenancy must not be rewritten
     // to pass today's prospective checks. Its review still reports discrepancies.
     let existing_tracking = if f.id > 0 {
-        Some(
-            sqlx::query_scalar::<_, bool>(
-                "SELECT financial_tracking FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
-            )
-            .bind(f.id)
-            .bind(f.property_id)
-            .fetch_one(&mut *tx)
-            .await?,
+        let (tracking, version): (bool, String) = sqlx::query_as(
+            "SELECT financial_tracking,xmin::text FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
         )
+        .bind(f.id)
+        .bind(f.property_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if f.lease_version != version {
+            return Err(LeaseSaveError::Validation(
+                AppError::Invalid("Ce bail a été modifié. Rechargez la fiche depuis Locations avant de reprendre cette saisie."),
+                LeaseStep::Dates,
+            ));
+        }
+        sqlx::query("SELECT id FROM rent_dues WHERE lease_id=$1 AND reconciliation_required ORDER BY id FOR UPDATE")
+            .bind(f.id).execute(&mut *tx).await?;
+        let dates: (Option<NaiveDate>, Option<NaiveDate>, Option<NaiveDate>) = sqlx::query_as(
+            "SELECT departure_on,keys_returned_on,(SELECT min(reconciliation_resolved_on) FROM rent_dues WHERE lease_id=leases.id AND reconciliation_required) FROM leases WHERE id=$1",
+        ).bind(f.id).fetch_one(&mut *tx).await?;
+        if let (prior_departure, prior_keys, Some(resolved)) = dates
+            && (prior_departure.is_some_and(|date| Some(date) != departure)
+                || prior_keys.is_some_and(|date| Some(date) != keys_returned)
+                || departure.is_some_and(|date| date > resolved)
+                || keys_returned.is_some_and(|date| date > resolved))
+        {
+            return Err(LeaseSaveError::Validation(AppError::Invalid("La régularisation est enregistrée. Les dates connues ne peuvent plus être modifiées ; une date manquante doit précéder ou coïncider avec la régularisation."), LeaseStep::Dates));
+        }
+        Some(tracking)
     } else {
         None
     };
@@ -523,12 +533,40 @@ async fn save_lease(
     } else {
         (true, None) // ignored by the existing-lease update
     };
+    let tracked = existing_tracking.unwrap_or(financial_tracking);
+    let amount = |value: &str| {
+        if !tracked && value.is_empty() {
+            Ok(None)
+        } else {
+            cents(value).map(Some)
+        }
+    };
+    let rent = at_step(amount(&f.rent), LeaseStep::Financial)?;
+    let charges = at_step(amount(&f.charges), LeaseStep::Financial)?;
+    if let (Some(rent), Some(charges)) = (rent, charges) {
+        at_step(check_due(rent, charges), LeaseStep::Financial)?;
+    }
+    let deposit = at_step(amount(&f.deposit), LeaseStep::Financial)?;
+    let charge_type = if !tracked && f.charge_type.is_empty() {
+        None
+    } else {
+        Some(at_step(valid_charge_type(&f.charge_type), LeaseStep::Financial)?)
+    };
+    let due_day = if !tracked && f.due_day.is_empty() {
+        None
+    } else {
+        Some(
+            f.due_day.parse::<i32>().ok().filter(|day| (1..=31).contains(day)).ok_or(
+                LeaseSaveError::Validation(AppError::Invalid("Jour d’échéance invalide"), LeaseStep::Financial),
+            )?,
+        )
+    };
     // Contact edits and closing an existing tenancy can retain legacy terms.
     // Reopening, extending or moving it must recheck the proposed conditions.
     type Previous = (
         String,
         String,
-        i64,
+        Option<i64>,
         Option<i64>,
         bool,
         Option<i16>,
@@ -544,16 +582,16 @@ async fn save_lease(
         && !previous.as_ref().is_some_and(
             |(kind, mode, base, old_deposit, share, advance, _, _)| {
                 kind == &f.kind
-                    && mode == charge_type
+                    && Some(mode.as_str()) == charge_type
                     && *base == rent
-                    && *old_deposit == Some(deposit)
+                    && *old_deposit == deposit
                     && *share == terms.shared
                     && *advance == terms.advance
             },
         )
     {
         at_step(
-            terms.financial(&f.kind, charge_type, rent, deposit),
+            terms.financial(&f.kind, charge_type.unwrap_or_default(), rent.unwrap_or_default(), deposit.unwrap_or_default()),
             LeaseStep::Financial,
         )?;
     }
@@ -566,15 +604,26 @@ async fn save_lease(
     {
         at_step(terms.energy(&f.kind), LeaseStep::Dates)?;
     }
+    if f.id > 0 && tracked {
+        lease_terms::preserve_before_change(
+            &mut tx,
+            f,
+            start,
+            end,
+            today,
+            (rent, charges, charge_type, due_day),
+        )
+        .await?;
+    }
     let statement = if f.id == 0 {
-        "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address,departure_on,keys_returned_on)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,''),$14,$15 WHERE $12::bigint=0 RETURNING id"
+        "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address,departure_on,keys_returned_on,financial_tracking,tracking_start_on)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,''),$14,$15,$16,$17 WHERE $12::bigint=0 RETURNING id"
     } else {
         termination::adjust(&mut tx, f, start, end).await?;
         "UPDATE leases SET tenant_name=$2,tenant_email=$3,kind=$4,start_on=$5,end_on=$6,rent_cents=$7,charges_cents=$8,charge_type=$9,due_day=$10,deposit_cents=$11,tenant_postal_address=coalesce($13,tenant_postal_address),departure_on=$14,keys_returned_on=$15
  WHERE property_id=$1 AND id=$12 RETURNING id"
     };
-    let lease_id: i64 = sqlx::query_scalar(statement)
+    let query = sqlx::query_scalar(statement)
         .bind(f.property_id)
         .bind(tenant_name)
         .bind(tenant_email)
@@ -589,8 +638,13 @@ async fn save_lease(
         .bind(f.id)
         .bind(tenant_postal_address)
         .bind(departure)
-        .bind(keys_returned)
-        .fetch_optional(&mut *tx)
+        .bind(keys_returned);
+    let query = if f.id == 0 {
+        query.bind(financial_tracking).bind(tracking_start_on)
+    } else {
+        query
+    };
+    let lease_id: i64 = query.fetch_optional(&mut *tx)
         .await?
         .ok_or(LeaseSaveError::Validation(
             AppError::Invalid("Ces dates excluent une échéance existante."),
@@ -633,8 +687,8 @@ async fn schedule(pool: &PgPool) -> Result<()> {
 async fn insert_months(db: &mut sqlx::PgConnection, lease: Option<i64>) -> Result<()> {
     sqlx::query(
         "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
-         SELECT m.lease_id,m.period_start,m.period_end,m.due_on,m.rent_cents,m.charges_cents,l.charge_type
-         FROM pending_periods m JOIN leases l ON l.id=m.lease_id
+         SELECT m.lease_id,m.period_start,m.period_end,m.due_on,m.rent_cents,m.charges_cents,m.scheduled_charge_type
+         FROM pending_periods m
          WHERE NOT m.partial AND ($1::bigint IS NULL OR m.lease_id=$1)
          ORDER BY m.lease_id,m.period_start ON CONFLICT(lease_id,period_start) WHERE cancelled_at IS NULL DO NOTHING",
     )
@@ -719,12 +773,14 @@ struct Lease {
     departure_on: String,
     keys_returned_on: String,
     reconciliation_required: bool,
-    rent_cents: i64,
-    charges_cents: i64,
+    rent_cents: Option<i64>,
+    charges_cents: Option<i64>,
     charge_type: String,
     due_day: String,
     deposit: String,
     status: String,
+    lease_version: String,
+    terms_effective_on: String,
     financial_tracking: bool,
     tracking_start_on: String,
 }
@@ -832,6 +888,7 @@ impl Page {
         let edit = &self.edit;
         LeaseForm {
             id: edit.id,
+            lease_version: edit.lease_version.clone(),
             archived: String::new(),
             qualifying_share: edit.qualifying_share.clone(),
             advance_months: edit.advance_months.clone(),
@@ -846,12 +903,8 @@ impl Page {
             end_on: edit.end_on.clone(),
             departure_on: edit.departure_on.clone(),
             keys_returned_on: edit.keys_returned_on.clone(),
-            rent: if edit.id > 0 {
-                self.money(edit.rent_cents)
-            } else {
-                String::new()
-            },
-            charges: self.money(edit.charges_cents),
+            rent: edit.rent_cents.map(|amount| self.money(amount)).unwrap_or_default(),
+            charges: if edit.id == 0 { "0,00".into() } else { edit.charges_cents.map(|amount| self.money(amount)).unwrap_or_default() },
             charge_type: edit.charge_type.clone(),
             due_day: edit.due_day.clone(),
             deposit: edit.deposit.clone(),
@@ -1136,9 +1189,10 @@ async fn render_impl(
              active.id IS NOT NULL occupied,coalesce(active.tenant_name,'') tenant_name,
              coalesce(active.rent_cents+active.charges_cents,0)::bigint current_amount
              FROM properties p LEFT JOIN LATERAL (
-               SELECT id,tenant_name,rent_cents,charges_cents FROM leases WHERE property_id=p.id
-               AND current_date BETWEEN start_on AND coalesce(end_on,current_date)
-               ORDER BY start_on DESC,id DESC LIMIT 1
+               SELECT l.id,l.tenant_name,coalesce(h.rent_cents,l.rent_cents) rent_cents,coalesce(h.charges_cents,l.charges_cents) charges_cents
+                FROM leases l LEFT JOIN LATERAL (SELECT rent_cents,charges_cents FROM lease_term_history WHERE lease_id=l.id AND valid_until>current_date ORDER BY valid_until LIMIT 1) h ON true
+                WHERE property_id=p.id AND current_date BETWEEN start_on AND coalesce(end_on,current_date)
+                ORDER BY start_on DESC,l.id DESC LIMIT 1
              ) active ON true WHERE $1::bigint IS NULL OR p.id=$1 ORDER BY p.label",
         )
         .bind(id)
@@ -1178,7 +1232,8 @@ async fn render_impl(
              coalesce(replace((deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
              CASE WHEN start_on>current_date THEN 'À venir' WHEN end_on<current_date THEN 'Terminé'
              ELSE 'En cours' END status,financial_tracking,
-             coalesce(greatest(start_on,tracking_start_on)::text,'') tracking_start_on
+             coalesce(greatest(start_on,tracking_start_on)::text,'') tracking_start_on,
+             xmin::text lease_version,coalesce((SELECT max(valid_until)::text FROM lease_term_history h WHERE h.lease_id=leases.id),'') terms_effective_on
              FROM leases WHERE property_id=$1 ORDER BY start_on DESC",
         )
         .bind(id)
@@ -1212,7 +1267,7 @@ async fn render_impl(
             schedule(&pool).await?;
         }
         pending = sqlx::query_as(
-            "SELECT m.*,p.label,l.charge_type,l.partial_terms_known,l.xmin::text AS lease_version,l.start_on AS lease_start,l.end_on AS lease_end
+            "SELECT m.*,p.label,m.scheduled_charge_type AS charge_type,l.partial_terms_known,l.xmin::text AS lease_version,l.start_on AS lease_start,l.end_on AS lease_end
              FROM pending_periods m JOIN properties p ON p.id=m.property_id JOIN leases l ON l.id=m.lease_id
              WHERE partial AND ($1::bigint IS NULL OR p.id=$1)
              ORDER BY m.period_start,p.label",
@@ -1431,6 +1486,9 @@ pub async fn confirm_reconciliation(
     Form(f): Form<ReconciliationForm>,
 ) -> Result<Redirect> {
     let note = required(&f.note)?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT l.id FROM leases l JOIN rent_dues d ON d.lease_id=l.id WHERE d.id=$1 FOR UPDATE OF l")
+        .bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::Missing)?;
     let saved: Option<i64> = sqlx::query_scalar(
         "UPDATE rent_dues SET reconciliation_resolved_on=$2,reconciliation_note=$3
          WHERE id=$1 AND reconciliation_required AND reconciliation_resolved_on IS NULL
@@ -1440,13 +1498,14 @@ pub async fn confirm_reconciliation(
     .bind(id)
     .bind(f.resolved_on)
     .bind(note)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *tx)
     .await?;
     if saved.is_none() {
         return Err(AppError::Invalid(
             "Vérifiez la date : cette régularisation est introuvable, non requise ou déjà enregistrée.",
         ));
     }
+    tx.commit().await?;
     Ok(Redirect::to(&format!("/rent/{id}#reconciliation")))
 }
 

@@ -4,9 +4,9 @@
 {% else %}
 {% let selected=self.selected_window(l) %}
 <h2>{% if l.id==0 %}Nouveau bail{% else %}Modifier le bail{% endif %}</h2>
-<form id="wizard" class="panel form-panel" method="post" action="/leases" data-initial-step="{{ self.lease_step() }}" data-today="{{ today }}">
+<form id="wizard" class="panel form-panel" method="post" action="/leases" data-initial-step="{{ self.lease_step() }}" data-today="{{ today }}" data-archive-only="{% if l.id>0 && !edit.financial_tracking %}yes{% else %}no{% endif %}">
 {% if !self.lease_error().is_empty() %}<div id="lease-error" class="lease-error" role="alert" tabindex="-1"><h3>Bail non enregistré</h3><p>{{ self.lease_error() }}</p><p>Vos informations ont été conservées. Corrigez la saisie puis réessayez.</p></div>{% endif %}
-<input type="hidden" name="property_id" value="{{ property.id }}"><input type="hidden" name="id" value="{{ l.id }}">
+<input type="hidden" name="property_id" value="{{ property.id }}"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="lease_version" value="{{ l.lease_version }}">
 <section><h3>1 / 3 · Locataires</h3>
 <label>Nom complet de chaque locataire<input name="tenant_name" required maxlength="200" value="{{ l.tenant_name }}" placeholder="Camille Martin et Alix Durand"></label>
 <label>Courriel de contact (facultatif)<input type="email" name="tenant_email" value="{{ l.tenant_email }}"></label><label>Adresse postale actuelle (si différente du logement loué)<input name="tenant_postal_address" maxlength="200" value="{{ l.postal_address() }}"></label></section>
@@ -49,12 +49,19 @@
 <p>Les coordonnées modifiées s’appliqueront aux nouvelles échéances. Les échéances existantes conservent leurs coordonnées.</p>{% endif %}
 <p>Pour tout mois incomplet, précisez ensuite les montants dans Loyers.</p></section>
 <section><h3>3 / 3 · Conditions financières</h3>
+<p>Pour une archive sans suivi financier, laissez les montants inconnus vides. Ne saisissez pas zéro à défaut de justificatif.</p>
+{% if l.id>0 && edit.financial_tracking %}
+{% if !edit.terms_effective_on.is_empty() %}<p>Dernières conditions applicables à partir du {{ self.date_label(edit.terms_effective_on) }}.</p>{% endif %}
+<label>Date d’effet des nouvelles conditions (si elles changent)<input type="date" name="terms_effective_on" value="{{ l.terms_effective_on }}"></label>
+<p>Choisissez le premier jour d’un mois non encore créé. Les échéances antérieures et les documents restent inchangés. Pour corriger uniquement les conditions descriptives d’un bail terminé ou compléter un bail ancien, laissez cette date vide.</p>
+<label><input name="confirm_old_terms" value="yes" type="checkbox" {% if l.confirm_old_terms.as_deref()==Some("yes") %}checked{% endif %}>J’ai vérifié les conditions applicables aux périodes antérieures concernées.</label>
+{% endif %}
 <div class="fields">
-<label>Loyer mensuel (€)<input name="rent" inputmode="decimal" required value="{{ l.rent }}"></label>
-<label>Charges (€)<input name="charges" inputmode="decimal" required value="{{ l.charges }}"></label></div>
-<label>Mode de charges<select required name="charge_type" aria-describedby="charge-mode-help"><option value="">Choisir</option><option value="provisions" {% if l.charge_type=="provisions" %}selected{% endif %}>Provisions</option><option value="flat" {% if l.charge_type=="flat" %}selected{% endif %}>Forfait</option></select><small id="charge-mode-help">Le forfait est réservé au meublé ou à une colocation nue éligible.</small></label>
-<div class="fields"><label>Jour d’échéance<input name="due_day" type="number" min="1" max="31" required value="{{ l.due_day }}"></label>
-<label>Dépôt de garantie (€)<input name="deposit" inputmode="decimal" required aria-describedby="deposit-help" value="{{ l.deposit }}"><small id="deposit-help">Hors charges : au plus un mois de loyer en location nue, deux en meublé ; aucun si loyer payé trimestriellement à l’avance.</small></label></div>
+<label>Loyer mensuel (€)<input name="rent" inputmode="decimal" value="{{ l.rent }}"></label>
+<label>Charges (€)<input name="charges" inputmode="decimal" value="{{ l.charges }}"></label></div>
+<label>Mode de charges<select name="charge_type" aria-describedby="charge-mode-help"><option value="">Choisir</option><option value="provisions" {% if l.charge_type=="provisions" %}selected{% endif %}>Provisions</option><option value="flat" {% if l.charge_type=="flat" %}selected{% endif %}>Forfait</option></select><small id="charge-mode-help">Le forfait est réservé au meublé ou à une colocation nue éligible.</small></label>
+<div class="fields"><label>Jour d’échéance<input name="due_day" type="number" min="1" max="31" value="{{ l.due_day }}"></label>
+<label>Dépôt de garantie (€)<input name="deposit" inputmode="decimal" aria-describedby="deposit-help" value="{{ l.deposit }}"><small id="deposit-help">Hors charges : au plus un mois de loyer en location nue, deux en meublé ; aucun si loyer payé trimestriellement à l’avance.</small></label></div>
 <label>Paiement du loyer à l’avance<select name="advance_months"><option value="">À vérifier</option>
 <option value="1" {% if l.advance_months=="1" %}selected{% endif %}>Chaque mois</option>
 <option value="2" {% if l.advance_months=="2" %}selected{% endif %}>Tous les deux mois</option>

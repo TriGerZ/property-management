@@ -38,3 +38,11 @@ WITH tracking AS (SELECT jsonb_agg(to_jsonb(t) ORDER BY payment_id) AS rows FROM
 SELECT 'payment_receipt_deliveries', jsonb_array_length(coalesce(rows, '[]'::jsonb)),
     encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex') FROM tracking;
 \endif
+
+-- Term snapshots are independent of current contract figures.
+SELECT to_regclass('public.lease_term_history') IS NOT NULL AS has_terms \gset
+\if :has_terms
+WITH history AS (SELECT jsonb_agg(to_jsonb(t) ORDER BY lease_id,valid_until) AS rows FROM lease_term_history t)
+SELECT 'lease_term_history', jsonb_array_length(coalesce(rows, '[]'::jsonb)),
+    encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex') FROM history;
+\endif
