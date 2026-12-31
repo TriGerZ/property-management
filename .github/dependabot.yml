@@ -23,3 +23,11 @@ updates:
     groups:
       docker:
         patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /tests/integration/browser
+    schedule:
+      interval: weekly
+    groups:
+      browser-tests:
+        patterns: ["*"]

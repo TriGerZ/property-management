@@ -1,6 +1,7 @@
-// Run only after smoke.sh, against the disposable packaged integration database.
+// Run against its own empty disposable packaged integration database.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import AxeBuilder from "@axe-core/playwright";
 
 const rawBase = process.env.TEST_BASE_URL;
 const token = process.env.INTEGRATION_TEST_TOKEN;
@@ -17,8 +18,32 @@ const guard = await fetch(new URL("/integration-check", base), {
   signal: AbortSignal.timeout(10_000),
 });
 assert.equal(guard.status, 200, "Disposable integration guard rejected the test target");
-assert.equal(await guard.text(), "property-management:disposable-ready",
-  "Run the smoke test before the browser test");
+assert.equal(await guard.text(), "property-management:disposable-empty",
+  "The browser suite requires its own empty database");
+
+const settings = await fetch(new URL("/settings", base), {
+  method: "POST",
+  headers: { Origin: base.origin },
+  body: new URLSearchParams({
+    name: "Bailleur fictif navigateur", address: "2 rue Fictive", email: "",
+    phone: "", receipt_city: "Ville Fictive",
+  }),
+  redirect: "manual",
+  signal: AbortSignal.timeout(10_000),
+});
+assert.equal(settings.status, 303, "Seed only the fictional browser-suite owner");
+
+async function checkAccessibility(page, label) {
+  // Automated WCAG checks detect common barriers, not full WCAG conformance.
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "wcag22a"])
+    .analyze();
+  assert.equal(results.violations.length, 0,
+    label + ": " + JSON.stringify(results.violations.map(({ id, impact, nodes }) => ({
+      id, impact, elements: nodes.map(node => node.target),
+    }))));
+  console.log(`Automated accessibility checks passed: ${label}`);
+}
 
 async function createProperty(name) {
   const response = await fetch(new URL("/properties", base), {
@@ -66,6 +91,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     const valid = field => field.evaluate(element => element.validity.valid);
 
     await assertStep(0);
+    await checkAccessibility(page, name + " lease step 1");
     // Empty required fields cannot advance; Enter advances a completed step.
     await input("tenant_name").press("Enter");
     await assertStep(0);
@@ -73,6 +99,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await input("tenant_name").press("Enter");
     await assertStep(1);
     assert(await focused(input("kind")), "Focus must follow the visible step");
+    await checkAccessibility(page, name + " lease step 2");
     await back.click();
     await assertStep(0);
     assert(await focused(input("tenant_name")), "Back must restore focus");
@@ -92,6 +119,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await next.click();
     await assertStep(2);
     assert(await focused(input("rent")), "Focus must move to rent");
+    await checkAccessibility(page, name + " lease step 3");
 
     await input("charges").fill("90.95");
     await input("charge_type").selectOption("provisions");
@@ -128,6 +156,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await assertStep(3);
     const reviewed = await review.textContent();
     assert.equal(reviewed.match(/Total mensuel · 992,05 €/g)?.length, 1);
+    await checkAccessibility(page, name + " lease review");
     assert(!reviewed.includes("991,05 €"), "Review must reflect the edited amount");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
       "Wizard must not overflow the viewport horizontally");
@@ -143,13 +172,18 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     assert.match(await lease.textContent(), /90,95 €/);
     await page.reload();
     assert.equal(await lease.count(), 1, "Lease must persist after a reload");
+    await checkAccessibility(page, name + " lease history");
     await lease.getByRole("link", { name: "Modifier le bail" }).click();
     await assertStep(0);
     assert.equal(await input("tenant_name").inputValue(), tenant);
     assert.equal(await input("rent").inputValue(), "901,10");
     assert.equal(await input("charges").inputValue(), "90,95");
     assert.equal(await input("end_on").inputValue(), "2024-05-31");
-    assert.deepEqual(errors, [], "Wizard must not throw browser errors");
+    for (const route of ["/", "/properties", "/rent", "/documents", "/settings"]) {
+      await page.goto(new URL(route, base).href);
+      await checkAccessibility(page, name + " " + route);
+    }
+    assert.deepEqual(errors, [], "Wizard and main pages must not throw browser errors");
     console.log(`Browser wizard passed: ${name} (${viewport.width}×${viewport.height})`);
   } finally {
     await context.close();

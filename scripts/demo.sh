@@ -3,18 +3,32 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 stack=(docker compose -p portfolio-demo -f compose.demo.yml)
-case "${1:-}" in
-  "") build=--build ;;
-  --no-build) build=--no-build ;;
-  *) echo "Usage: $0 [--no-build]" >&2; exit 2 ;;
-esac
+test_mode=false
+build=--build
+if [[ ${1:-} == --no-build ]]; then
+  build=--no-build
+  shift
+fi
+if [[ ${1:-} == --test-project ]]; then
+  [[ $# == 2 && "$2" =~ ^portfolio-demo-test-[0-9]+-[0-9]+$ && "$build" == --no-build ]] || exit 2
+  : "${INTEGRATION_TEST_TOKEN:?Set a disposable test token}"
+  stack=(docker compose -p "$2" -f compose.demo.yml -f compose.demo.test.yml)
+  test_mode=true
+  shift 2
+fi
+[[ $# == 0 ]] || { echo "Usage: $0 [--no-build]" >&2; exit 2; }
 "${stack[@]}" up "$build" -d
-base=http://127.0.0.1:8082
+base="http://$("${stack[@]}" port demo 8080)"
+[[ "$base" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
 for _ in {1..60}; do
-  if curl -fs "$base/readyz" >/dev/null; then break; fi
+  if curl --noproxy '*' -fs --max-time 2 "$base/readyz" >/dev/null; then break; fi
   sleep 1
 done
-curl -fsS "$base/readyz" >/dev/null
+curl --noproxy '*' -fsS --max-time 10 "$base/readyz" >/dev/null
+if "$test_mode"; then
+  marker=$(curl --noproxy '*' -fsS --max-time 10 -H "X-Integration-Test-Token: $INTEGRATION_TEST_TOKEN" "$base/integration-check")
+  [[ "$marker" == property-management:disposable-empty || "$marker" == property-management:disposable-ready ]]
+fi
 ids=$("${stack[@]}" exec -T demo-db psql -X -qAt -U postgres -d portfolio_demo -v ON_ERROR_STOP=1 < scripts/demo-data.sql)
 while IFS='|' read -r kind id; do
   [[ -n "$id" ]] || continue
@@ -24,7 +38,7 @@ while IFS='|' read -r kind id; do
     full) route=receipts ;;
     *) echo "Unexpected demo document kind: $kind" >&2; exit 1 ;;
   esac
-  status=$(curl -fsS -o /dev/null -w '%{http_code}' -H "Origin: $base" -d '' "$base/$route/$id")
+  status=$(curl --noproxy '*' -fsS --max-time 30 -o /dev/null -w '%{http_code}' -H "Origin: $base" -d '' "$base/$route/$id")
   if [[ "$status" != 303 ]]; then
     echo "Expected HTTP 303 when issuing demo $kind document $id, got $status" >&2
     exit 1

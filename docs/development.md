@@ -120,6 +120,7 @@ Run in the IDE terminal before committing:
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --lib --bins
+python3 scripts/check-compliance.py
 ```
 
 Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The web unit tests in `src/web/tests.rs` exercise template rendering, status and filter rules, input validation, response headers, and middleware in memory. They do not start PostgreSQL or open a network listener. Run only these tests with `cargo test --locked --bin property-management web::tests`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
@@ -131,19 +132,22 @@ cargo install cargo-llvm-cov --locked --version 0.9.4
 cargo llvm-cov --locked --lib --bins
 ```
 
-GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. It does not impose a threshold until a baseline is established. The integration job tests the packaged application independently; its results are not included in the unit-test coverage percentage.
+GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. It does not impose a threshold until a baseline is established. The backend and browser jobs test the packaged application independently; their results are not included in unit-test coverage.
 
-Run the integration suite from the repository root. Docker Compose, Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS). Playwright may also require Chromium system libraries on Linux; install them with `npx playwright install-deps chromium` from the browser test directory if needed.
+Run the integration suite from the repository root. Docker Compose (2.24.4+ for the isolated demo port override), Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS). Browser tests require Node.js 22.12+ and npm. Playwright may also require Chromium system libraries on Linux; install them with `npx playwright install-deps chromium` from the browser test directory if needed.
 
 ```sh
-bash scripts/integration.sh
-# Run the real Chromium browser scenario too (requires Node.js 20+ and npm).
-WITH_BROWSER=1 bash scripts/integration.sh
+bash scripts/integration.sh backend
+bash scripts/integration.sh browser
+# Run both suites with one build:
+bash scripts/integration.sh all
+# Reuse an application image already built/tagged property-management:ci:
+bash scripts/integration.sh --no-build backend
 ```
 
-The runner builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, generates a one-time test token, and removes only its disposable resources at exit. The regular app and demo can stay running. The app's test guard rejects missing or invalid tokens and databases other than the two dedicated fictional database names; the smoke test also requires an empty database before writing. Do not configure `INTEGRATION_TEST_TOKEN` on a regular installation. Never point any test directly at a live instance.
+The runner builds the app once or uses the loaded image, then starts a unique temporary Compose project, unseeded PostgreSQL test database, loopback-only random port and one-time test token for each suite. Both the regular app and the regular demo can stay running. The app's guard rejects missing or invalid tokens and databases other than the two dedicated fictional database names; the smoke and browser suites independently require an empty database before writing. The demo lifecycle test also uses its own temporary project and guard, never the default user demo. Do not configure `INTEGRATION_TEST_TOKEN` on a regular installation. Never point any test directly at a live instance.
 
-The CI integration job runs the same packaged application against PostgreSQL 18, using isolated service networks. It checks the following independent risks, without mocks:
+The same scripts execute in CI against the exact image built for that commit. It checks the following independent risks, without mocks:
 
 | Scenario | Test scope |
 | --- | --- |
@@ -153,9 +157,10 @@ The CI integration job runs the same packaged application against PostgreSQL 18,
 | Receipt history | Correct charge type from the original due even after a lease edit |
 | Backup/restore | Dump and restore into a fresh isolated database; compare records and archived PDF bytes |
 | Real browser | Lease wizard in Chromium, including mobile viewport, validation, totals and persisted lease |
+| Accessibility | Automated axe-core checks on visible wizard steps, history and main pages, WCAG 2.2 A/AA tags |
 | Fictional demo | Relaunch without loss of user edits or archived bytes |
 
-Browser tests are integration tests, not unit tests. Do not include them in the unit coverage percentage. The current application is loopback-only; the origin guard is not an authentication mechanism. Review [backup and recovery](backup-restore.md) before entering real data.
+Browser and axe tests are integration tests, not unit tests. Do not include them in the unit coverage percentage. See [compliance checks](compliance-checks.md) for what the legal and accessibility assertions prove and what remains outside automation. The current application is loopback-only; the origin guard is not an authentication mechanism. Review [backup and recovery](backup-restore.md) before entering real data.
 
 The app's `/livez` and `/readyz` endpoints return status for process and DB readiness, respectively.
 
@@ -172,13 +177,23 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | `migrations/` | Versioned PostgreSQL schema |
 | `templates/`, `static/` | French user interface |
 | `tests/integration/` | HTTP, SQL migration, concurrency, restoration and browser scenarios |
-| `.github/workflows/ci.yml` | Independent Rust quality and packaged integration jobs |
+| `.github/workflows/ci.yml` | Five independent validation jobs and a strict merge gate |
+| `tests/compliance/requirements.json` | Dated authoritative sources, test evidence and known implementation gaps |
 | `rust-toolchain.toml` | Pinned compiler and development tools |
 | `compose*.yml` | Local runtime and development-only override |
 
 ## 7. Changes and debugging
 
-Create a short-lived Git branch for changes. Make a small commit with an English message, run the checks above, then open a pull request. CI runs the independent quality and integration jobs for pull requests to `main` and pushes to `main`. The quality job caches public Cargo dependencies and build outputs by operating system, architecture, toolchain and lockfile. The integration job builds and loads the Docker image once, then tests that image against PostgreSQL without publishing it; Buildx caches intermediate image layers in GitHub Actions. A newer run for the same ref cancels obsolete work. When configuring branch protection on `main`, require both job checks: **Rust quality** and **Packaged application integration**. No external deployment or registry publishing is configured at this stage.
+Create a short-lived Git branch for changes. Make a small commit with an English message, run the checks above, then open a pull request. CI runs on pull requests to `main` and pushes to `main`. The two Rust jobs cache separately (static tooling vs instrumented unit coverage), the build job produces one OCI/Docker image tar artifact, and both integration jobs load and validate its exact SHA-256, image ID and source revision. Buildx caches intermediate image layers; no registry or external deployment is involved. A newer run for the same ref cancels obsolete work. Image artifact retention is two days; rerun the full workflow if an old build artifact has expired.
+
+```text
+Static checks ───────────────────────────┐
+Unit tests ──────────────────────────────┤
+Build image ─┬─ Backend & recovery ─────┼─ CI gate
+             └─ Browser & accessibility ┘
+```
+
+The existing job names **Rust quality** and **Packaged application integration** remain during the required-check transition. The final **CI gate** runs even when a prerequisite fails and requires explicit success from all five jobs. Add the new gate to protected-main required checks only after it has succeeded on the refactor PR, keeping the previous required checks active. After the refactor merges and the main workflow is green, retire the two compatibility checks in the ruleset. Never weaken or disable the other branch protections during the transition.
 
 - If port 8080 is already in use, stop the other application container or debugger; avoid changing the default port unnecessarily.
 - If port 5433 is occupied, stop the other dev DB. Do not expose PostgreSQL to the LAN.
