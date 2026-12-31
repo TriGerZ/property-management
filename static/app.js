@@ -1,9 +1,3 @@
-const path = location.pathname;
-for (const link of document.querySelectorAll("nav a")) {
-  if (link.pathname === path || (link.pathname !== "/" && path.startsWith(link.pathname + "/"))) {
-    link.setAttribute("aria-current", "page");
-  }
-}
 const form = document.querySelector("#wizard");
 if (form) {
   const steps = form.querySelectorAll("section");
@@ -25,7 +19,7 @@ if (form) {
       ? Math.floor(total / 100) + "," + String(total % 100).padStart(2, "0") + " €" : "—";
     fields.rent.setCustomValidity(total === 0 ? "Le total doit être positif." : "");
   }
-  function show(step) {
+  function show(step, focus = true) {
     index = step;
     steps.forEach((section, i) => section.hidden = i !== index);
     back.hidden = index === 0;
@@ -43,7 +37,13 @@ if (form) {
       }
       review.append("Total mensuel · " + output.value);
     }
-    steps[index].querySelector("input,select")?.focus();
+    if (focus) {
+      const target = steps[index].querySelector("input,select") || steps[index].querySelector("h3");
+      if (target) {
+        if (target.tagName === "H3") target.tabIndex = -1;
+        target.focus();
+      }
+    }
   }
   form.oninput = update;
   back.onclick = () => show(index - 1);
@@ -61,5 +61,19 @@ if (form) {
     }
   };
   form.onsubmit = event => { if (index !== 3) event.preventDefault(); };
+  document.querySelector("#monthly-total").hidden = false;
   update();
+  show(0, false);
 }
+
+// A direct link still works on mobile when the table representation is hidden.
+function revealDueAnchor() {
+  const match = /^#due-(\d+)$/.exec(location.hash);
+  if (!match) return;
+  const desktop = document.getElementById(`due-${match[1]}`);
+  const mobile = document.getElementById(`mobile-due-${match[1]}`);
+  const target = desktop?.getClientRects().length ? desktop : mobile;
+  if (target?.getClientRects().length) target.scrollIntoView({ block: "start" });
+}
+window.addEventListener("hashchange", revealDueAnchor);
+revealDueAnchor();

@@ -1,29 +1,5 @@
-{% if section=="documents" %}<h2>Documents</h2>{% else %}
-<h2>Loyers</h2>
-{% for m in pending %}<article><h3>{{ m.label }} · {{ m.tenant_name }}</h3>
-Mois incomplet du {{ m.period_start.format("%d/%m/%Y") }} au {{ m.period_end.format("%d/%m/%Y") }}. Confirmez les montants convenus.
-<form action="/partial" method="post" class="fields">
-<input type="hidden" name="lease_id" value="{{ m.lease_id }}"><input type="hidden" name="start" value="{{ m.period_start }}"><input type="hidden" name="end" value="{{ m.period_end }}">
-<label>Loyer (€)<input name="rent" inputmode="decimal" required></label>
-<label>Charges (€)<input name="charges" inputmode="decimal" required></label>
-<label>Échéance<input name="due_on" type="date" required></label><button>Confirmer</button></form></article>{% endfor %}
-{% endif %}
-{% for d in dues %}
-<article id="due-{{ d.id }}">
-<header><strong>{{ d.label }} · {{ d.tenant_name }}</strong>
-{% if section=="rent" %}<mark {% if d.late(today) %}class="late"{% endif %}>{{ d.status(today) }}</mark>{% endif %}</header>
-<p>{{ d.period_start.format("%d/%m/%Y") }} – {{ d.period_end.format("%d/%m/%Y") }}</p>
-{% if section=="rent" %}
-<div class="fields"><span>Attendu<b>{{ self.money(d.expected) }} €</b></span><span>Reçu<b>{{ self.money(d.paid) }} €</b></span><span>Solde<b>{{ self.money(d.balance()) }} €</b></span><span>Échéance<b>{{ d.due_on.format("%d/%m/%Y") }}</b></span></div>
-{% endif %}
-{% if d.issued %}<a href="/receipts/{{ d.id }}">Quittance · Télécharger PDF</a>
-{% else if d.balance()==0 %}<form action="/receipts/{{ d.id }}" method="post"><button>Émettre la quittance</button></form>
-{% else if d.balance()>0 %}
-<details><summary>Enregistrer un paiement</summary><form action="/payments" method="post" class="fields">
-<input name="due_id" type="hidden" value="{{ d.id }}">
-<label>Montant (€)<input name="amount" required inputmode="decimal" value="{{ self.money(d.balance()) }}"></label>
-<label>Reçu le<input name="received_on" type="date" required max="{{ today }}" value="{{ today }}"></label>
-<label>Référence unique<input name="external_reference" required maxlength="200"></label><button>Confirmer le crédit</button></form></details>
-{% else %}Rapprochement manuel nécessaire.{% endif %}
-</article>
-{% else %}{% if section=="documents" %}<p>Aucune quittance émise. Retrouvez les paiements complets dans les loyers.</p>{% else %}<p>Aucune échéance enregistrée. Les mois complets apparaissent automatiquement à partir du début du bail.</p>{% endif %}{% endfor %}
+<header class="header"><div>{% if property.id==0 %}<h1>Loyers</h1>{% else %}<h2>Historique des loyers</h2>{% endif %}<p class="muted">Échéances et paiements confirmés.</p></div></header>
+<form class="panel filters-panel" method="get" action="{{ self.rent_path() }}"><div class="fields"><label>Mois (facultatif)<input type="month" name="month" aria-describedby="month-help" value="{{ month_filter }}"><small id="month-help">Laissez vide pour toutes les périodes.</small></label><label>État des loyers<select name="filter"><option value="all" {% if filter=="all" %}selected{% endif %}>Tous les statuts</option><option value="received" {% if filter=="received" %}selected{% endif %}>Avec versement</option><option value="outstanding" {% if filter=="outstanding" %}selected{% endif %}>Reste à recevoir</option><option value="paid" {% if filter=="paid" %}selected{% endif %}>Payé</option><option value="late" {% if filter=="late" %}selected{% endif %}>En retard</option><option value="partial" {% if filter=="partial" %}selected{% endif %}>Partiel</option><option value="upcoming" {% if filter=="upcoming" %}selected{% endif %}>À venir</option><option value="overpaid" {% if filter=="overpaid" %}selected{% endif %}>Trop-perçu</option></select></label></div><div class="actions"><a class="btn" href="{{ self.rent_path() }}">Réinitialiser</a><button class="btn primary" type="submit">Appliquer les filtres</button></div></form>
+{% if !pending.is_empty() %}<section id="pending" class="panel"><div class="panel-head"><div><h2>Périodes à confirmer</h2><p class="muted">Aucun montant n’est inventé pour un mois incomplet.</p></div></div>
+{% for m in pending %}<article class="pending-period"><h3>{{ m.label }} · {{ m.tenant_name }}</h3><p>Du {{ m.period_start.format("%d/%m/%Y") }} au {{ m.period_end.format("%d/%m/%Y") }}. Confirmez les montants convenus.</p><form action="/partial" method="post"><input type="hidden" name="lease_id" value="{{ m.lease_id }}"><input type="hidden" name="start" value="{{ m.period_start }}"><input type="hidden" name="end" value="{{ m.period_end }}"><div class="fields"><label>Loyer (€)<input name="rent" inputmode="decimal" required></label><label>Charges (€)<input name="charges" inputmode="decimal" required></label><label>Échéance<input name="due_on" type="date" required></label></div><div class="actions"><button class="btn primary" type="submit">Confirmer la période</button></div></form></article>{% endfor %}</section>{% endif %}
+<section class="panel table-panel"><div class="panel-head"><h2>{% if month_filter.is_empty() %}Toutes les périodes{% else %}{{ month_label }}{% endif %}</h2><span class="muted">{{ dues.len() }} échéance(s)</span></div>{% include "rent-table.html" %}</section>

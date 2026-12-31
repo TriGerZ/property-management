@@ -1,5 +1,3 @@
-<mark>{% if p.occupied %}Occupé{% else %}Vacant{% endif %}</mark>
-<h2>{{ p.label }}</h2><p>{{ p.address }}</p>
-{% if p.kind.is_empty() %}Type à préciser{% else %}{{ p.kind }}{% endif %}
-{% if !p.surface.is_empty() %} · {{ p.surface }} m²{% endif %}
-{% if !p.rooms.is_empty() %} · {{ p.rooms }} p.{% endif %}
+<div class="property-card-head"><span class="property-icon" aria-hidden="true">⌂</span><span class="badge {% if p.occupied %}success{% else %}neutral{% endif %}">{% if p.occupied %}Loué{% else %}Vacant{% endif %}</span></div>
+<h3>{{ p.label }}</h3><p class="muted">{{ p.address }}</p><p class="property-meta">{% if p.kind.is_empty() %}Type à préciser{% else %}{{ p.kind }}{% endif %}{% if !p.surface.is_empty() %} · {{ p.surface }} m²{% endif %}{% if !p.rooms.is_empty() %} · {{ p.rooms }} pièce(s){% endif %}</p>
+<div class="property-finance"><span><small>Locataire</small><strong>{% if p.occupied %}{{ p.tenant_name }}{% else %}Aucune location{% endif %}</strong></span><span><small>Loyer + charges</small><strong>{% if p.occupied %}{{ self.display_money(p.current_amount) }} €{% else %}—{% endif %}</strong></span></div>
