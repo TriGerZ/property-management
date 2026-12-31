@@ -176,6 +176,10 @@ pub struct LeaseForm {
     #[serde(default)]
     archived: String,
     #[serde(default)]
+    tracking_start_on: String,
+    #[serde(default)]
+    tracking_mode: String,
+    #[serde(default)]
     qualifying_share: String,
     #[serde(default)]
     advance_months: String,
@@ -216,6 +220,38 @@ impl LeaseForm {
         self.tenant_postal_address.as_deref().unwrap_or_default()
     }
 }
+// A historical contract and its financial coverage are distinct. A date
+// explicitly selected by the operator is the first day for which dues may
+// be created; it is not evidence that preceding periods were paid.
+fn new_tracking(
+    archived: bool,
+    mode: &str,
+    value: &str,
+    start: NaiveDate,
+    end: Option<NaiveDate>,
+    today: NaiveDate,
+) -> Result<(bool, Option<NaiveDate>)> {
+    match (mode, value.is_empty()) {
+        ("", true) if archived => return Ok((false, None)),
+        ("", true) if start >= today.with_day(1).unwrap() => return Ok((true, Some(start))),
+        ("start", true) => return Ok((true, None)),
+        ("", false) | ("date", false) => {}
+        _ => {
+            return Err(AppError::Invalid(
+                "Choisissez le suivi depuis le début du bail ou renseignez une date de suivi.",
+            ));
+        }
+    }
+    let day = value
+        .parse::<NaiveDate>()
+        .ok()
+        .filter(|day| *day >= start && end.is_none_or(|last| *day <= last))
+        .ok_or(AppError::Invalid(
+            "Le début du suivi financier doit se situer dans la période du bail.",
+        ))?;
+    Ok((true, Some(day)))
+}
+
 #[derive(Clone, Copy, Debug)]
 enum LeaseStep {
     Tenants = 0,
@@ -383,19 +419,56 @@ async fn save_lease(
     let terms = at_step(compliance::Terms::parse(f), LeaseStep::Dates)?;
     // An explicitly recorded, already completed tenancy must not be rewritten
     // to pass today's prospective checks. Its review still reports discrepancies.
-    let archived = if f.archived.is_empty() {
+    let existing_tracking = if f.id > 0 {
+        Some(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT financial_tracking FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
+            )
+            .bind(f.id)
+            .bind(f.property_id)
+            .fetch_one(&mut *tx)
+            .await?,
+        )
+    } else {
+        None
+    };
+    if f.id > 0
+        && (!f.archived.is_empty()
+            || !f.tracking_start_on.is_empty()
+            || !f.tracking_mode.is_empty())
+    {
+        return Err(LeaseSaveError::Validation(
+            AppError::Invalid(
+                "Le périmètre du suivi financier ne peut pas être modifié après la création du bail.",
+            ),
+            LeaseStep::Dates,
+        ));
+    }
+    let archived = if f.archived.is_empty() && existing_tracking != Some(false) {
         false
     } else {
-        let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
-            .fetch_one(&mut *tx)
-            .await?;
-        if f.archived != "yes" || f.id != 0 || end.is_none_or(|last| last >= today) {
+        if (!f.archived.is_empty() && f.archived != "yes") || end.is_none_or(|last| last >= today) {
             return Err(LeaseSaveError::Validation(
                 AppError::Invalid("L’archivage concerne uniquement une location déjà terminée."),
                 LeaseStep::Dates,
             ));
         }
         true
+    };
+    let (financial_tracking, tracking_start_on) = if f.id == 0 {
+        at_step(
+            new_tracking(
+                archived,
+                &f.tracking_mode,
+                &f.tracking_start_on,
+                start,
+                end,
+                today,
+            ),
+            LeaseStep::Dates,
+        )?
+    } else {
+        (true, None) // ignored by the existing-lease update
     };
     // Contact edits and closing an existing tenancy can retain legacy terms.
     // Reopening, extending or moving it must recheck the proposed conditions.
@@ -470,9 +543,21 @@ async fn save_lease(
             AppError::Invalid("Ces dates excluent une échéance existante."),
             LeaseStep::Dates,
         ))?;
-    sqlx::query("UPDATE leases SET qualifying_share=$2, advance_months=$3, signed_on=$4, energy_class=$5 WHERE id=$1")
-        .bind(lease_id).bind(terms.shared).bind(terms.advance).bind(terms.signed).bind(terms.label)
-        .execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE leases SET qualifying_share=$2, advance_months=$3, signed_on=$4, energy_class=$5,
+        financial_tracking=CASE WHEN $6 THEN $7 ELSE financial_tracking END,
+        tracking_start_on=CASE WHEN $6 THEN $8 ELSE tracking_start_on END WHERE id=$1",
+    )
+    .bind(lease_id)
+    .bind(terms.shared)
+    .bind(terms.advance)
+    .bind(terms.signed)
+    .bind(terms.label)
+    .bind(f.id == 0)
+    .bind(financial_tracking)
+    .bind(tracking_start_on)
+    .execute(&mut *tx)
+    .await?;
     insert_months(&mut tx, Some(lease_id)).await?;
     tx.commit().await?;
     Ok(None)
@@ -480,7 +565,7 @@ async fn save_lease(
 
 async fn schedule(pool: &PgPool) -> Result<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT id FROM leases WHERE due_day IS NOT NULL ORDER BY id FOR SHARE")
+    sqlx::query("SELECT id FROM leases WHERE financial_tracking AND due_day IS NOT NULL ORDER BY id FOR SHARE")
         .execute(&mut *tx)
         .await?;
     insert_months(&mut tx, None).await?;
@@ -568,6 +653,8 @@ struct Lease {
     due_day: String,
     deposit: String,
     status: String,
+    financial_tracking: bool,
+    tracking_start_on: String,
 }
 #[derive(Clone, FromRow)]
 struct Payment {
@@ -891,7 +978,9 @@ async fn render_with_draft(
              coalesce(charge_type,'') charge_type,coalesce(due_day::text,'') due_day,
              coalesce(replace((deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
              CASE WHEN start_on>current_date THEN 'À venir' WHEN end_on<current_date THEN 'Terminé'
-             ELSE 'En cours' END status FROM leases WHERE property_id=$1 ORDER BY start_on DESC",
+             ELSE 'En cours' END status,financial_tracking,
+             coalesce(greatest(start_on,tracking_start_on)::text,'') tracking_start_on
+             FROM leases WHERE property_id=$1 ORDER BY start_on DESC",
         )
         .bind(id)
         .fetch_all(&pool)
@@ -930,7 +1019,7 @@ async fn render_with_draft(
         .fetch_all(&pool)
         .await?;
         unscheduled = sqlx::query_scalar(
-            "SELECT count(*) FROM leases WHERE due_day IS NULL AND ($1::bigint IS NULL OR property_id=$1)"
+            "SELECT count(*) FROM leases WHERE financial_tracking AND due_day IS NULL AND ($1::bigint IS NULL OR property_id=$1)"
         ).bind(id).fetch_one(&pool).await?;
     }
     if matches!(section, "" | "rent" | "documents" | "due") {
