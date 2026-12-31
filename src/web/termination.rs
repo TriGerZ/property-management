@@ -170,7 +170,7 @@ pub(super) async fn adjust(
     if held {
         if start != previous_start || end != previous_end || f.exit_key.is_some() {
             return Err(invalid(
-                "Départ déjà enregistré : régularisez d’abord les échéances protégées avant de modifier à nouveau les dates du bail.",
+                "Départ déjà enregistré : les échéances historiques restent protégées même après régularisation hors application. Cette version ne permet pas de modifier à nouveau les dates.",
             ));
         }
         return Ok(());

@@ -628,4 +628,37 @@ grep -Fq 'Vérifier et régulariser les versements' "$tmp/response"
 grep -Fq 'Solde à vérifier : 396,00 €' "$tmp/response"
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$nov") == 10000 ]]
 [[ $(sql "SELECT end_on FROM leases WHERE id=$exit_lease") == 2024-12-15 ]]
+# Fresh protected review for an unissued partially paid period. These requests
+# are deliberately crafted to bypass the UI; the due lock must reject each.
+nov_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$nov_key" ]]
+post 303 /leases "$edit_nov&confirm_reconciliation=true&exit_key=$nov_key"
+nov_payment=$(sql "SELECT id FROM payments WHERE external_reference='EXIT-CREDIT'")
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$nov") == 10000 ]]
+[[ $(sql "SELECT NOT issued AND reconciliation_required FROM rent_ledger WHERE id=$nov") == t ]]
+protected_http_operations() {
+  post 400 /payments "due_id=$nov&external_reference=INVALID-HELD-NEW&amount=892&received_on=2024-11-06"
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
+  post 400 "/receipts/$nov" ''
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
+  post 400 "/payment-receipts/$nov_payment" ''
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
+  post 400 "/rent/$nov/identity" 'ownership=personal&tenant_name=Example&tenant_address=Test&rental_address=Flat&owner_name=Owner&owner_address=Office'
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
+  post 400 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=reverse&reason=Invalid"
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
+  post 400 "/rent/$nov/request" 'requested_on=2024-11-06&consent=no&delivered_on=&channel='
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
+}
+protected_http_operations
+post 303 "/rent/$nov/reconciliation" 'resolved_on=2024-11-20&note=Example+external+final+account'
+protected_http_operations
+[[ $(sql "SELECT NOT issued AND reconciliation_required AND paid=10000 FROM rent_ledger WHERE id=$nov") == t ]]
+[[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$nov_payment") == 0 ]]
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$nov_payment") == 0 ]]
+[[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$nov") == 0 ]]
+[[ $(sql "SELECT count(*) FROM payments WHERE external_reference='INVALID-HELD-NEW'") == 0 ]]
+post 400 /leases "id=$exit_lease&$exit_terms&end_on=2024-11-16"
+grep -Fq 'Cette version ne permet pas de modifier à nouveau les dates' "$tmp/response"
+
 echo 'Atomic lease termination, proration, adjacent tenancy, retries and protected history passed.'

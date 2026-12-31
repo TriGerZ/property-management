@@ -1138,11 +1138,20 @@ pub async fn create_payment(
 
 // Serialize both operations before reading the settlement or archived receipt.
 async fn lock_due(db: &mut sqlx::PgConnection, id: i64) -> Result<bool> {
-    sqlx::query("SELECT id FROM rent_dues WHERE id=$1 AND cancelled_at IS NULL FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(AppError::Missing)?;
+    let reconciliation_required: bool = sqlx::query_scalar(
+        "SELECT reconciliation_required FROM rent_dues WHERE id=$1 AND cancelled_at IS NULL FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(AppError::Missing)?;
+    // Read under the same row lock as the departure confirmation. External
+    // completion closes the task only; this initial due remains historical.
+    if reconciliation_required {
+        return Err(AppError::Invalid(
+            "Décompte initial protégé : aucune nouvelle opération autorisée.",
+        ));
+    }
     Ok(
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM receipts WHERE due_id=$1)")
             .bind(id)
