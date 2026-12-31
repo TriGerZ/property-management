@@ -5,6 +5,7 @@ import datetime
 import json
 import re
 import shlex
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -28,7 +29,10 @@ def valid_anchor(suite, file, anchor, passing_tests):
         # Evidence must belong to an actual supported assertion, not a comment or echo.
         if anchor not in line or not re.match(r"^\s*(post|grep|assert_absent|\[\[)(?:\s|$)", line):
             continue
-        tokens = shlex.split(line, comments=True)
+        try:
+            tokens = shlex.split(line, comments=True)
+        except ValueError:
+            return False  # A malformed or multiline fragment cannot prove an assertion.
         if anchor in " ".join(tokens):
             return True
     return False
@@ -44,6 +48,12 @@ def check(root, manifest, passing_tests=None):
     if reviewed_on > datetime.date.today():
         raise SystemExit("Compliance review date cannot be in the future.")
 
+    # A passing namesake in a different module must not satisfy a cited test.
+    definitions = Counter(
+        name for path in (root / "src").rglob("*.rs")
+        for name in re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(",
+                               path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    )
     seen = set()
     tested = 0
     for requirement in manifest["requirements"]:
@@ -82,6 +92,10 @@ def check(root, manifest, passing_tests=None):
             else:
                 valid_file = False
             anchor = item.get("anchor")
+            if suite == "unit" and isinstance(anchor, str):
+                fn = re.fullmatch(r"fn ([a-zA-Z_]\w*)\(\)", anchor)
+                if fn and definitions[fn[1]] != 1:
+                    raise SystemExit(f"{identifier}: missing or ambiguous test name: {fn[1]}")
             if not valid_file or not file.is_file() or not valid_anchor(suite, file, anchor, passing_tests):
                 raise SystemExit(f"{identifier}: missing test evidence in {relative}: {anchor!r}")
         tested += 1

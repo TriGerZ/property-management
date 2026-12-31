@@ -1,4 +1,5 @@
 """Regression tests for the CI evidence checker, using fictitious test fixtures."""
+import datetime
 import runpy
 import tempfile
 import unittest
@@ -37,3 +38,22 @@ class EvidenceTests(unittest.TestCase):
         for invalid in ("", "  ", None):
             with self.subTest(invalid=invalid):
                 self.assertFalse(checker["valid_anchor"]("backend", self.file, invalid, None))
+
+    def test_passing_namesake_in_another_module_is_rejected(self):
+        root = self.file.parent
+        source = root / "src"
+        source.mkdir()
+        (source / "rent.rs").write_text("#[test]\nfn validates_rent() {}")
+        (source / "other.rs").write_text("#[test]\nfn validates_rent() {}")
+        manifest = {"reviewed_on": datetime.date.today().isoformat(), "requirements": [{
+            "id": "LEGAL-TEST-001", "source": "https://www.anil.org/", "requirement": "Fixture",
+            "status": "tested", "evidence": [
+                {"suite": "unit", "file": "src/rent.rs", "anchor": "fn validates_rent()"}
+            ],
+        }]}
+        with self.assertRaisesRegex(SystemExit, "ambiguous test name"):
+            checker["check"](root, manifest, {"validates_rent"})
+
+    def test_malformed_shell_fragment_cannot_be_evidence(self):
+        self.file.write_text("grep -q 'partial amount\n")
+        self.assertFalse(checker["valid_anchor"]("backend", self.file, "partial amount", None))
