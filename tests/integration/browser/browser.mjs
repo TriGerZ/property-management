@@ -379,6 +379,21 @@ async function exerciseListNavigation(browser) {
       await fallback.getByRole("link", { name: "Suivant" }).click();
       assert.equal(await fallback.locator(".document-row").count(), 2);
     } finally { await noJs.close(); }
+    await post("/leases", { id: "0", property_id: property, tenant_name: "Reprise partielle navigation", tenant_email: "",
+      kind: "empty", start_on: "2025-01-15", end_on: "2025-01-31", tracking_mode: "start", rent: "100", charges: "20", charge_type: "provisions", due_day: "5", deposit: "100" });
+    await page.goto(new URL(`/properties/${property}/rent?month=2024-12&filter=paid`, base).href);
+    const pending = page.locator(".pending-period").filter({ hasText: "Reprise partielle navigation" });
+    await pending.locator('[name="rent"]').fill("50");
+    await pending.locator('[name="charges"]').fill("10");
+    await pending.locator('[name="charge_type"]').selectOption("provisions");
+    await pending.locator('[name="due_on"]').fill("2025-01-15");
+    await pending.getByRole("button", { name: "Confirmer la période" }).click();
+    await page.getByText("Période confirmée.", { exact: false }).waitFor();
+    assert.match(await page.locator("main").textContent(), /15\/01\/2025/);
+    await page.getByRole("link", { name: "← Retour aux loyers" }).click();
+    assert.equal(new URL(page.url()).pathname, `/properties/${property}/rent`);
+    assert.equal(new URL(page.url()).searchParams.get("month"), "2025-01");
+    assert.equal(await page.locator(".rent-table tbody tr").count(), 1);
   } finally { await context.close(); }
 }
 

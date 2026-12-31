@@ -195,7 +195,11 @@ for _ in 1 2; do
   [[ $(grep -o 'action="/partial"' "$tmp/rent" | wc -l) -eq 2 ]]
 done
 partial='lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50&charge_type=flat'
-post 303 /partial "$partial"
+[[ $(request -sS -D "$tmp/partial-headers" -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$partial" "$base/partial") == 303 ]]
+confirmed_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=1 AND period_start='2024-01-15'")
+grep -Fiq "location: /rent/$confirmed_due?saved=partial&from=property&month=2024-01" "$tmp/partial-headers"
+get 200 "/rent/$confirmed_due?saved=partial"
+grep -Fq 'Période confirmée' "$tmp/response"
 post 400 /partial "$partial"
 post 303 /partial 'lease_id=1&start=2024-03-01&end=2024-03-10&due_on=2024-03-05&rent=300&charges=20&charge_type=flat'
 post 400 /partial 'lease_id=1&start=2024-02-01&end=2024-02-29&due_on=2024-02-01&rent=300&charges=20&charge_type=flat'

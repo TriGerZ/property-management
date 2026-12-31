@@ -234,7 +234,7 @@ impl Page {
     }
 
     pub(super) fn current_period_selected(&self) -> bool {
-        self.month_filter == self.today.format("%Y-%m").to_string()
+        super::month_date(&self.month_filter) == self.today.with_day(1)
     }
 
     pub(super) fn identity_required(&self, due: impl std::borrow::Borrow<i64>) -> bool {
@@ -406,7 +406,15 @@ impl Page {
                     "Générer le reçu",
                 )
             };
-            actions.push(Task::new(3, tx.received_on, title, detail, href, label, "▤"));
+            actions.push(Task::new(
+                3,
+                tx.received_on,
+                title,
+                detail,
+                href,
+                label,
+                "▤",
+            ));
         }
         for p in &self.properties {
             if !p.occupied {

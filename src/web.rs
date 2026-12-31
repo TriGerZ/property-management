@@ -501,7 +501,7 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
         .bind(f.lease_id)
         .fetch_one(&mut *tx)
         .await?;
-    sqlx::query(
+    let due_id: i64 = sqlx::query_scalar(
         "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
          SELECT m.lease_id,m.period_start,m.period_end,$4,$5,$6,$7
          FROM pending_periods m
@@ -518,7 +518,12 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
     .await?
     .ok_or(AppError::Invalid("Période déjà traitée ou invalide."))?;
     tx.commit().await?;
-    Ok(Redirect::to("/rent"))
+    // The global list defaults to the current month; always show the newly
+    // confirmed historical due, with a return link scoped to its own period.
+    Ok(Redirect::to(&format!(
+        "/rent/{due_id}?saved=partial&from=property&month={}",
+        f.start.format("%Y-%m")
+    )))
 }
 #[derive(Default, FromRow)]
 struct Lease {
@@ -843,7 +848,9 @@ async fn render_with_draft(
         .fetch_optional(&pool)
         .await?
         .unwrap_or_default();
-    let mut properties = if id.is_none() && !matches!(section, "" | "properties" | "rent" | "documents") {
+    let mut properties = if id.is_none()
+        && !matches!(section, "" | "properties" | "rent" | "documents")
+    {
         vec![]
     } else {
         sqlx::query_as::<_, Property>(
@@ -993,11 +1000,13 @@ async fn render_with_draft(
         &today,
     );
     let identity_pending = if matches!(section, "" | "rent") {
-        sqlx::query_scalar("SELECT id FROM rent_dues WHERE NOT identity_confirmed AND cancelled_at IS NULL")
-            .fetch_all(&pool)
-            .await?
-            .into_iter()
-            .collect()
+        sqlx::query_scalar(
+            "SELECT id FROM rent_dues WHERE NOT identity_confirmed AND cancelled_at IS NULL",
+        )
+        .fetch_all(&pool)
+        .await?
+        .into_iter()
+        .collect()
     } else {
         Default::default()
     };

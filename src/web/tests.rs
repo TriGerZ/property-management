@@ -1404,15 +1404,16 @@ fn historical_review_suppresses_issuance_and_escapes_party_names() {
 fn lists_bound_results_preserve_filter_context_and_encode_search() {
     let mut page = example_page();
     let base = page.dues[0].clone();
-    let mut many: Vec<Due> = (1..=25)
-        .map(|id| Due {
-            id,
-            ..base.clone()
-        })
-        .collect();
+    let mut many: Vec<Due> = (1..=25).map(|id| Due { id, ..base.clone() }).collect();
     let window = paginate_rents(&mut many, 2);
     assert_eq!(
-        (window.current, window.pages, window.first, window.last, window.total),
+        (
+            window.current,
+            window.pages,
+            window.first,
+            window.last,
+            window.total
+        ),
         (2, 3, 11, 20, 25)
     );
     assert_eq!(many.len(), 10);
@@ -1423,7 +1424,8 @@ fn lists_bound_results_preserve_filter_context_and_encode_search() {
     page.browse.property_id = 1;
     page.browse.pagination = window;
     let html = page.render().unwrap();
-    assert!(html.contains("month=&amp;filter=late&amp;property=1&amp;page=3"));
+    assert_eq!(page.page_url(3), "/rent?month=&filter=late&property=1&page=3");
+    assert!(html.contains("page=3") && html.contains("Suivant"));
     assert!(html.contains("Tout l’historique"));
     assert_eq!(
         page.due_url(12, "#payment-form"),
@@ -1488,10 +1490,14 @@ fn dashboard_orders_oldest_late_items_before_vacancy_and_exposes_overflow_and_id
     let dashboard = page.render().unwrap();
     assert!(
         dashboard.find("Older outstanding property").unwrap()
-            < dashboard.find("Loyer en retard · Example property").unwrap()
+            < dashboard
+                .find("Loyer en retard · Example property")
+                .unwrap()
     );
     assert!(
-        dashboard.find("Loyer en retard · Example property").unwrap()
+        dashboard
+            .find("Loyer en retard · Example property")
+            .unwrap()
             < dashboard.find("Voir toutes les actions").unwrap()
     );
     assert!(dashboard.contains("Voir toutes les actions (5)"));
