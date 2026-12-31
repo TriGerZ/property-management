@@ -517,7 +517,9 @@ grep -Fq 'name="signed_on" value="2024-01-01"' "$tmp/response"
 grep -Fq 'name="energy_class" value="D"' "$tmp/response"
 exit_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
 [[ -n "$exit_key" ]]
-confirm="$edit&retire_unpaid=true&exit_key=$exit_key&final_deadline=2024-04-01&final_charges=5000"
+review_version=$(sed -n 's/.*name="lease_version" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$review_version" ]]
+confirm="$edit&lease_version=$review_version&retire_unpaid=true&exit_key=$exit_key&final_deadline=2024-04-01&final_charges=5000"
 post 400 /leases "$confirm&final_rent=1"
 [[ $(sql "SELECT end_on FROM leases WHERE id=$lid") == 2024-04-30 ]]
 [[ $(sql "SELECT expected FROM rent_ledger WHERE id=$apr") == 100000 ]]
@@ -881,6 +883,7 @@ old_owner=$(sql "SELECT owner_name FROM rent_dues WHERE id=$existing_due")
 post 303 /properties "id=$change_prop&label=Effective+terms+fixture&address=Test&kind=Studio&rooms=1&surface=30&ownership=personal&use_profile=false&landlord_name=Changed+owner&landlord_address=Changed+address"
 get 200 "/properties/$change_prop/lease?edit=$change_lease"
 version=$(sql "SELECT xmin::text FROM leases WHERE id=$change_lease")
+grep -Fq "name=\"lease_version\" value=\"$version\"" "$tmp/response"
 change_form="id=$change_lease&property_id=$change_prop&tenant_name=Fictitious+change&tenant_email=&kind=empty&start_on=$old_start&end_on=&rent=950&charges=110&charge_type=provisions&due_day=5&deposit=0&lease_version=$version"
 post 400 /leases "$change_form"
 post 400 /leases "$change_form&terms_effective_on=$effective"
@@ -898,7 +901,17 @@ old_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$change_lease AND period_
 [[ $(sql "SELECT identity_confirmed FROM rent_dues WHERE id=$old_due") == f ]]
 post 400 /leases "$change_form&terms_effective_on=$effective&confirm_old_terms=yes"
 grep -Fq 'Ce bail a été modifié' "$tmp/response"
+grep -Fq "name=\"lease_version\" value=\"$version\"" "$tmp/response"
 [[ $(sql "SELECT rent_cents FROM leases WHERE id=$change_lease") == 95000 ]]
+next_month=$(sql "SELECT (date_trunc('month',current_date)+interval '1 month')::date")
+new_version=$(sql "SELECT xmin::text FROM leases WHERE id=$change_lease")
+future_form="${change_form/lease_version=$version/lease_version=$new_version}"
+future_form="${future_form/rent=950/rent=970}"
+post 400 /leases "$future_form&terms_effective_on=$effective"
+post 303 /leases "$future_form&terms_effective_on=$next_month"
+[[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$change_lease AND valid_until='$next_month' AND rent_cents=95000") == 1 ]]
+[[ $(sql "SELECT rent_cents FROM rent_dues WHERE lease_id=$change_lease AND period_start='$effective'") == 95000 ]]
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$change_lease AND period_start='$next_month'") == 0 ]]
 post 303 /properties 'id=0&label=Archive+unknown+fixture&address=Test&kind=Studio&rooms=1&surface=30&ownership=personal'
 unknown_prop=$(sql "SELECT id FROM properties WHERE label='Archive unknown fixture'")
 post 303 /leases "id=0&property_id=$unknown_prop&tenant_name=Unknown+historical&tenant_email=&kind=empty&start_on=2024-01-01&end_on=2024-12-31&archived=yes&rent=&charges=&charge_type=&due_day=&deposit="

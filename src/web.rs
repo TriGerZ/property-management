@@ -390,6 +390,52 @@ pub async fn lease(State(pool): State<PgPool>, Form(mut f): Form<LeaseForm>) -> 
     Ok((status, html).into_response())
 }
 
+fn validate_reconciled_dates(
+    dates: (Option<NaiveDate>, Option<NaiveDate>, Option<NaiveDate>),
+    departure: Option<NaiveDate>,
+    keys_returned: Option<NaiveDate>,
+) -> std::result::Result<(), LeaseSaveError> {
+    if let (prior_departure, prior_keys, Some(resolved)) = dates
+        && (prior_departure.is_some_and(|date| Some(date) != departure)
+            || prior_keys.is_some_and(|date| Some(date) != keys_returned)
+            || departure.is_some_and(|date| date > resolved)
+            || keys_returned.is_some_and(|date| date > resolved))
+    {
+        return Err(LeaseSaveError::Validation(
+            AppError::Invalid(
+                "La régularisation est enregistrée. Les dates connues ne peuvent plus être modifiées ; une date manquante doit précéder ou coïncider avec la régularisation.",
+            ),
+            LeaseStep::Dates,
+        ));
+    }
+    Ok(())
+}
+
+fn validate_financial_tracking(
+    tracked: bool,
+    rent: Option<i64>,
+    charges: Option<i64>,
+    deposit: Option<i64>,
+    charge_type: Option<&str>,
+    due_day: Option<i32>,
+) -> std::result::Result<(), LeaseSaveError> {
+    if tracked
+        && (rent.is_none()
+            || charges.is_none()
+            || deposit.is_none()
+            || charge_type.is_none()
+            || due_day.is_none())
+    {
+        return Err(LeaseSaveError::Validation(
+            AppError::Invalid(
+                "Les conditions financières doivent être renseignées pour un bail suivi.",
+            ),
+            LeaseStep::Financial,
+        ));
+    }
+    Ok(())
+}
+
 async fn save_lease(
     pool: &PgPool,
     f: &LeaseForm,
@@ -520,19 +566,7 @@ async fn save_lease(
         let dates: (Option<NaiveDate>, Option<NaiveDate>, Option<NaiveDate>) = sqlx::query_as(
             "SELECT departure_on,keys_returned_on,(SELECT min(reconciliation_resolved_on) FROM rent_dues WHERE lease_id=leases.id AND reconciliation_required) FROM leases WHERE id=$1",
         ).bind(f.id).fetch_one(&mut *tx).await?;
-        if let (prior_departure, prior_keys, Some(resolved)) = dates
-            && (prior_departure.is_some_and(|date| Some(date) != departure)
-                || prior_keys.is_some_and(|date| Some(date) != keys_returned)
-                || departure.is_some_and(|date| date > resolved)
-                || keys_returned.is_some_and(|date| date > resolved))
-        {
-            return Err(LeaseSaveError::Validation(
-                AppError::Invalid(
-                    "La régularisation est enregistrée. Les dates connues ne peuvent plus être modifiées ; une date manquante doit précéder ou coïncider avec la régularisation.",
-                ),
-                LeaseStep::Dates,
-            ));
-        }
+        validate_reconciled_dates(dates, departure, keys_returned)?;
         Some(tracking)
     } else {
         None
@@ -576,18 +610,7 @@ async fn save_lease(
         (true, None) // ignored by the existing-lease update
     };
     let tracked = existing_tracking.unwrap_or(financial_tracking);
-    if tracked
-        && (rent.is_none()
-            || charges.is_none()
-            || deposit.is_none()
-            || charge_type.is_none()
-            || due_day.is_none())
-    {
-        return Err(LeaseSaveError::Validation(
-            AppError::Invalid("Les conditions financières doivent être renseignées pour un bail suivi."),
-            LeaseStep::Financial,
-        ));
-    }
+    validate_financial_tracking(tracked, rent, charges, deposit, charge_type, due_day)?;
     // Contact edits and closing an existing tenancy can retain legacy terms.
     // Reopening, extending or moving it must recheck the proposed conditions.
     type Previous = (
@@ -940,13 +963,10 @@ impl Page {
                 .rent_cents
                 .map(|amount| self.money(amount))
                 .unwrap_or_default(),
-            charges: if edit.id == 0 {
-                "0,00".into()
-            } else {
-                edit.charges_cents
-                    .map(|amount| self.money(amount))
-                    .unwrap_or_default()
-            },
+            charges: edit
+                .charges_cents
+                .map(|amount| self.money(amount))
+                .unwrap_or_default(),
             charge_type: edit.charge_type.clone(),
             due_day: edit.due_day.clone(),
             deposit: edit.deposit.clone(),

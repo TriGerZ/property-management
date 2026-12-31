@@ -1844,3 +1844,22 @@ fn global_tasks_distinguish_held_periods_and_actual_document_delivery() {
     );
     assert!(!actions.iter().any(|a| a.href == "/rent/50#payment-form"));
 }
+
+#[test]
+fn historical_archive_unknown_amounts_are_not_valid_for_tracked_leases() {
+    assert!(validate_financial_tracking(false, None, None, None, None, None).is_ok());
+    assert!(validate_financial_tracking(true, None, None, None, None, None).is_err());
+    assert!(validate_financial_tracking(true, Some(90000), Some(0), Some(0), Some("provisions"), Some(1)).is_ok());
+}
+
+#[test]
+fn resolved_departure_dates_cannot_be_erased_or_changed() {
+    let departure = NaiveDate::from_ymd_opt(2024, 2, 10);
+    let keys = NaiveDate::from_ymd_opt(2024, 2, 12);
+    let resolved = NaiveDate::from_ymd_opt(2024, 2, 20);
+    assert!(validate_reconciled_dates((departure, keys, None), None, None).is_ok());
+    assert!(validate_reconciled_dates((departure, keys, resolved), departure, keys).is_ok());
+    assert!(validate_reconciled_dates((departure, keys, resolved), None, keys).is_err());
+    assert!(validate_reconciled_dates((departure, None, resolved), departure, keys).is_ok());
+    assert!(validate_reconciled_dates((departure, None, resolved), departure, NaiveDate::from_ymd_opt(2024, 2, 21)).is_err());
+}

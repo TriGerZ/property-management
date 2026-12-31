@@ -91,7 +91,9 @@ if (form) {
           ? (fields.tracking_start_on.value ? "À partir de la date choisie"
             : fields.archived.value === "yes" ? "Aucun · historique inconnu" : "Depuis le début du bail")
           : field.selectedOptions?.[0]?.textContent ?? field.value;
-        line.textContent = field.labels[0].firstChild.textContent + " · " + (value || "—");
+        line.textContent = field.type === "checkbox"
+          ? field.labels[0].textContent + " · Oui"
+          : field.labels[0].firstChild.textContent + " · " + (value || "—");
         review.append(line);
       }
       review.append("Total mensuel · " + output.value);
