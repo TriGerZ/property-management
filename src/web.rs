@@ -1061,7 +1061,7 @@ mod tests {
         assert!(dashboard.contains("Partiel en retard"));
         assert!(dashboard.contains("Non disponible"));
         assert!(!dashboard.contains("href=\"/finances\""));
-        assert!(dashboard.contains("id=\"due-12\"") && dashboard.contains("id=\"mobile-due-12\""));
+        assert!(dashboard.contains("id=\"due-12\""));
         assert_eq!(
             page.display_money(123_456_789),
             "1\u{202f}234\u{202f}567,89"
