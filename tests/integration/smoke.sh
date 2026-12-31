@@ -543,10 +543,53 @@ get 200 "/receipts/$src"
 cp "$tmp/response" "$tmp/pre-exit.pdf"
 post 400 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-02-15"
 grep -Fq "href=\"/rent/$src\"" "$tmp/response"
-assert_absent 'name="exit_key"' "$tmp/response"
+grep -Fq 'Enregistrer la fin et laisser à régulariser' "$tmp/response"
+protected_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$protected_key" ]]
+# A normal unpaid confirmation cannot accept a protected review.
+post 400 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-02-15&retire_unpaid=true&exit_key=$protected_key"
+[[ $(sql "SELECT end_on FROM leases WHERE id=$lid") == 2024-04-15 ]]
 get 200 "/receipts/$src"
 cmp "$tmp/pre-exit.pdf" "$tmp/response"
 [[ $(sql "SELECT end_on FROM leases WHERE id=$lid") == 2024-04-15 ]]
+
+# Explicitly record the last day owed; the protected historical amount stays
+# visible but is no longer actionable as a current claim.
+old_totals=$(sql "SELECT expected||'|'||paid FROM rent_ledger WHERE id=$src")
+protected_exit="id=$lid&$terms&start_on=2024-01-01&end_on=2024-02-15&departure_on=2024-02-10&keys_returned_on=2024-02-12"
+post 400 /leases "$protected_exit"
+protected_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+post 303 /leases "$protected_exit&confirm_reconciliation=true&exit_key=$protected_key"
+[[ $(sql "SELECT end_on||'|'||departure_on||'|'||keys_returned_on FROM leases WHERE id=$lid") == '2024-02-15|2024-02-10|2024-02-12' ]]
+[[ $(sql "SELECT reconciliation_required FROM rent_ledger WHERE id=$src") == t ]]
+[[ $(sql "SELECT expected||'|'||paid FROM rent_ledger WHERE id=$src") == "$old_totals" ]]
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$lid AND period_start='2024-02-01' AND period_end='2024-02-15'") == 0 ]]
+post 400 /leases "$protected_exit&confirm_reconciliation=true&exit_key=$protected_key"
+get 200 "/receipts/$src"
+cmp "$tmp/pre-exit.pdf" "$tmp/response"
+post 400 /payments "due_id=$src&external_reference=HELD-NEW&amount=1&received_on=2024-02-05"
+post 400 "/receipts/$src" ''
+get 200 "/rent/$src"
+grep -Fq 'Régularisation nécessaire' "$tmp/response"
+assert_absent 'id="payment-form"' "$tmp/response"
+get 200 "/rent?filter=reconciliation"
+grep -Fq "href=\"/rent/$src#reconciliation\"" "$tmp/response"
+post 400 "/rent/$src/reconciliation" 'resolved_on=9999-12-31&note=Future'
+post 400 "/rent/$src/reconciliation" 'resolved_on=2024-02-11&note=Before+keys'
+post 303 "/rent/$src/reconciliation" 'resolved_on=2024-02-20&note=External+signed+account+R-001'
+post 400 "/rent/$src/reconciliation" 'resolved_on=2024-02-21&note=Replay'
+[[ $(sql "SELECT reconciliation_resolved_on||'|'||reconciliation_note FROM rent_dues WHERE id=$src") == '2024-02-20|External signed account R-001' ]]
+[[ $(sql "SELECT expected||'|'||paid FROM rent_ledger WHERE id=$src") == "$old_totals" ]]
+post 400 /payments "due_id=$src&external_reference=HELD-RESOLVED&amount=1&received_on=2024-02-05"
+get 200 "/rent?filter=reconciliation"
+assert_absent "href=\"/rent/$src#reconciliation\""
+get 200 "/rent/$src"
+grep -Fq 'Régularisation enregistrée hors application' "$tmp/response"
+get 200 "/receipts/$src"
+cmp "$tmp/pre-exit.pdf" "$tmp/response"
+post 400 /leases "id=0&$terms&start_on=2024-02-15&end_on=2024-02-29"
+post 303 /leases "id=0&$terms&start_on=2024-02-16&end_on=2024-02-29"
+[[ $(sql "SELECT count(*) FROM pending_periods WHERE lease_id=$lid") == 0 ]]
 
 # Open-ended tenancy, already scheduled beyond the exit month. Review must
 # leave all records in place until the exact snapshot is confirmed.

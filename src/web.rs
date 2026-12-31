@@ -197,6 +197,12 @@ pub struct LeaseForm {
     charge_type: String,
     due_day: String,
     deposit: String,
+    #[serde(default)]
+    departure_on: String,
+    #[serde(default)]
+    keys_returned_on: String,
+    confirm_reconciliation: Option<bool>,
+    return_to_wizard: Option<bool>,
     retire_unpaid: Option<bool>,
     exit_key: Option<String>,
     final_rent: Option<i64>,
@@ -239,29 +245,37 @@ fn at_step<T>(result: Result<T>, step: LeaseStep) -> std::result::Result<T, Leas
 
 pub async fn lease(State(pool): State<PgPool>, Form(mut f): Form<LeaseForm>) -> Result<Response> {
     let mut status = StatusCode::BAD_REQUEST;
-    let (message, step) = match save_lease(&pool, &f).await {
-        Ok(None) => return Ok(property_url(f.property_id, "leases").into_response()),
-        Ok(Some(period)) => (
-            format!(
-                "Impossible d’enregistrer ce bail : une location occupe déjà la période {}. Choisissez une période disponible ou renseignez la fin du bail précédent si le locataire est parti.",
-                period.label()
+    let (message, step) = if f.return_to_wizard == Some(true) {
+        status = StatusCode::OK;
+        f.exit_key = None;
+        f.retire_unpaid = None;
+        f.confirm_reconciliation = None;
+        (String::new(), LeaseStep::Dates)
+    } else {
+        match save_lease(&pool, &f).await {
+            Ok(None) => return Ok(property_url(f.property_id, "leases").into_response()),
+            Ok(Some(period)) => (
+                format!(
+                    "Impossible d’enregistrer ce bail : une location occupe déjà la période {}. Choisissez une période disponible ou renseignez la fin du bail précédent si le locataire est parti.",
+                    period.label()
+                ),
+                LeaseStep::Dates,
             ),
-            LeaseStep::Dates,
-        ),
-        Err(LeaseSaveError::Review(review)) => {
-            if !review.blocked && f.exit_key.is_none() {
-                status = StatusCode::OK;
+            Err(LeaseSaveError::Review(review)) => {
+                if !review.blocked && f.exit_key.is_none() {
+                    status = StatusCode::OK;
+                }
+                f.exit_review = Some(review);
+                (String::new(), LeaseStep::Dates)
             }
-            f.exit_review = Some(review);
-            (String::new(), LeaseStep::Dates)
-        }
-        Err(LeaseSaveError::Validation(AppError::Invalid(message), step))
-            if f.property_id > 0 && f.id >= 0 =>
-        {
-            (message.to_owned(), step)
-        }
-        Err(LeaseSaveError::Validation(error, _) | LeaseSaveError::Other(error)) => {
-            return Err(error);
+            Err(LeaseSaveError::Validation(AppError::Invalid(message), step))
+                if f.property_id > 0 && f.id >= 0 =>
+            {
+                (message.to_owned(), step)
+            }
+            Err(LeaseSaveError::Validation(error, _) | LeaseSaveError::Other(error)) => {
+                return Err(error);
+            }
         }
     };
     let id = f.property_id;
@@ -337,6 +351,17 @@ async fn save_lease(
         ));
     }
     let mut tx = pool.begin().await?;
+    let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
+        .fetch_one(&mut *tx)
+        .await?;
+    let departure = at_step(
+        termination::actual_date(&f.departure_on, start, end, today),
+        LeaseStep::Dates,
+    )?;
+    let keys_returned = at_step(
+        termination::actual_date(&f.keys_returned_on, start, end, today),
+        LeaseStep::Dates,
+    )?;
     sqlx::query("SELECT id FROM properties WHERE id=$1 FOR UPDATE")
         .bind(f.property_id)
         .fetch_one(&mut *tx)
@@ -416,11 +441,11 @@ async fn save_lease(
         at_step(terms.energy(&f.kind), LeaseStep::Dates)?;
     }
     let statement = if f.id == 0 {
-        "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,'') WHERE $12::bigint=0 RETURNING id"
+        "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address,departure_on,keys_returned_on)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,''),$14,$15 WHERE $12::bigint=0 RETURNING id"
     } else {
         termination::adjust(&mut tx, f, start, end).await?;
-        "UPDATE leases SET tenant_name=$2,tenant_email=$3,kind=$4,start_on=$5,end_on=$6,rent_cents=$7,charges_cents=$8,charge_type=$9,due_day=$10,deposit_cents=$11,tenant_postal_address=coalesce($13,tenant_postal_address)
+        "UPDATE leases SET tenant_name=$2,tenant_email=$3,kind=$4,start_on=$5,end_on=$6,rent_cents=$7,charges_cents=$8,charge_type=$9,due_day=$10,deposit_cents=$11,tenant_postal_address=coalesce($13,tenant_postal_address),departure_on=$14,keys_returned_on=$15
  WHERE property_id=$1 AND id=$12 RETURNING id"
     };
     let lease_id: i64 = sqlx::query_scalar(statement)
@@ -437,6 +462,8 @@ async fn save_lease(
         .bind(deposit)
         .bind(f.id)
         .bind(tenant_postal_address)
+        .bind(departure)
+        .bind(keys_returned)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(LeaseSaveError::Validation(
@@ -532,6 +559,9 @@ struct Lease {
     kind: String,
     start_on: String,
     end_on: String,
+    departure_on: String,
+    keys_returned_on: String,
+    reconciliation_required: bool,
     rent_cents: i64,
     charges_cents: i64,
     charge_type: String,
@@ -553,6 +583,7 @@ struct Payment {
     receipt_eligible: bool,
     receipt_issued: bool,
     final_receipt_issued: bool,
+    reconciliation_required: bool,
 }
 #[derive(FromRow)]
 struct Pending {
@@ -593,6 +624,8 @@ impl Page {
             kind: edit.kind.clone(),
             start_on: edit.start_on.clone(),
             end_on: edit.end_on.clone(),
+            departure_on: edit.departure_on.clone(),
+            keys_returned_on: edit.keys_returned_on.clone(),
             rent: if edit.id > 0 {
                 self.money(edit.rent_cents)
             } else {
@@ -851,7 +884,10 @@ async fn render_with_draft(
             "SELECT id,CASE WHEN qualifying_share THEN 'yes' ELSE '' END qualifying_share,
              coalesce(advance_months::text,'') advance_months,coalesce(signed_on::text,'') signed_on,
              coalesce(energy_class,'') energy_class,tenant_name,coalesce(tenant_email,'') tenant_email,tenant_postal_address,coalesce(kind,'') kind,
-             start_on::text,coalesce(end_on::text,'') end_on,rent_cents,charges_cents,
+             start_on::text,coalesce(end_on::text,'') end_on,
+             coalesce(departure_on::text,'') departure_on,coalesce(keys_returned_on::text,'') keys_returned_on,
+             EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=leases.id AND d.reconciliation_required AND d.reconciliation_resolved_on IS NULL) reconciliation_required,
+             rent_cents,charges_cents,
              coalesce(charge_type,'') charge_type,coalesce(due_day::text,'') due_day,
              coalesce(replace((deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
              CASE WHEN start_on>current_date THEN 'À venir' WHEN end_on<current_date THEN 'Terminé'
@@ -1020,6 +1056,37 @@ pub struct PaymentForm {
     received_on: NaiveDate,
     amount: String,
 }
+#[derive(Deserialize)]
+pub struct ReconciliationForm {
+    resolved_on: NaiveDate,
+    note: String,
+}
+
+pub async fn confirm_reconciliation(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+    Form(f): Form<ReconciliationForm>,
+) -> Result<Redirect> {
+    let note = required(&f.note)?;
+    let saved: Option<i64> = sqlx::query_scalar(
+        "UPDATE rent_dues SET reconciliation_resolved_on=$2,reconciliation_note=$3
+         WHERE id=$1 AND reconciliation_required AND reconciliation_resolved_on IS NULL
+           AND $2<=current_date AND EXISTS(SELECT FROM leases l WHERE l.id=rent_dues.lease_id
+               AND $2>=greatest(l.start_on,l.departure_on,l.keys_returned_on)) RETURNING id",
+    )
+    .bind(id)
+    .bind(f.resolved_on)
+    .bind(note)
+    .fetch_optional(&pool)
+    .await?;
+    if saved.is_none() {
+        return Err(AppError::Invalid(
+            "Vérifiez la date : cette régularisation est introuvable, non requise ou déjà enregistrée.",
+        ));
+    }
+    Ok(Redirect::to(&format!("/rent/{id}#reconciliation")))
+}
+
 pub async fn create_payment(
     State(pool): State<PgPool>,
     Form(f): Form<PaymentForm>,
