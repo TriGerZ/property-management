@@ -4,7 +4,7 @@
 {% else %}
 {% let selected=self.selected_window(l) %}
 <h2>{% if l.id==0 %}Nouveau bail{% else %}Modifier le bail{% endif %}</h2>
-<form id="wizard" class="panel form-panel" method="post" action="/leases" data-initial-step="{{ self.lease_step() }}">
+<form id="wizard" class="panel form-panel" method="post" action="/leases" data-initial-step="{{ self.lease_step() }}" data-today="{{ today }}">
 {% if !self.lease_error().is_empty() %}<div id="lease-error" class="lease-error" role="alert" tabindex="-1"><h3>Bail non enregistré</h3><p>{{ self.lease_error() }}</p><p>Vos informations ont été conservées. Corrigez la saisie puis réessayez.</p></div>{% endif %}
 <input type="hidden" name="property_id" value="{{ property.id }}"><input type="hidden" name="id" value="{{ l.id }}">
 <section><h3>1 / 3 · Locataires</h3>
@@ -36,8 +36,15 @@
 {% if availability.is_empty() %}<p>Aucune période disponible. Vérifiez les dates des locations existantes.</p>{% endif %}
 <div class="fields"><label>Début du bail<input type="date" name="start_on" value="{{ l.start_on }}" aria-describedby="lease-date-help" required></label>
 <label>Fin du bail<input type="date" name="end_on" value="{{ l.end_on }}" aria-describedby="lease-date-help"></label></div>
-{% if l.id==0 %}<label>Nature de la saisie<select name="archived"><option value="">Bail à contrôler</option><option value="yes" {% if l.archived=="yes" %}selected{% endif %}>Archive fidèle d’une location déjà terminée</option></select></label>{% endif %}
-{% if l.id>0 %}<p>Pour une fin de bail en cours de mois, indiquez le dernier jour dû, préavis compris. Vous pourrez vérifier le prorata avant de remplacer une échéance existante.</p>
+{% if l.id==0 %}
+<label>Nature de la saisie<select name="archived"><option value="">Bail à contrôler</option><option value="yes" {% if l.archived=="yes" %}selected{% endif %}>Archive fidèle d’une location déjà terminée</option></select></label>
+<label>Suivi financier<select name="tracking_mode" aria-describedby="tracking-help"><option value="">Par défaut / à préciser pour un bail ancien</option><option value="start" {% if l.tracking_mode=="start" %}selected{% endif %}>Depuis le début du bail, loyers passés inclus</option><option value="date" {% if l.tracking_mode=="date" %}selected{% endif %}>À partir d’une date choisie</option></select></label>
+<label>Premier jour à suivre (si choisi)<input type="date" name="tracking_start_on" value="{{ l.tracking_start_on }}" aria-describedby="tracking-help"></label>
+<p id="tracking-help">Un bail commencé avant ce mois nécessite un choix explicite : suivre depuis son début ou à partir d’une date. Une archive sans choix ne génère aucun loyer. Les périodes antérieures au suivi restent inconnues, ni payées ni impayées.</p>
+{% endif %}
+{% if l.id>0 %}
+<p>{% if edit.financial_tracking %}Suivi financier depuis le {{ self.date_label(edit.tracking_start_on) }}.{% else %}Archive sans suivi financier : historique des paiements inconnu.{% endif %}</p>
+<p>Pour une fin de bail en cours de mois, indiquez le dernier jour dû, préavis compris. Vous pourrez vérifier le prorata avant de remplacer une échéance existante.</p>
 <p>Les coordonnées modifiées s’appliqueront aux nouvelles échéances. Les échéances existantes conservent leurs coordonnées.</p>{% endif %}
 <p>Pour tout mois incomplet, précisez ensuite les montants dans Loyers.</p></section>
 <section><h3>3 / 3 · Conditions financières</h3>
