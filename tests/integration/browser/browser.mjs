@@ -328,10 +328,65 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
   }
 }
 
+async function exerciseListNavigation(browser) {
+  const name = "Érable & Cie fictive";
+  const property = await createProperty(name);
+  const context = await browser.newContext({ viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const post = async (path, form) => {
+    const response = await page.request.post(new URL(path, base).href, { form, headers: { Origin: base.origin }, maxRedirects: 0 });
+    assert.equal(response.status(), 303, path);
+  };
+  try {
+    await post("/leases", { id: "0", property_id: property, tenant_name: "Locataire fictif navigation", tenant_email: "",
+      kind: "empty", start_on: "2024-01-01", end_on: "2024-12-31", tracking_mode: "start", rent: "100", charges: "20", charge_type: "provisions", due_day: "5", deposit: "100" });
+    await page.goto(new URL("/rent", base).href);
+    assert.notEqual(await page.locator('[name="month"]').inputValue(), "");
+    await page.goto(new URL(`/rent?month=&property=${property}&filter=late`, base).href);
+    const rows = page.locator(".rent-table tbody tr");
+    assert.equal(await rows.count(), 10);
+    assert.match(await page.locator(".pagination").textContent(), /sur 12/);
+    const first = await rows.evaluateAll(items => items.map(item => item.id.replace("due-", "")));
+    await checkAccessibility(page, "320px rent pagination");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+    await page.getByRole("link", { name: "Suivant" }).click();
+    assert.equal(await rows.count(), 2);
+    assert.equal(new URL(page.url()).searchParams.get("property"), property);
+    assert.equal(new URL(page.url()).searchParams.get("filter"), "late");
+    assert.equal(new URL(page.url()).searchParams.get("month"), "");
+    const second = await rows.evaluateAll(items => items.map(item => item.id.replace("due-", "")));
+    assert.equal(new Set([...first, ...second]).size, 12);
+    await page.locator(".mobile-records").getByRole("link", { name: "Détail des paiements" }).first().click();
+    await page.getByRole("link", { name: "← Retour aux loyers" }).click();
+    assert.equal(new URL(page.url()).searchParams.get("page"), "2");
+    for (const id of [...first, ...second]) {
+      await post("/payments", { due_id: id, amount: "120", received_on: "2024-12-31", external_reference: `NAV-${property}-${id}` });
+      await post(`/receipts/${id}`, {});
+    }
+    await page.goto(new URL(`/documents?property=${property}&document_type=quittance&search=${encodeURIComponent("Érable & Cie")}`, base).href);
+    assert.equal(await page.locator(".document-row").count(), 10);
+    assert.match(await page.locator(".pagination").textContent(), /sur 12/);
+    await checkAccessibility(page, "320px document pagination");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+    await page.getByRole("link", { name: "Suivant" }).click();
+    assert.equal(await page.locator(".document-row").count(), 2);
+    assert.equal(await page.locator('[name="search"]').inputValue(), "Érable & Cie");
+    assert.equal(await page.locator('[name="document_type"]').inputValue(), "quittance");
+    const noJs = await browser.newContext({ javaScriptEnabled: false });
+    try {
+      const fallback = await noJs.newPage();
+      await fallback.goto(new URL(`/documents?property=${property}&document_type=quittance`, base).href);
+      await fallback.getByRole("link", { name: "Suivant" }).click();
+      assert.equal(await fallback.locator(".document-row").count(), 2);
+    } finally { await noJs.close(); }
+  } finally { await context.close(); }
+}
+
 const browser = await chromium.launch();
 try {
   await exerciseWizard(browser, "bureau", { width: 1280, height: 900 }, false);
   await exerciseWizard(browser, "mobile", { width: 390, height: 844 }, true);
+  await exerciseListNavigation(browser);
 } finally {
   await browser.close();
 }

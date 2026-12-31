@@ -6,7 +6,7 @@
 <p>Logement · {{ i.rental_address }}</p></details>
 {% endif %}
 {% if let Some(i) = review.draft %}
-<section class="panel form-panel">
+<section id="identity-review" class="panel form-panel">
   <h2>Vérifier les coordonnées historiques</h2>
   <p>Les données proposées peuvent être incomplètes ou avoir changé. Vérifiez le bail et les reçus existants. La confirmation fixe les coordonnées de cette échéance pour les prochains documents.</p>
   <form action="/rent/{{ d.id }}/identity" method="post">

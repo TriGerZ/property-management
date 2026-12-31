@@ -1,0 +1,433 @@
+//! Bounded list navigation and cross-period dashboard actions.
+
+use super::{Due, Page, Payment};
+use chrono::{Datelike, NaiveDate};
+use std::collections::BTreeSet;
+
+const PAGE_SIZE: usize = 10;
+
+#[derive(Default)]
+pub(super) struct Pagination {
+    pub(super) total: usize,
+    pub(super) current: usize,
+    pub(super) pages: usize,
+    pub(super) first: usize,
+    pub(super) last: usize,
+}
+
+impl Pagination {
+    fn new(total: usize, page: usize) -> Self {
+        let pages = total.div_ceil(PAGE_SIZE).max(1);
+        let current = page.clamp(1, pages);
+        let first = if total == 0 {
+            0
+        } else {
+            (current - 1) * PAGE_SIZE + 1
+        };
+        let last = (current * PAGE_SIZE).min(total);
+        Self {
+            total,
+            current,
+            pages,
+            first,
+            last,
+        }
+    }
+
+    fn range(&self) -> std::ops::Range<usize> {
+        self.first.saturating_sub(1)..self.last
+    }
+
+    pub(super) fn previous(&self) -> usize {
+        self.current.saturating_sub(1)
+    }
+
+    pub(super) fn next(&self) -> usize {
+        (self.current + 1).min(self.pages)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Browse {
+    pub(super) property_id: i64,
+    pub(super) search: String,
+    pub(super) document_type: String,
+    pub(super) pagination: Pagination,
+    pub(super) identity_pending: BTreeSet<i64>,
+    pub(super) back_url: String,
+    pub(super) show_pending: bool,
+}
+
+// Encode user input in relative query strings; never accept an arbitrary return URL.
+fn encode(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut encoded = String::new();
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(b));
+        } else {
+            let _ = write!(encoded, "%{b:02X}");
+        }
+    }
+    encoded
+}
+
+pub(super) fn rent_query(month: &str, filter: &str, property: i64, page: usize) -> String {
+    format!(
+        "month={}&filter={}&property={}&page={}",
+        encode(month),
+        encode(filter),
+        property,
+        page
+    )
+}
+
+fn documents_query(month: &str, kind: &str, property: i64, search: &str, page: usize) -> String {
+    format!(
+        "month={}&document_type={}&property={}&search={}&page={}",
+        encode(month),
+        encode(kind),
+        property,
+        encode(search),
+        page
+    )
+}
+
+pub(super) fn paginate_rents(dues: &mut Vec<Due>, page: usize) -> Pagination {
+    let pagination = Pagination::new(dues.len(), page);
+    *dues = dues.drain(pagination.range()).collect();
+    pagination
+}
+
+// Keep one page budget across receipts and quittances, not one full page per type.
+pub(super) fn paginate_documents(
+    dues: &mut Vec<Due>,
+    receipts: &mut Vec<Payment>,
+    month: Option<NaiveDate>,
+    kind: &str,
+    search: &str,
+    page: usize,
+) -> Pagination {
+    let search = search.to_lowercase();
+    let matches = |period: NaiveDate, property: &str, tenant: &str| {
+        month.is_none_or(|m| period.with_day(1) == Some(m))
+            && (search.is_empty()
+                || property.to_lowercase().contains(&search)
+                || tenant.to_lowercase().contains(&search))
+    };
+    dues.retain(|d| kind != "receipt" && matches(d.period_start, &d.label, &d.tenant_name));
+    receipts.retain(|d| kind != "quittance" && matches(d.period_start, &d.label, &d.tenant_name));
+    let mut keys: Vec<_> = dues
+        .iter()
+        .map(|d| (d.period_start, false, d.id))
+        .chain(
+            receipts
+                .iter()
+                .map(|d| (d.period_start, true, d.payment_id)),
+        )
+        .collect();
+    keys.sort_unstable_by_key(|key| std::cmp::Reverse(*key));
+    let pagination = Pagination::new(keys.len(), page);
+    let visible: BTreeSet<_> = keys[pagination.range()]
+        .iter()
+        .map(|(_, partial, id)| (*partial, *id))
+        .collect();
+    dues.retain(|d| visible.contains(&(false, d.id)));
+    receipts.retain(|d| visible.contains(&(true, d.payment_id)));
+    pagination
+}
+
+pub(super) struct Task {
+    rank: u8,
+    day: NaiveDate,
+    pub(super) title: String,
+    pub(super) detail: String,
+    pub(super) href: String,
+    pub(super) label: &'static str,
+    pub(super) symbol: &'static str,
+}
+
+impl Task {
+    fn new(
+        rank: u8,
+        day: NaiveDate,
+        title: String,
+        detail: String,
+        href: String,
+        label: &'static str,
+        symbol: &'static str,
+    ) -> Self {
+        Self {
+            rank,
+            day,
+            title,
+            detail,
+            href,
+            label,
+            symbol,
+        }
+    }
+
+    fn urgent(&self) -> bool {
+        self.rank <= 2
+    }
+
+    pub(super) fn secondary(&self) -> bool {
+        self.rank >= 6
+    }
+
+    pub(super) fn tone(&self) -> &'static str {
+        if self.rank == 0 {
+            "urgent"
+        } else if self.rank >= 3 {
+            "action"
+        } else {
+            ""
+        }
+    }
+}
+
+impl Page {
+    pub(super) fn list_path(&self) -> String {
+        if self.section == "documents" {
+            if self.property.id > 0 {
+                format!("/properties/{}/documents", self.property.id)
+            } else {
+                "/documents".into()
+            }
+        } else {
+            self.rent_path()
+        }
+    }
+
+    pub(super) fn page_url(&self, page: impl std::borrow::Borrow<usize>) -> String {
+        let page = *page.borrow();
+        let query = if self.section == "documents" {
+            documents_query(
+                &self.month_filter,
+                &self.browse.document_type,
+                self.browse.property_id,
+                &self.browse.search,
+                page,
+            )
+        } else {
+            rent_query(
+                &self.month_filter,
+                &self.filter,
+                self.browse.property_id,
+                page,
+            )
+        };
+        format!("{}?{query}", self.list_path())
+    }
+
+    pub(super) fn period_url(&self, month: &str) -> String {
+        format!(
+            "{}?{}",
+            self.rent_path(),
+            rent_query(month, &self.filter, self.browse.property_id, 1)
+        )
+    }
+
+    pub(super) fn current_period_url(&self) -> String {
+        self.period_url(&self.today.format("%Y-%m").to_string())
+    }
+
+    pub(super) fn current_period_selected(&self) -> bool {
+        self.month_filter == self.today.format("%Y-%m").to_string()
+    }
+
+    pub(super) fn identity_required(&self, due: impl std::borrow::Borrow<i64>) -> bool {
+        self.browse.identity_pending.contains(due.borrow())
+    }
+
+    pub(super) fn due_url(&self, id: impl std::borrow::Borrow<i64>, anchor: &str) -> String {
+        let id = id.borrow();
+        if self.section != "rent" {
+            return format!("/rent/{id}{anchor}");
+        }
+        let from = if self.property.id > 0 {
+            "property"
+        } else {
+            "rent"
+        };
+        format!(
+            "/rent/{id}?from={from}&{}{anchor}",
+            rent_query(
+                &self.month_filter,
+                &self.filter,
+                self.browse.property_id,
+                self.browse.pagination.current.max(1)
+            )
+        )
+    }
+
+    pub(super) fn back_url(&self) -> &str {
+        if self.browse.back_url.is_empty() {
+            "/rent"
+        } else {
+            &self.browse.back_url
+        }
+    }
+
+    pub(super) fn action_items(&self) -> Vec<Task> {
+        let mut actions = Vec::new();
+        let today = self.today;
+        let mut identity_tasks = BTreeSet::new();
+        if self.profile.name.is_empty() {
+            actions.push(Task::new(
+                0,
+                today,
+                "Configurer le bailleur".into(),
+                "Renseignez les coordonnées pour créer vos biens.".into(),
+                "/settings".into(),
+                "Configurer",
+                "!",
+            ));
+        } else if self.properties.is_empty() {
+            actions.push(Task::new(
+                0,
+                today,
+                "Ajouter votre premier bien".into(),
+                "Créez un bien pour commencer.".into(),
+                "/properties/new".into(),
+                "Ajouter un bien",
+                "+",
+            ));
+        }
+        for d in &self.tasks {
+            let period = format!("{} · {}", d.tenant_name, d.period_start.format("%m/%Y"));
+            let (rank, title, detail, anchor, label, symbol) = if d.balance() > 0 {
+                (
+                    0,
+                    format!("Loyer en retard · {}", d.label),
+                    format!(
+                        "{period} · {} € restant à recevoir",
+                        self.display_money(d.balance())
+                    ),
+                    "#payment-form",
+                    "Enregistrer un paiement",
+                    "!",
+                )
+            } else if d.balance() < 0 {
+                (
+                    1,
+                    format!("Trop-perçu à vérifier · {}", d.label),
+                    format!("{period} · {} €", self.display_money(-d.balance())),
+                    "",
+                    "Contrôler",
+                    "!",
+                )
+            } else if d.issued {
+                (
+                    2,
+                    format!("Quittance à remettre · {}", d.label),
+                    format!("{period} · Paiement intégral confirmé"),
+                    "#delivery",
+                    "Suivre la remise",
+                    "▤",
+                )
+            } else if self.identity_required(d.id) {
+                identity_tasks.insert(d.id);
+                (
+                    3,
+                    format!("Coordonnées à vérifier · {}", d.label),
+                    format!("{period} · Quittance à générer"),
+                    "#identity-review",
+                    "Vérifier les coordonnées",
+                    "▤",
+                )
+            } else {
+                (
+                    4,
+                    format!("Quittance à générer · {}", d.label),
+                    format!("{period} · Paiement intégral confirmé"),
+                    "#receipt-action",
+                    "Générer la quittance",
+                    "▤",
+                )
+            };
+            actions.push(Task::new(
+                rank,
+                d.due_on,
+                title,
+                detail,
+                self.due_url(d.id, anchor),
+                label,
+                symbol,
+            ));
+        }
+        if !self.pending.is_empty() {
+            actions.push(Task::new(
+                1,
+                self.pending[0].period_start,
+                "Périodes à confirmer".into(),
+                format!(
+                    "{} mois incomplet(s) · montants à vérifier",
+                    self.pending.len()
+                ),
+                "/rent?pending=1#pending".into(),
+                "Vérifier",
+                "!",
+            ));
+        }
+        if self.unscheduled > 0 {
+            actions.push(Task::new(
+                1,
+                today,
+                "Baux à compléter".into(),
+                format!("{} bail(s) sans jour d’échéance", self.unscheduled),
+                "/properties".into(),
+                "Vérifier",
+                "!",
+            ));
+        }
+        for tx in &self.partial_receipt_tasks {
+            let needs_identity = self.identity_required(tx.due_id);
+            if needs_identity && !identity_tasks.insert(tx.due_id) {
+                continue;
+            }
+            let detail = format!(
+                "{} · {} € reçus le {}",
+                tx.tenant_name,
+                self.display_money(tx.amount_cents),
+                tx.received_on.format("%d/%m/%Y")
+            );
+            let (title, href, label) = if needs_identity {
+                (
+                    format!("Coordonnées à vérifier · {}", tx.label),
+                    format!("/rent/{}#identity-review", tx.due_id),
+                    "Vérifier les coordonnées",
+                )
+            } else {
+                (
+                    format!("Reçu à générer · {}", tx.label),
+                    format!("/rent/{}#payment-{}", tx.due_id, tx.payment_id),
+                    "Générer le reçu",
+                )
+            };
+            actions.push(Task::new(3, tx.received_on, title, detail, href, label, "▤"));
+        }
+        for p in &self.properties {
+            if !p.occupied {
+                actions.push(Task::new(
+                    6,
+                    today,
+                    p.label.clone(),
+                    "Bien vacant".into(),
+                    format!("/properties/{}/leases", p.id),
+                    "Voir les locations",
+                    "⌂",
+                ));
+            }
+        }
+        actions.sort_by(|a, b| {
+            (a.rank, a.day, &a.title, &a.href).cmp(&(b.rank, b.day, &b.title, &b.href))
+        });
+        actions
+    }
+
+    pub(super) fn remaining_urgent(&self, tasks: &[Task]) -> usize {
+        tasks.iter().skip(3).filter(|task| task.urgent()).count()
+    }
+}

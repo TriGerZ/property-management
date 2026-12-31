@@ -43,8 +43,9 @@ curl --noproxy '*' -fsS --max-time 30 "$base/rent?filter=partial" -o "$tmp/parti
 grep -q 'Maison Azur' "$tmp/partial"
 curl --noproxy '*' -fsS --max-time 30 "$base/documents" -o "$tmp/documents"
 grep -q 'Télécharger la quittance' "$tmp/documents"
-grep -q 'Reçus de paiement partiel' "$tmp/documents"
-grep -q 'Remplacé par la quittance' "$tmp/documents"
+curl --noproxy '*' -fsS --max-time 30 "$base/documents?document_type=receipt" -o "$tmp/receipts"
+grep -q 'Reçus de paiement partiel' "$tmp/receipts"
+grep -q 'Remplacé par la quittance' "$tmp/receipts"
 
 id=$(sql "SELECT id FROM properties WHERE label='Les Amandiers'")
 curl --noproxy '*' -fsS --max-time 30 "$base/properties/$id/leases" -o "$tmp/leases"

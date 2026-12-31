@@ -18,6 +18,7 @@ mod availability;
 pub mod compliance;
 mod dues;
 mod http;
+mod navigation;
 mod termination;
 mod validation;
 
@@ -25,6 +26,7 @@ use availability::{OccupiedPeriod, Window, free_windows};
 use dues::{Due, RentSummary, summarize_dues};
 pub use http::{AppError, local_only};
 use http::{Result, pdf_download};
+use navigation::{Browse, paginate_documents, paginate_rents, rent_query};
 use validation::{
     bounded_text, cents, check_due, required, valid_charge_type, valid_rooms, valid_surface,
 };
@@ -737,6 +739,7 @@ struct Page {
     previous_month: String,
     next_month: String,
     filter: String,
+    browse: Browse,
 }
 use axum::extract::{OriginalUri, Query};
 #[derive(Default, Deserialize)]
@@ -745,6 +748,12 @@ pub struct PageQuery {
     month: Option<String>,
     filter: Option<String>,
     saved: Option<String>,
+    property: Option<i64>,
+    search: Option<String>,
+    document_type: Option<String>,
+    page: Option<usize>,
+    from: Option<String>,
+    pending: Option<u8>,
 }
 pub async fn detail(
     State(pool): State<PgPool>,
@@ -768,8 +777,12 @@ pub async fn detail(
     }
     render(pool, section, Some(id), None, q).await
 }
-pub async fn due_detail(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Html<String>> {
-    render(pool, "due", None, Some(id), PageQuery::default()).await
+pub async fn due_detail(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+    Query(q): Query<PageQuery>,
+) -> Result<Html<String>> {
+    render(pool, "due", None, Some(id), q).await
 }
 pub async fn page(
     State(pool): State<PgPool>,
@@ -800,18 +813,37 @@ async fn render_with_draft(
         sqlx::query_as("SELECT current_date,current_database()='portfolio_demo'")
             .fetch_one(&pool)
             .await?;
-    let month_filter = q.month.unwrap_or_default();
+    let month_filter = q.month.unwrap_or_else(|| {
+        if section == "rent" && id.is_none() {
+            today.format("%Y-%m").to_string()
+        } else {
+            String::new()
+        }
+    });
     let month_start = if month_filter.is_empty() {
         today.with_day(1).unwrap_or(today)
     } else {
         month_date(&month_filter).ok_or(AppError::Invalid("Choisissez un mois valide."))?
     };
     let filter = q.filter.unwrap_or_else(|| "all".into());
+    let selected_property = q.property.unwrap_or(0).max(0);
+    let scope = id.or(
+        (selected_property > 0 && matches!(section, "rent" | "documents"))
+            .then_some(selected_property),
+    );
+    let search = bounded_text(q.search.as_deref().unwrap_or_default(), 200)?.to_string();
+    let document_type = match q.document_type.as_deref() {
+        Some("receipt") => "receipt",
+        Some("quittance") => "quittance",
+        _ => "all",
+    }
+    .to_owned();
+    let page_number = q.page.unwrap_or(1);
     let profile = sqlx::query_as::<_, Profile>("SELECT * FROM landlord")
         .fetch_optional(&pool)
         .await?
         .unwrap_or_default();
-    let mut properties = if id.is_none() && !matches!(section, "" | "properties") {
+    let mut properties = if id.is_none() && !matches!(section, "" | "properties" | "rent" | "documents") {
         vec![]
     } else {
         sqlx::query_as::<_, Property>(
@@ -834,6 +866,9 @@ async fn render_with_draft(
     } else {
         Property::default()
     };
+    if id.is_none() && scope.is_some_and(|key| !properties.iter().any(|p| p.id == key)) {
+        return Err(AppError::Missing);
+    }
     let property_count = properties.len();
     let vacant = properties.iter().filter(|p| !p.occupied).count();
     let occupied = property_count - vacant;
@@ -904,7 +939,7 @@ async fn render_with_draft(
              coalesce(channel,'') channel FROM rent_ledger ledger LEFT JOIN receipt_requests ON due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
              AND (NOT $2 OR issued) AND ($3::bigint IS NULL OR id=$3) ORDER BY period_start DESC,id",
         )
-        .bind(id)
+        .bind(scope)
         .bind(section == "documents")
         .bind(due_id)
         .fetch_all(&pool)
@@ -923,12 +958,12 @@ async fn render_with_draft(
     } else {
         vec![]
     };
-    let partial_receipts = if section == "documents" {
+    let mut partial_receipts = if section == "documents" {
         sqlx::query_as::<_, Payment>(
             "SELECT * FROM payment_receipt_ledger WHERE receipt_issued
              AND ($1::bigint IS NULL OR property_id=$1) ORDER BY received_on DESC,payment_id DESC",
         )
-        .bind(id)
+        .bind(scope)
         .fetch_all(&pool)
         .await?
     } else {
@@ -957,6 +992,52 @@ async fn render_with_draft(
         &filter,
         &today,
     );
+    let identity_pending = if matches!(section, "" | "rent") {
+        sqlx::query_scalar("SELECT id FROM rent_dues WHERE NOT identity_confirmed AND cancelled_at IS NULL")
+            .fetch_all(&pool)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        Default::default()
+    };
+    let pagination = match section {
+        "rent" => paginate_rents(&mut dues, page_number),
+        "documents" => paginate_documents(
+            &mut dues,
+            &mut partial_receipts,
+            (!month_filter.is_empty()).then_some(month_start),
+            &document_type,
+            &search,
+            page_number,
+        ),
+        _ => Default::default(),
+    };
+    let back_url = if section == "due" {
+        match q.from.as_deref() {
+            Some("property") => format!(
+                "/properties/{}/rent?{}",
+                dues[0].property_id,
+                rent_query(&month_filter, &filter, 0, page_number)
+            ),
+            Some("rent") => format!(
+                "/rent?{}",
+                rent_query(&month_filter, &filter, selected_property, page_number)
+            ),
+            _ => "/rent".into(),
+        }
+    } else {
+        String::new()
+    };
+    let browse = Browse {
+        property_id: if id.is_some() { 0 } else { selected_property },
+        search,
+        document_type,
+        pagination,
+        identity_pending,
+        back_url,
+        show_pending: q.pending == Some(1) || pending.len() <= 2,
+    };
     let months = [
         "Janvier",
         "Février",
@@ -1009,6 +1090,7 @@ async fn render_with_draft(
             previous_month: adjacent_month(month_start, -1).format("%Y-%m").to_string(),
             next_month: adjacent_month(month_start, 1).format("%Y-%m").to_string(),
             filter,
+            browse,
         }
         .render()?,
     ))

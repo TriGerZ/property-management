@@ -189,7 +189,7 @@ get 200 '/properties/1/lease?edit=1'
 grep -Fq 'Toutes les dates' "$tmp/response"
 
 for _ in 1 2; do
-  request -fsS "$base/rent" > "$tmp/rent"
+  request -fsS "$base/rent?month=" > "$tmp/rent"
   grep -q '29/02/2024' "$tmp/rent"
   [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/rent" | wc -l) -eq 1 ]]
   [[ $(grep -o 'action="/partial"' "$tmp/rent" | wc -l) -eq 2 ]]
