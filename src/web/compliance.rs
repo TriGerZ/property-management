@@ -221,27 +221,13 @@ pub async fn save(
         }
     }
     // A previous actual repayment cannot silently become an obligation again.
-    let previous_repayment: Option<(String, String, String, String)> = sqlx::query_as(
+    let previous_repayment: Option<RecordedRepayment> = sqlx::query_as(
         "SELECT coalesce(facts->>'deposit_state',''),coalesce(facts->>'deposit_returned_on',''),coalesce(facts->>'deposit_returned_amount',''),coalesce(facts->>'deposit_reference','') FROM lease_reviews WHERE id=$1",
     )
     .bind(lease.revision)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((state, date, amount, reference)) = previous_repayment
-        && state == "returned"
-        && [
-            "deposit_state",
-            "deposit_returned_on",
-            "deposit_returned_amount",
-            "deposit_reference",
-        ]
-        .into_iter()
-        .zip([state, date, amount, reference])
-        .any(|(key, previous)| facts.get(key).map_or("", String::as_str) != previous)
-        && facts
-            .get("deposit_correction_reason")
-            .is_none_or(|v| v.trim().is_empty())
-    {
+    if repayment_correction_needs_reason(previous_repayment.as_ref(), &facts) {
         return Err(AppError::Invalid(
             "Une restitution a déjà été enregistrée. Indiquez le motif de la correction.",
         ));
@@ -436,7 +422,8 @@ impl Field {
             | "proof_ForwardingAddress"
             | "same"
             | "deductions"
-            | "deposit_state" => "leaving",
+            | "deposit_state"
+            | "deposit_correction_reason" => "leaving",
             "deposit_returned_on" | "deposit_returned_amount" | "deposit_reference" => {
                 "deposit_state"
             }
@@ -949,6 +936,26 @@ fn reported_deposit_balance(facts: &Facts) -> Result<Option<u64>> {
         .and_then(|(a, b)| deposit_balance(a, b, proof)))
 }
 
+type RecordedRepayment = (String, String, String, String);
+
+fn repayment_correction_needs_reason(previous: Option<&RecordedRepayment>, facts: &Facts) -> bool {
+    previous.is_some_and(|(state, date, amount, reference)| {
+        state == "returned"
+            && [
+                "deposit_state",
+                "deposit_returned_on",
+                "deposit_returned_amount",
+                "deposit_reference",
+            ]
+            .into_iter()
+            .zip([state, date, amount, reference])
+            .any(|(key, previous)| facts.get(key).map_or("", String::as_str) != previous.as_str())
+            && facts
+                .get("deposit_correction_reason")
+                .is_none_or(|v| v.trim().is_empty())
+    })
+}
+
 fn repayment_verified(
     facts: &Facts,
     keys: Option<NaiveDate>,
@@ -1009,24 +1016,33 @@ pub(super) async fn deposit_tasks(pool: &PgPool) -> Result<Vec<DepositTask>> {
     )
     .fetch_all(pool)
     .await?;
-    let mut tasks = Vec::new();
-    for row in candidates {
-        let facts: Facts = row.fact_keys.into_iter().zip(row.fact_values).collect();
-        if current_deposit_confirmation(&facts, row.keys_returned_on)
-            && let Some((deadline, balance)) =
-                deposit_basis(&facts, row.keys_returned_on, row.today)?
-            && balance > 0
+    Ok(candidates
+        .into_iter()
+        .filter_map(DepositCandidate::into_task)
+        .collect())
+}
+
+impl DepositCandidate {
+    fn into_task(self) -> Option<DepositTask> {
+        let facts: Facts = self.fact_keys.into_iter().zip(self.fact_values).collect();
+        if facts.get("deposit_state").is_none_or(|v| v != "pending")
+            || !current_deposit_confirmation(&facts, self.keys_returned_on)
         {
-            tasks.push(DepositTask {
-                id: row.id,
-                label: row.label,
-                tenant_name: row.tenant_name,
-                deadline,
-                balance,
-            });
+            return None;
         }
+        // A malformed or incomplete historic declaration must not prevent
+        // access to the rest of the global dashboard or assert a debt.
+        let (deadline, balance) = deposit_basis(&facts, self.keys_returned_on, self.today)
+            .ok()
+            .flatten()?;
+        (balance > 0).then_some(DepositTask {
+            id: self.id,
+            label: self.label,
+            tenant_name: self.tenant_name,
+            deadline,
+            balance,
+        })
     }
-    Ok(tasks)
 }
 
 fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
@@ -1106,7 +1122,7 @@ fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
         let basis = deposit_basis(facts, lease.keys_returned_on, lease.today)?;
         if let Some((deadline, balance)) = basis {
             s.note(format!(
-                "Solde du dépôt à restituer : {} €.",
+                "Solde du dépôt à restituer : {}.",
                 crate::receipt::money(balance as i64)
             ));
             if balance == 0 {
@@ -1122,7 +1138,7 @@ fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
                 )?
             {
                 s.note(format!(
-                    "Restitution intégrale déclarée effectuée le {} : {} € · Justificatif : {}. Aucun rappel de remboursement.",
+                    "Restitution intégrale déclarée effectuée le {} : {} · Justificatif : {}. Aucun rappel de remboursement.",
                     date(facts.get("deposit_returned_on").map_or("", String::as_str))?.map(|day| day.format("%d/%m/%Y").to_string()).unwrap_or_default(),
                     crate::receipt::money(balance as i64),
                     facts.get("deposit_reference").map_or("", String::as_str),
@@ -1146,7 +1162,7 @@ fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
         } else {
             if let Some(balance) = reported_deposit_balance(facts)? {
                 s.note(format!(
-                    "Solde du dépôt déclaré : {} €.",
+                    "Solde du dépôt déclaré : {}.",
                     crate::receipt::money(balance as i64)
                 ));
             }
@@ -1392,6 +1408,145 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    fn pending_deposit_facts() -> Facts {
+        Facts::from_iter(
+            [
+                ("same", "yes"),
+                ("received", "100"),
+                ("deductions", "0"),
+                ("deposit_state", "pending"),
+                ("deposit_keys", "2026-11-30"),
+            ]
+            .map(|(key, value)| (key.into(), value.into())),
+        )
+    }
+
+    #[test]
+    fn only_a_verified_current_positive_balance_becomes_a_global_task() {
+        let candidate = |facts: Facts, keys| {
+            let (fact_keys, fact_values) = facts.into_iter().unzip();
+            DepositCandidate {
+                id: 21,
+                label: "Bien fictif".into(),
+                tenant_name: "Locataire fictif".into(),
+                keys_returned_on: keys,
+                today: date("2026-12-31").unwrap().unwrap(),
+                fact_keys,
+                fact_values,
+            }
+            .into_task()
+        };
+        let keys = date("2026-11-30").unwrap();
+        let original = pending_deposit_facts();
+        let task = candidate(original.clone(), keys).unwrap();
+        assert_eq!(
+            (task.id, task.balance, task.deadline),
+            (21, 10000, date("2026-12-30").unwrap().unwrap())
+        );
+        assert!(candidate(original.clone(), None).is_none());
+        assert!(candidate(original.clone(), date("2026-11-29").unwrap()).is_none());
+        for (field, value) in [
+            ("deposit_state", "returned"),
+            ("deposit_state", ""),
+            ("deposit_keys", ""),
+            ("keys", "2026-11-29"),
+            ("same", ""),
+            ("received", ""),
+            ("received", "invalid"),
+            ("received", "0"),
+            ("deductions", ""),
+            ("deductions", "10"),
+        ] {
+            let mut altered = original.clone();
+            altered.insert(field.into(), value.into());
+            assert!(candidate(altered, keys).is_none(), "{field}={value}");
+        }
+        let mut future = original;
+        future.insert("deposit_keys".into(), "2027-01-01".into());
+        assert!(candidate(future, date("2027-01-01").unwrap()).is_none());
+    }
+
+    #[test]
+    fn review_surfaces_only_verified_deadlines_and_repayment_evidence() {
+        let mut facts = pending_deposit_facts();
+        let rendered = |facts: &Facts, keys| {
+            let mut lease = example_contract("empty");
+            lease.keys_returned_on = keys;
+            build(lease, facts).unwrap().render().unwrap()
+        };
+        let keys = date("2026-11-30").unwrap();
+        let html = rendered(&facts, keys);
+        assert!(html.contains("Solde déclaré restant dû"));
+        assert!(html.contains("30/12/2026"));
+        assert!(html.contains("Délai écoulé."));
+        facts.insert("same".into(), "no".into());
+        let html = rendered(&facts, keys);
+        assert!(html.contains("30/01/2027"));
+        assert!(!html.contains("Délai écoulé."));
+        facts.insert("keys".into(), "2026-11-29".into());
+        let html = rendered(&facts, keys);
+        assert!(html.contains("Ancienne date de remise dans un contrôle"));
+        assert!(html.contains("name=\"keys_resolution\""));
+        assert!(!html.contains("30/01/2027"));
+        facts.remove("keys");
+        let html = rendered(&facts, date("2026-11-29").unwrap());
+        assert!(html.contains("doit être confirmé à nouveau"));
+        assert!(!html.contains("Solde déclaré restant dû"));
+        facts.insert("deposit_state".into(), "returned".into());
+        facts.insert("deposit_returned_on".into(), "2026-12-10".into());
+        facts.insert("deposit_returned_amount".into(), "100".into());
+        facts.insert("deposit_reference".into(), "<virement fictif>".into());
+        facts.insert(
+            "deposit_correction_reason".into(),
+            "Correction vérifiée".into(),
+        );
+        let html = rendered(&facts, keys);
+        assert!(html.contains("Restitution intégrale déclarée effectuée le 10/12/2026"));
+        assert!(html.contains("Correction vérifiée"));
+        assert!(!html.contains("<virement fictif>"));
+        assert!(!html.contains("Solde déclaré restant dû"));
+        facts.insert("received".into(), "0".into());
+        let html = rendered(&facts, keys);
+        assert!(html.contains("Aucun solde à restituer"));
+        assert!(!html.contains("Solde déclaré restant dû"));
+    }
+
+    #[test]
+    fn a_previous_full_repayment_requires_a_new_reason_if_evidence_changes() {
+        let previous = (
+            "returned".into(),
+            "2026-12-10".into(),
+            "100".into(),
+            "Référence".into(),
+        );
+        let mut facts = Facts::from_iter(
+            [
+                ("deposit_state", "returned"),
+                ("deposit_returned_on", "2026-12-10"),
+                ("deposit_returned_amount", "100"),
+                ("deposit_reference", "Référence"),
+            ]
+            .map(|(key, value)| (key.into(), value.into())),
+        );
+        assert!(!repayment_correction_needs_reason(None, &facts));
+        assert!(!repayment_correction_needs_reason(Some(&previous), &facts));
+        facts.insert("deposit_returned_amount".into(), "90".into());
+        assert!(repayment_correction_needs_reason(Some(&previous), &facts));
+        facts.insert("deposit_state".into(), "pending".into());
+        assert!(repayment_correction_needs_reason(Some(&previous), &facts));
+        facts.insert("deposit_correction_reason".into(), " ".into());
+        assert!(repayment_correction_needs_reason(Some(&previous), &facts));
+        facts.insert(
+            "deposit_correction_reason".into(),
+            "Correction vérifiée".into(),
+        );
+        assert!(!repayment_correction_needs_reason(Some(&previous), &facts));
+        normalize_conditions(&mut facts, true);
+        assert!(!facts.contains_key("deposit_returned_on"));
+        assert!(!facts.contains_key("deposit_reference"));
+        assert!(!facts.contains_key("deposit_returned_amount"));
     }
 
     #[test]

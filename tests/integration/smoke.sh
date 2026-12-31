@@ -851,6 +851,7 @@ post 303 /partial "$proposal_form"
 [[ $(sql "SELECT rent_cents+charges_cents FROM rent_dues WHERE lease_id=$proposal_lease AND cancelled_at IS NULL") == 11000 ]]
 echo 'Explicit proposal confirmation and stale amendment protection passed.'
 
+trap 'printf "Corrective history/deposit regression failed at line %s\n" "$LINENO" >&2' ERR
 # Cancelled dues retain original input and complete financial revision chains
 # in a separate read-only lease archive, never in the current claims ledger.
 post 303 /properties 'id=0&label=Audit+history&address=Audit+history+address&kind=Studio&rooms=1&surface=30&ownership=personal'

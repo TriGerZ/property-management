@@ -130,3 +130,97 @@ pub async fn history(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<
         .render()?,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retired_history_exposes_initial_credit_and_immutable_revisions_without_forms() {
+        let day = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let page = HistoryPage {
+            lease: LeaseHistory {
+                property_id: 1,
+                tenant_name: "Locataire fictif".into(),
+                property_label: "Bien fictif".into(),
+            },
+            periods: vec![Period {
+                id: 42,
+                tenant_name: "Locataire <fictif>".into(),
+                period_start: day,
+                period_end: day.succ_opt().unwrap(),
+                due_on: day,
+                cancelled_on: day.succ_opt().unwrap(),
+                rent_cents: 5000,
+                charges_cents: 1000,
+                issued: true,
+            }],
+            payments: vec![
+                OriginalPayment {
+                    due_id: 42,
+                    id: 7,
+                    original_due: 42,
+                    received_on: day,
+                    amount_cents: 5000,
+                    external_reference: "Original <fictif>".into(),
+                    issued: true,
+                },
+                OriginalPayment {
+                    due_id: 99,
+                    id: 8,
+                    original_due: 99,
+                    received_on: day,
+                    amount_cents: 2500,
+                    external_reference: "Unrelated allocation".into(),
+                    issued: false,
+                },
+            ],
+            revisions: vec![
+                Revision {
+                    payment_id: 7,
+                    from_due: 42,
+                    due_id: 43,
+                    amount_cents: 5000,
+                    received_on: day,
+                    kind: "transfer".into(),
+                    reason: "Wrong allocation".into(),
+                    changed_on: day,
+                    refund_on: None,
+                    refund_cents: None,
+                },
+                Revision {
+                    payment_id: 7,
+                    from_due: 43,
+                    due_id: 43,
+                    amount_cents: 0,
+                    received_on: day,
+                    kind: "refund".into(),
+                    reason: "Actual repayment".into(),
+                    changed_on: day,
+                    refund_on: Some(day),
+                    refund_cents: Some(5000),
+                },
+            ],
+        };
+        let html = page.render().unwrap();
+        for expected in [
+            "Archives en lecture seule",
+            "Original ",
+            "Wrong allocation",
+            "Actual repayment",
+            "Remboursement réel déclaré",
+            "50,00 € remboursés",
+            "href=\"/receipts/42\"",
+            "href=\"/payment-receipts/7\"",
+        ] {
+            assert!(html.contains(expected), "{expected}");
+        }
+        for absent in [
+            "Unrelated allocation",
+            "method=\"post\"",
+            "Original <fictif>",
+        ] {
+            assert!(!html.contains(absent), "{absent}");
+        }
+    }
+}

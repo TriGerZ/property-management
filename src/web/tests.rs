@@ -1845,3 +1845,32 @@ fn global_tasks_distinguish_held_periods_and_actual_document_delivery() {
     );
     assert!(!actions.iter().any(|a| a.href == "/rent/50#payment-form"));
 }
+
+#[test]
+fn pending_deposit_task_is_global_and_never_reported_as_a_rent_claim() {
+    let mut page = example_page();
+    let before = page.action_items().len();
+    let deadline = page.today.pred_opt().unwrap();
+    page.deposit_tasks.push(compliance::DepositTask {
+        id: 123,
+        label: "Bien de test".into(),
+        tenant_name: "Locataire fictif".into(),
+        deadline,
+        balance: 12345,
+    });
+    let actions = page.action_items();
+    assert_eq!(actions.len(), before + 1);
+    let task = actions
+        .iter()
+        .find(|task| task.href == "/leases/123/review#review-group-6")
+        .unwrap();
+    assert_eq!(task.label, "Suivre la restitution");
+    assert!(task.detail.contains("123,45 €"));
+    assert!(task.title.contains("Dépôt à restituer"));
+    page.month_filter = "2024-01".into();
+    assert!(
+        page.action_items()
+            .iter()
+            .any(|task| task.href == "/leases/123/review#review-group-6")
+    );
+}
