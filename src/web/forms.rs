@@ -29,6 +29,17 @@ pub(super) struct Draft {
     values: BTreeMap<String, String>,
 }
 impl Draft {
+    #[cfg(test)]
+    pub(super) fn test_reconciliation(id: i64) -> Self {
+        Target::Reconciliation(id).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("resolved_on".into(), "2024-01-01".into()),
+                ("note".into(), "FICTIVE NOTE".into()),
+            ]),
+        )
+    }
+
     pub fn active(&self) -> bool {
         !self.message.is_empty()
     }
@@ -89,6 +100,7 @@ enum Target {
     Correction(i64),
     Identity(i64),
     Request(i64),
+    Reconciliation(i64),
     Receipt(i64),
     PaymentReceipt(i64),
 }
@@ -113,6 +125,7 @@ impl Target {
             ["", "payments", n, "corrections"] => Some(Self::Correction(id(n)?)),
             ["", "rent", n, "identity"] => Some(Self::Identity(id(n)?)),
             ["", "rent", n, "request"] => Some(Self::Request(id(n)?)),
+            ["", "rent", n, "reconciliation"] => Some(Self::Reconciliation(id(n)?)),
             ["", "receipts", n] => Some(Self::Receipt(id(n)?)),
             ["", "payment-receipts", n] => Some(Self::PaymentReceipt(id(n)?)),
             _ => None,
@@ -152,6 +165,7 @@ impl Target {
             Self::Correction(n) => ("correction", n, rent_path(numeric("due_id").unwrap_or(0))),
             Self::Identity(n) => ("identity", n, rent_path(n)),
             Self::Request(n) => ("request", n, rent_path(n)),
+            Self::Reconciliation(n) => ("reconciliation", n, rent_path(n)),
             Self::Receipt(n) => ("receipt", n, rent_path(n)),
             Self::PaymentReceipt(n) => ("payment_receipt", n, "/rent".into()),
         };
@@ -178,7 +192,11 @@ impl Target {
         };
         let property = (section == "edit").then_some(draft.id);
         let due_id = match self {
-            Self::Payment | Self::Identity(_) | Self::Request(_) | Self::Receipt(_) => {
+            Self::Payment
+            | Self::Identity(_)
+            | Self::Request(_)
+            | Self::Reconciliation(_)
+            | Self::Receipt(_) => {
                 Some(draft.id)
             }
             Self::Correction(_) => draft
@@ -331,5 +349,6 @@ mod tests {
         assert!(Target::parse("/leases/3/review").is_some());
         assert!(Target::parse("/leases/0/review").is_none());
         assert!(Target::parse("/leases").is_none());
+        assert!(Target::parse("/rent/12/reconciliation").is_some());
     }
 }

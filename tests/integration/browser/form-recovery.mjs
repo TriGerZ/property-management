@@ -35,7 +35,7 @@ export async function checkFormRecovery(browser, base, checkAccessibility) {
     const propertyId = /\/properties\/(\d+)\/overview$/.exec(page.url())[1];
     const seeded = await page.request.post(new URL("/leases", base).href, {
       form: { property_id: propertyId, id: "0", tenant_name: "Locataire fictif reprise", tenant_email: "",
-        start_on: "2024-01-15", end_on: "2024-01-31", kind: "empty", rent: "700",
+        start_on: "2024-01-15", end_on: "2024-01-31", tracking_mode: "start", kind: "empty", rent: "700",
         charges: "25", charge_type: "provisions", due_day: "5", deposit: "0" },
       headers: { Origin: base.origin },
       maxRedirects: 0,

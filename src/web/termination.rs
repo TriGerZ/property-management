@@ -14,11 +14,12 @@ pub(super) struct Period {
     pub charge_type: Option<String>,
     pub paid: i64,
     pub archived: bool,
+    pub requested: bool,
 }
 
 impl Period {
     pub(super) fn protected(&self) -> bool {
-        self.paid > 0 || self.archived
+        self.paid > 0 || self.archived || self.requested
     }
 }
 
@@ -27,6 +28,7 @@ pub(super) struct Review {
     pub periods: Vec<Period>,
     pub key: String,
     pub blocked: bool,
+    pub can_record_departure: bool,
     pub replacement: Option<Replacement>,
 }
 
@@ -51,6 +53,26 @@ fn invalid(message: &'static str) -> LeaseSaveError {
     LeaseSaveError::Validation(AppError::Invalid(message), LeaseStep::Dates)
 }
 
+pub(super) fn actual_date(
+    value: &str,
+    start: NaiveDate,
+    end: Option<NaiveDate>,
+    today: NaiveDate,
+) -> Result<Option<NaiveDate>, AppError> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let day: NaiveDate = value
+        .parse()
+        .map_err(|_| AppError::Invalid("Date de départ ou de remise des clés invalide."))?;
+    if day < start || day > today || end.is_none_or(|last| day > last) {
+        return Err(AppError::Invalid(
+            "Le départ effectif et la remise des clés doivent être passés ou aujourd’hui, entre le début et le dernier jour dû. Vérifiez le dernier jour dû.",
+        ));
+    }
+    Ok(Some(day))
+}
+
 impl Review {
     fn new(
         periods: Vec<Period>,
@@ -65,7 +87,10 @@ impl Review {
         );
         let mut replacement = None;
         for d in &periods {
-            key.push_str(&format!("-{}", d.id));
+            key.push_str(&format!(
+                "-{}-{}-{}-{}",
+                d.id, d.paid, d.archived, d.requested
+            ));
             if let Some(last) = end
                 && d.period_start <= last
                 && last < d.period_end
@@ -88,7 +113,14 @@ impl Review {
                 let month_days = d.period_end.day();
                 let rent = prorate(d.rent_cents, days, month_days);
                 let charges = prorate(d.charges_cents, days, month_days);
-                check_due(rent, charges).map_err(|_| invalid("Montant du prorata à vérifier."))?;
+                if check_due(rent, charges).is_err() {
+                    if blocked {
+                        // An unrepresentable estimate must not block recording
+                        // the factual departure. No automatic claim is made.
+                        continue;
+                    }
+                    return Err(invalid("Montant du prorata à vérifier."));
+                }
                 replacement = Some(Replacement {
                     original: d.clone(),
                     end: last,
@@ -103,6 +135,7 @@ impl Review {
             periods,
             key,
             blocked,
+            can_record_departure: false,
             replacement,
         })
     }
@@ -125,13 +158,23 @@ pub(super) async fn adjust(
     start: NaiveDate,
     end: Option<NaiveDate>,
 ) -> Result<(), LeaseSaveError> {
-    let version: String = sqlx::query_scalar(
-        "SELECT xmin::text FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
+    let (version, previous_start, previous_end, held): (String, NaiveDate, Option<NaiveDate>, bool) = sqlx::query_as(
+        "SELECT xmin::text,start_on,end_on, EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=leases.id AND d.reconciliation_required) FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
     )
     .bind(f.id)
     .bind(f.property_id)
     .fetch_one(&mut *db)
     .await?;
+    // A held period is an outstanding obligation to review, not a basis for a
+    // second departure or reopening. Contact edits may still be saved.
+    if held {
+        if start != previous_start || end != previous_end || f.exit_key.is_some() {
+            return Err(invalid(
+                "Départ déjà enregistré : les échéances historiques restent protégées même après régularisation hors application. Cette version ne permet pas de modifier à nouveau les dates.",
+            ));
+        }
+        return Ok(());
+    }
     // Inspect allocations in a fresh statement after any concurrent writers finish.
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM rent_dues WHERE lease_id=$1 AND cancelled_at IS NULL
@@ -153,14 +196,32 @@ pub(super) async fn adjust(
     let periods = sqlx::query_as(
         "SELECT d.*,l.paid,l.issued OR EXISTS(
              SELECT FROM payment_receipt_ledger WHERE due_id=d.id AND receipt_issued
-         ) AS archived
+         ) AS archived,
+         EXISTS(SELECT FROM receipt_requests rr WHERE rr.due_id=d.id AND rr.requested_on IS NOT NULL) AS requested
          FROM rent_dues d JOIN rent_ledger l ON l.id=d.id
          WHERE d.id=ANY($1) ORDER BY d.period_start,d.id",
     )
     .bind(&ids)
     .fetch_all(&mut *db)
     .await?;
-    let review = Review::new(periods, start, end, &version)?;
+    let mut review = Review::new(periods, start, end, &version)?;
+    review.can_record_departure = review.blocked
+        && start == previous_start
+        && end.is_some_and(|last| previous_end.is_none_or(|old| last < old));
+    if review.can_record_departure
+        && f.confirm_reconciliation == Some(true)
+        && f.exit_key.as_ref() == Some(&review.key)
+        && f.retire_unpaid != Some(true)
+    {
+        // Preserve the original obligations, allocations and archives. Quarantine
+        // all affected periods rather than create a second claim over the same
+        // days; an explicit reviewed financial correction is a separate task.
+        sqlx::query("UPDATE rent_dues SET reconciliation_required=true WHERE id=ANY($1)")
+            .bind(&ids)
+            .execute(&mut *db)
+            .await?;
+        return Ok(());
+    }
     if !review.confirmed(f) {
         return Err(LeaseSaveError::Review(Box::new(review)));
     }
@@ -214,6 +275,7 @@ mod tests {
             charge_type: Some("provisions".into()),
             paid: 0,
             archived: false,
+            requested: false,
         }
     }
 
@@ -284,6 +346,20 @@ mod tests {
     }
 
     #[test]
+    fn protected_review_key_changes_with_credit_or_archive() {
+        let mut d = month(2026, 12, 31);
+        let last = d.period_start.with_day(15);
+        d.paid = 100;
+        let first = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
+        d.paid = 200;
+        let second = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
+        d.archived = true;
+        let third = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
+        assert_ne!(first.key, second.key);
+        assert_ne!(second.key, third.key);
+    }
+
+    #[test]
     fn no_automatic_proration_of_irregular_or_zero_value_intervals() {
         let mut d = month(2026, 12, 31);
         let start = d.period_start;
@@ -295,5 +371,24 @@ mod tests {
         assert!(Review::new(vec![d.clone()], start, Some(start), "1").is_err());
         let plan = Review::new(vec![d], start.pred_opt().unwrap(), start.pred_opt(), "1").unwrap();
         assert!(plan.replacement.is_none());
+    }
+}
+
+#[cfg(test)]
+mod actual_dates_tests {
+    use super::*;
+    #[test]
+    fn actual_departure_is_not_assumed_from_last_day_owed() {
+        let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let today = start.with_day(20).unwrap();
+        let end = start.with_day(31);
+        assert!(actual_date("", start, end, today).unwrap().is_none());
+        assert_eq!(
+            actual_date("2026-12-15", start, end, today).unwrap(),
+            start.with_day(15)
+        );
+        assert!(actual_date("2026-12-21", start, end, today).is_err());
+        assert!(actual_date("2026-12-15", start, None, today).is_err());
+        assert!(actual_date("2026-12-15", start, start.with_day(10), today).is_err());
     }
 }

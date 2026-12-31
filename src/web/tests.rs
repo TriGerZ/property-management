@@ -22,6 +22,9 @@ fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
         delivered: String::new(),
         channel: String::new(),
         charge_type_known: true,
+        reconciliation_required: false,
+        reconciliation_resolved_on: None,
+        reconciliation_note: None,
     };
     assert_eq!(due.balance(), 400);
     assert!(!due.late(&day));
@@ -52,6 +55,9 @@ fn example_page() -> Page {
         delivered: String::new(),
         channel: String::new(),
         charge_type_known: true,
+        reconciliation_required: false,
+        reconciliation_resolved_on: None,
+        reconciliation_note: None,
     };
     let older = Due {
         id: 13,
@@ -75,6 +81,7 @@ fn example_page() -> Page {
         receipt_eligible: true,
         receipt_issued: false,
         final_receipt_issued: false,
+        reconciliation_required: false,
     };
     Page {
         section: String::new(),
@@ -689,6 +696,38 @@ fn example_lease_form() -> LeaseForm {
         due_day: "5".into(),
         deposit: "900".into(),
         ..LeaseForm::default()
+    }
+}
+
+#[test]
+fn historical_financial_tracking_requires_an_explicit_valid_boundary() {
+    let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+    let end = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+    let cutoff = NaiveDate::from_ymd_opt(2024, 7, 15).unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+    assert_eq!(
+        new_tracking(true, "", "", start, Some(end), today).unwrap(),
+        (false, None)
+    );
+    assert!(new_tracking(false, "", "", start, None, today).is_err());
+    assert_eq!(
+        new_tracking(false, "start", "", start, None, today).unwrap(),
+        (true, None)
+    );
+    assert_eq!(
+        new_tracking(false, "", "", today.with_day(1).unwrap(), None, today).unwrap(),
+        (true, Some(today.with_day(1).unwrap()))
+    );
+    for archived in [true, false] {
+        assert_eq!(
+            new_tracking(archived, "date", "2024-07-15", start, Some(end), today).unwrap(),
+            (true, Some(cutoff))
+        );
+        assert!(new_tracking(archived, "date", "2023-12-31", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "2025-01-01", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "not-a-date", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "date", "", start, Some(end), today).is_err());
+        assert!(new_tracking(archived, "start", "2024-07-15", start, Some(end), today).is_err());
     }
 }
 
@@ -1508,4 +1547,49 @@ async fn failed_form_server_response_does_not_invite_replay() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn held_historical_due_is_not_a_new_claim() {
+    let mut page = example_page();
+    let month = page.dues[0].period_start;
+    let today = page.today;
+    page.dues[0].reconciliation_required = true;
+    let d = &page.dues[0];
+    assert!(d.needs_action(&today));
+    assert!(!d.late(&today));
+    assert!(!d.matches_filter("outstanding", &today));
+    assert!(d.matches_filter("reconciliation", &today));
+    assert_eq!(d.status(&today), "À régulariser");
+    let paid = d.paid;
+    let mut dues = vec![d.clone()];
+    let summary = summarize_dues(&mut dues, "", month, true, "all", &today);
+    assert_eq!(
+        (summary.expected, summary.remaining, summary.received),
+        (0, 0, paid)
+    );
+    assert_eq!(summary.tasks.len(), 1);
+    dues[0].reconciliation_resolved_on = Some(today);
+    assert!(!dues[0].needs_action(&today));
+    assert!(!dues[0].matches_filter("outstanding", &today));
+    assert_eq!(dues[0].status(&today), "Régularisé hors application");
+}
+
+#[test]
+fn reconciliation_recovery_never_reopens_a_resolved_historical_due() {
+    let mut page = example_page();
+    page.section = "due".into();
+    page.dues[0].reconciliation_required = true;
+    page.form_draft = forms::Draft::test_reconciliation(page.dues[0].id);
+    let html = page.render().unwrap();
+    assert!(html.contains("FICTIVE NOTE"));
+    assert!(html.contains("name=\"resolved_on\""));
+    assert!(!html.contains("action=\"/payments\""));
+    assert!(!html.contains("/rent/12/identity\""));
+    assert!(!html.contains("action=\"/rent/12/request\""));
+    page.dues[0].reconciliation_resolved_on = Some(page.today);
+    let html = page.render().unwrap();
+    assert!(!html.contains("FICTIVE NOTE"));
+    assert!(!html.contains("name=\"resolved_on\""));
+    assert!(!html.contains("action=\"/payments\""));
 }
