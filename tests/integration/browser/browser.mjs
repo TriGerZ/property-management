@@ -234,7 +234,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     assert.equal(await input("start_on").inputValue(), "2024-05-31");
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
     await checkAccessibility(page, name + " styled conflict");
-    await page.goto(destination.href);
+    await page.goto(destination);
     assert.equal(await page.locator(".lease-card").count(), 1);
 
     if (!isMobile) {
@@ -261,7 +261,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
         const accepted = fallback.waitForResponse(response => response.request().method() === "POST");
         await draft.getByRole("button", { name: "Enregistrer le bail" }).click();
         assert.equal((await accepted).status(), 303);
-        await fallback.waitForURL(destination.href);
+        await fallback.waitForURL(destination);
         assert.equal(await fallback.locator(".lease-card").count(), 2);
       } finally { await noJs.close(); }
     }
