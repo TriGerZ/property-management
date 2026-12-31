@@ -17,7 +17,8 @@ source_db() {
     # The credentials come from the selected container. Never guess a password or change a role.
     # shellcheck disable=SC2016
     client=(docker exec -i "$db" sh -ec '
-      test "$POSTGRES_DB" = property_management && test "$POSTGRES_USER" = property_manager
+      test "$POSTGRES_DB" = property_management
+      test "$POSTGRES_USER" = property_manager
       export PGHOST=127.0.0.1 PGDATABASE="$POSTGRES_DB" PGUSER="$POSTGRES_USER" PGPASSWORD="$POSTGRES_PASSWORD"
       exec "$@"' sh)
   else
@@ -66,7 +67,7 @@ case "${1:-}" in
     tables=$("${owner[@]}" psql -XAtqw -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")
     [[ "$tables" == 0 ]] || die 'Refusing a nonempty target.'
     gpg --decrypt --output - -- "$2" |
-      "${owner[@]}" pg_restore -w --exit-on-error --single-transaction --no-owner --no-acl
+      "${owner[@]}" pg_restore -w --dbname=property_management --exit-on-error --single-transaction --no-owner --no-acl >/dev/null
     "${owner[@]}" psql -XqAtw -v ON_ERROR_STOP=1 < ops/postgres/inventory.sql >/dev/null
     printf '%s\n' "$project"
     ;;
