@@ -1410,3 +1410,99 @@ fn historical_review_suppresses_issuance_and_escapes_party_names() {
     page.review.draft = None;
     assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
 }
+
+#[tokio::test]
+async fn failed_form_server_response_does_not_invite_replay() {
+    use axum::{Router, http::Method, middleware, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tower::ServiceExt;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let internal = {
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                AppError::Database(sqlx::Error::Protocol(
+                    "fictional private database detail".into(),
+                ))
+            }
+        }
+    };
+    let unavailable = {
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                AppError::Database(sqlx::Error::PoolClosed)
+            }
+        }
+    };
+    let app = Router::new()
+        .route("/settings", post(internal))
+        .route("/payments", post(unavailable))
+        .layer(middleware::from_fn_with_state(closed_pool().await, recover_forms))
+        .layer(middleware::from_fn(local_only));
+    let request = |path: &str, host: &str, origin: &str, body: String| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::HOST, host)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    for (path, status) in [
+        ("/settings", StatusCode::INTERNAL_SERVER_ERROR),
+        ("/payments", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                path,
+                "localhost:8080",
+                "http://localhost:8080",
+                "name=FICTIVE_PRIVATE_DRAFT&due_id=1".into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains("Résultat à vérifier"));
+        assert!(!html.contains("<form"));
+        assert!(!html.contains("FICTIVE_PRIVATE_DRAFT"));
+        assert!(!html.contains("fictional private database detail"));
+        assert!(!html.contains("Opération non enregistrée"));
+    }
+    for (host, origin) in [
+        ("other.invalid", "http://other.invalid"),
+        ("localhost:8080", "http://other.invalid"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("/settings", host, origin, "name=Fictif".into()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let response = app
+        .oneshot(request(
+            "/settings",
+            "localhost:8080",
+            "http://localhost:8080",
+            "x".repeat(2 * 1024 * 1024 + 1),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}

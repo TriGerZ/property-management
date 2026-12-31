@@ -30,6 +30,39 @@ export async function checkFormRecovery(browser, base, checkAccessibility) {
     await property.getByRole("button", { name: "Enregistrer le bien" }).click();
     await page.waitForURL(/\/properties\/\d+\/overview$/);
 
+    // Create a dedicated fictional partial period, then submit an invalid mode.
+    // The browser must not choose provisions implicitly after server recovery.
+    const propertyId = /\/properties\/(\d+)\/overview$/.exec(page.url())[1];
+    const seeded = await page.request.post(new URL("/leases", base).href, {
+      form: { property_id: propertyId, id: "0", tenant_name: "Locataire fictif reprise", tenant_email: "",
+        start_on: "2024-01-15", end_on: "2024-01-31", kind: "empty", rent: "700",
+        charges: "25", charge_type: "provisions", due_day: "5", deposit: "0" },
+      headers: { Origin: base.origin },
+      maxRedirects: 0,
+    });
+    assert.equal(seeded.status(), 303);
+    await page.goto(new URL(`/properties/${propertyId}/rent`, base).href);
+    const partial = page.locator("form[action='/partial']").first();
+    const leaseId = await partial.locator("[name=lease_id]").inputValue();
+    const start = await partial.locator("[name=start]").inputValue();
+    await partial.locator("[name=rent]").fill("360");
+    await partial.locator("[name=charges]").fill("13");
+    await partial.locator("[name=due_on]").fill("2024-01-15");
+    await partial.locator("[name=charge_type]").evaluate(select => {
+      select.add(new Option("Invalid test mode", "bogus", true, true));
+    });
+    await reject(partial.getByRole("button", { name: "Confirmer la période" }), 400);
+    const recovered = page.locator("form[action='/partial']").filter({
+      has: page.locator(`[name=lease_id][value="${leaseId}"]`),
+    }).filter({ has: page.locator(`[name=start][value="${start}"]`) });
+    const recoveredMode = recovered.locator("[name=charge_type]");
+    assert.equal(await recoveredMode.inputValue(), "", "Invalid mode must not become provisions");
+    assert.equal(await recoveredMode.evaluate(select => select.validity.valid), false);
+    assert.equal(await recovered.locator("[name=rent]").inputValue(), "360");
+    await recoveredMode.selectOption("provisions");
+    await recovered.getByRole("button", { name: "Confirmer la période" }).click();
+    await page.waitForURL(/\/rent$/);
+
     await page.goto(new URL("/rent?filter=outstanding", base).href);
     const target = await page.locator("a[href$='#payment-form']:visible").first().getAttribute("href");
     await page.goto(new URL(target, base).href);

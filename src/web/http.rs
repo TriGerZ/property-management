@@ -82,9 +82,15 @@ impl IntoResponse for AppError {
                 };
                 let message = match status {
                     StatusCode::NOT_FOUND => "Élément introuvable",
-                    StatusCode::BAD_REQUEST => "Opération non enregistrée. Vérifiez les données saisies.",
-                    StatusCode::CONFLICT => "Opération non enregistrée. Vérifiez les références et les doublons.",
-                    StatusCode::SERVICE_UNAVAILABLE => "Service temporairement indisponible. Vérifiez le résultat enregistré avant de réessayer.",
+                    StatusCode::BAD_REQUEST => {
+                        "Opération non enregistrée. Vérifiez les données saisies."
+                    }
+                    StatusCode::CONFLICT => {
+                        "Opération non enregistrée. Vérifiez les références et les doublons."
+                    }
+                    StatusCode::SERVICE_UNAVAILABLE => {
+                        "Service temporairement indisponible. Vérifiez le résultat enregistré avant de réessayer."
+                    }
                     _ => "Erreur interne. Vérifiez le résultat enregistré avant de réessayer.",
                 };
                 (status, message)
