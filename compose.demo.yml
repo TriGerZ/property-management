@@ -4,21 +4,25 @@ services:
     image: postgres:18
     environment:
       POSTGRES_DB: portfolio_demo
-      POSTGRES_PASSWORD: fictional
-      PGPASSWORD: fictional
+      POSTGRES_USER: pm_bootstrap
+      POSTGRES_PASSWORD: disposable_bootstrap_only
+      PM_APP_PASSWORD: fictional
       POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
       TZ: Europe/Paris
+    volumes:
+      - ./ops/postgres/bootstrap.sh:/docker-entrypoint-initdb.d/10-owner.sh:ro
+      - ./ops/postgres:/opt/pm:ro
     tmpfs:
       - /var/lib/postgresql
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "portfolio_demo"]
+      test: ["CMD", "sh", "/opt/pm/check-owner.sh"]
       interval: 2s
       retries: 20
   demo:
     build: .
     image: property-management:demo
     environment:
-      DATABASE_URL: postgresql://postgres:fictional@demo-db/portfolio_demo
+      DATABASE_URL: postgresql://property_manager:fictional@demo-db/portfolio_demo
       BIND_ADDR: 0.0.0.0:8080
       TZ: Europe/Paris
     ports:
