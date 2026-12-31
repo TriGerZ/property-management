@@ -84,6 +84,14 @@ post 404 /dues 'lease_id=1&period_start=2025-01-10&period_end=2025-01-25&due_on=
 curl -fsS "$base/documents" -o "$tmp/documents.html"
 grep -q 'Appartement test' "$tmp/documents.html"
 grep -q 'Télécharger PDF' "$tmp/documents.html"
+# Archived document listing must identify the original printed recipient,
+# even after the lease name (and issuer profile) have been edited.
+[[ $(grep -o 'Locataire test' "$tmp/documents.html" | wc -l) -eq 2 ]]
+if grep -q 'Locataire modifie' "$tmp/documents.html"; then
+  echo 'Archived document recipient changed after lease edit' >&2
+  exit 1
+fi
+
 grep -q 'Reçus de paiement partiel' "$tmp/documents.html"
 grep -q 'Remplacé par la quittance' "$tmp/documents.html"
 grep -q '/payment-receipts/1' "$tmp/documents.html"

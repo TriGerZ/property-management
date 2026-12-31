@@ -55,8 +55,8 @@ Bank, syndic and iCloud integrations, diagnostics, automatic IRL adjustments, co
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
+cargo test --locked --lib --bins
 bash scripts/integration.sh
 ```
 
-See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, backups and restricted access; keep Helm and Argo CD out of the MVP until required.
+Unit tests and integration tests run in independent CI jobs. The unit job also publishes a free local LLVM coverage report; see the [developer guide](docs/development.md). See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, backups and restricted access; keep Helm and Argo CD out of the MVP until required.

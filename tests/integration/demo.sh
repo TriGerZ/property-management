@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verify the disposable seeded demo through its HTTP and PostgreSQL entry points.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 stack=(docker compose -p portfolio-demo -f compose.demo.yml)
 base=http://127.0.0.1:8082
 tmp=$(mktemp -d)

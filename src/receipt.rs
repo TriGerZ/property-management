@@ -568,8 +568,36 @@ mod tests {
         assert!(generate(&r).is_err());
     }
     #[test]
+    fn long_fields_are_wrapped_without_truncating_and_real_documents_are_not_demo() {
+        let field = "W".repeat(160);
+        let lines = text_lines(&field, 46_000);
+        assert!(lines.len() > 1);
+        assert_eq!(lines.concat(), field);
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.chars().map(glyph_width).sum::<usize>() <= 46_000)
+        );
+        let mut r = example();
+        r.demo = false;
+        let pdf = generate(&r).unwrap();
+        let content = String::from_utf8_lossy(&pdf).to_ascii_lowercase();
+        let watermark = WINDOWS_1252
+            .encode("DÉMONSTRATION - DOCUMENT FICTIF")
+            .0
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        assert!(!content.contains(&watermark));
+        assert!(!content.contains("document fictif"));
+    }
+
+    #[test]
     fn french_amounts_are_unambiguous() {
+        assert_eq!(money_words(100), "un euro");
+        assert_eq!(money_words(2100), "vingt et un euros");
         assert_eq!(money_words(7101), "soixante et onze euros et un centime");
+        assert_eq!(money_words(9100), "quatre-vingt-onze euros");
         assert_eq!(money_words(8000), "quatre-vingts euros");
         assert_eq!(
             money_words(8150),
@@ -578,5 +606,6 @@ mod tests {
         assert_eq!(money_words(20_000), "deux cents euros");
         assert_eq!(money_words(8_000_000), "quatre-vingt mille euros");
         assert_eq!(money_words(100_000_000), "un million d'euros");
+        assert_eq!(money_words(200_000_000_000), "deux milliards d'euros");
     }
 }

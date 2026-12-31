@@ -471,7 +471,7 @@ impl Due {
         }
     }
 }
-#[derive(FromRow)]
+#[derive(Clone, FromRow)]
 struct Payment {
     payment_id: i64,
     due_id: i64,
@@ -1001,12 +1001,15 @@ pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> R
             .last_payment
             .ok_or(AppError::Invalid("Date de paiement manquante"))?;
         let pdf = d.pdf(last_payment, now, None)?;
-        sqlx::query("INSERT INTO receipts(due_id,issued_on,pdf) VALUES($1,$2,$3)")
-            .bind(id)
-            .bind(now)
-            .bind(pdf)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "INSERT INTO receipts(due_id,issued_on,pdf,tenant_name_at_issue) VALUES($1,$2,$3,$4)",
+        )
+        .bind(id)
+        .bind(now)
+        .bind(pdf)
+        .bind(&d.tenant_name)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(Redirect::to(&format!("/receipts/{id}")))
@@ -1066,10 +1069,11 @@ pub async fn issue_payment_receipt(
                 paid_to_date_cents: p.paid_to_date,
             }),
         )?;
-        sqlx::query("INSERT INTO payment_receipts(payment_id,issued_on,pdf) VALUES($1,$2,$3)")
+        sqlx::query("INSERT INTO payment_receipts(payment_id,issued_on,pdf,tenant_name_at_issue) VALUES($1,$2,$3,$4)")
             .bind(id)
             .bind(today)
             .bind(pdf)
+            .bind(&d.tenant_name)
             .execute(&mut *tx)
             .await?;
     }
@@ -1189,6 +1193,19 @@ mod tests {
             due_on: month_date("2026-11").unwrap(),
             ..due.clone()
         };
+        let credit = Payment {
+            payment_id: 7,
+            due_id: 12,
+            label: "Example property".into(),
+            tenant_name: "Example tenant".into(),
+            period_start: period,
+            received_on: period,
+            external_reference: "EXAMPLE-001".into(),
+            amount_cents: 40_000,
+            receipt_eligible: true,
+            receipt_issued: false,
+            final_receipt_issued: false,
+        };
         let mut page = Page {
             clear: false,
             section: String::new(),
@@ -1202,9 +1219,9 @@ mod tests {
             edit: Lease::default(),
             dues: vec![due.clone()],
             tasks: vec![older, due],
-            payments: vec![],
+            payments: vec![credit.clone()],
             partial_receipts: vec![],
-            partial_receipt_tasks: vec![],
+            partial_receipt_tasks: vec![credit],
             pending: vec![],
             today,
             expected: 94_000,
@@ -1229,6 +1246,8 @@ mod tests {
                 < dashboard.find("id=\"month-heading\"").unwrap()
         );
         assert!(dashboard.contains("/rent/13#payment-form"));
+        assert!(dashboard.contains("/rent/12#payment-7"));
+        assert!(dashboard.contains("Reçu à générer"));
         assert!(dashboard.contains("/rent?month=2026-12&amp;filter=received"));
         assert!(dashboard.contains("/properties?filter=occupied"));
         assert!(dashboard.contains("Enregistrer un paiement"));
@@ -1244,14 +1263,22 @@ mod tests {
         let partial = page.render().unwrap();
         assert!(partial.contains("action=\"/payments\""));
         assert!(!partial.contains("action=\"/receipts/12\""));
+        assert!(partial.contains("action=\"/payment-receipts/7\""));
+        page.payments[0].receipt_issued = true;
+        let with_receipt = page.render().unwrap();
+        assert!(with_receipt.contains("href=\"/payment-receipts/7\""));
+        assert!(!with_receipt.contains("action=\"/payment-receipts/7\""));
         page.dues[0].paid = page.dues[0].expected;
         let settled = page.render().unwrap();
         assert!(settled.contains("action=\"/receipts/12\""));
         assert!(!settled.contains("action=\"/payments\""));
         page.dues[0].issued = true;
+        page.payments[0].final_receipt_issued = true;
         let issued = page.render().unwrap();
         assert!(issued.contains("href=\"/receipts/12\""));
         assert!(issued.contains("Envoi non suivi"));
+        assert!(issued.contains("Remplacé par la quittance"));
+        assert!(issued.contains("href=\"/payment-receipts/7\""));
         assert!(!issued.contains("action=\"/receipts/12\""));
     }
 

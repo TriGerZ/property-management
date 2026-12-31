@@ -55,7 +55,7 @@ jobs:
             tar -xzf "$archive" actionlint
           )
           "$RUNNER_TEMP/actionlint"
-          shellcheck scripts/*.sh
+          shellcheck scripts/*.sh tests/integration/*.sh
           node --check static/app.js
       - name: Check Docker and local Rust versions match
         run: |
@@ -92,8 +92,39 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Unit tests
-        run: cargo test --locked --all-targets
+      - name: Install pinned cargo-llvm-cov
+        run: |
+          archive=cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          curl --fail --silent --show-error --location \
+            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/$archive" \
+            --output "$RUNNER_TEMP/$archive"
+          (
+            cd "$RUNNER_TEMP"
+            echo "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  $archive" | sha256sum --check
+            tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-llvm-cov
+          )
+      - name: Unit tests and coverage
+        shell: bash
+        run: |
+          cargo llvm-cov --locked --lib --bins --no-report
+          mkdir -p "$RUNNER_TEMP/coverage"
+          exclude_dependencies='(^|/)\.?(cargo)/(registry|git)/'
+          cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --summary-only | tee "$RUNNER_TEMP/coverage/summary.txt"
+          cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --lcov --output-path "$RUNNER_TEMP/coverage/lcov.info"
+          cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --html --output-dir "$RUNNER_TEMP/coverage"
+          {
+            echo '## Rust unit-test coverage'
+            echo '```'
+            cat "$RUNNER_TEMP/coverage/summary.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-unit-coverage
+          path: ${{ runner.temp }}/coverage
+          retention-days: 7
+          if-no-files-found: error
 
   integration:
     name: Packaged application integration
@@ -125,7 +156,7 @@ jobs:
           DB_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           docker cp migrations "$DB_CONTAINER:/tmp/migrations"
-          docker exec -i -w /tmp "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 < scripts/test-upgrade.sql
+          docker exec -i -w /tmp "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 < tests/integration/upgrade.sql
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and load the application image
@@ -153,7 +184,7 @@ jobs:
         env:
           TEST_BASE_URL: http://127.0.0.1:8080
         run: |
-          bash scripts/smoke-test.sh
+          bash tests/integration/smoke.sh
           # A duplicate payment is an expected HTTP 409, not a SQL error.
           if grep -Fq '23505' <<< "$(docker logs property-management-ci 2>&1)"; then
             echo 'Unexpected unique-constraint error in the application log.' >&2
@@ -163,9 +194,23 @@ jobs:
         run: |
           docker tag property-management:ci property-management:demo
           bash scripts/demo.sh --no-build
-          bash scripts/test-demo.sh
+          bash tests/integration/demo.sh
+          demo_stack=(docker compose -p portfolio-demo -f compose.demo.yml)
+          fingerprint() {
+            "${demo_stack[@]}" exec -T demo-db psql -X -qAt -U postgres -d portfolio_demo -v ON_ERROR_STOP=1 \
+              -c "SELECT (SELECT md5(string_agg(md5(pdf),',' ORDER BY due_id)) FROM receipts) || (SELECT md5(string_agg(md5(pdf),',' ORDER BY payment_id)) FROM payment_receipts)"
+          }
+          before=$(fingerprint)
+          # Exercise edited demo data, not a pristine fixture only.
+          test "$(curl -fsS -o /dev/null -w '%{http_code}' -H 'Origin: http://127.0.0.1:8082' \
+            -d 'name=Lou+Fable&address=1+place+Imaginaire&email=demo-edited@example.invalid&phone=&receipt_city=Ville-Rêve' \
+            http://127.0.0.1:8082/settings)" = 303
           bash scripts/demo.sh --no-build
-          bash scripts/test-demo.sh
+          bash tests/integration/demo.sh
+          test "$before" = "$(fingerprint)"
+          test "$("${demo_stack[@]}" exec -T demo-db psql -X -qAt -U postgres -d portfolio_demo \
+            -c "SELECT email FROM landlord")" = demo-edited@example.invalid
+          echo 'Demo relaunch preserved user edits and archived PDFs.'
       - name: Demo stack logs and cleanup
         if: always()
         run: |
