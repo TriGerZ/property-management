@@ -1,12 +1,59 @@
 name: CI
+
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
+
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  rust:
+  quality:
+    name: Rust quality
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Activate pinned Rust toolchain
+        id: rust
+        run: |
+          rustup toolchain install
+          rustup show
+          rustc --version
+          cargo --version
+          echo "version=$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo dependencies and build outputs
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            ~/.cargo/git/checkouts
+            target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test --locked --all-targets
+
+  integration:
+    name: Packaged application integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:18
@@ -14,32 +61,57 @@ jobs:
           POSTGRES_DB: property_management_test
           POSTGRES_USER: property_management_test
           POSTGRES_PASSWORD: local_ci_only
-        ports:
-          - 5432:5432
+          PGUSER: property_management_test
+          PGDATABASE: property_management_test
+          PGPASSWORD: local_ci_only
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
         options: >-
-          --health-cmd 'pg_isready -U property_management_test -d property_management_test'
+          --health-cmd=pg_isready
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
-      DATABASE_URL: postgresql://property_management_test:local_ci_only@127.0.0.1:5432/property_management_test
     steps:
-      - uses: actions/checkout@v4
-      - name: Rust tools
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - name: Format
-        run: cargo +stable fmt --all -- --check
-      - name: Lint
-        run: cargo +stable clippy --locked --all-targets -- -D warnings
-      - name: Tests
-        run: cargo +stable test --locked --all-targets
-      - name: Build
-        run: cargo +stable build --locked --release
-      - name: Integration PostgreSQL
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Build and load the application image
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          tags: property-management:ci
+          load: true
+          push: false
+          cache-from: type=gha,scope=property-management-ci
+          cache-to: type=gha,scope=property-management-ci,mode=max,ignore-error=true
+      - name: Start the built image
+        env:
+          SERVICE_NETWORK: ${{ job.services.postgres.network }}
         run: |
-          target/release/property-management > /tmp/property-management-ci.log 2>&1 &
-          app_pid=$!
-          trap 'kill "$app_pid" || true; cat /tmp/property-management-ci.log' EXIT
-          TEST_BASE_URL=http://127.0.0.1:8080 scripts/smoke-test.sh
-      - name: Build OCI image
-        run: docker build -t property-management:ci .
+          docker run --detach --name property-management-ci \
+            --network "$SERVICE_NETWORK" \
+            --publish 127.0.0.1:8080:8080 \
+            --env DATABASE_URL=postgresql://property_management_test:local_ci_only@postgres:5432/property_management_test \
+            --env RUST_LOG=info \
+            property-management:ci
+      - name: HTTP and PostgreSQL integration tests
+        env:
+          TEST_BASE_URL: http://127.0.0.1:8080
+        run: |
+          bash scripts/smoke-test.sh
+          # A duplicate payment is an expected HTTP 409, not a SQL error.
+          if grep -Fq '23505' <<< "$(docker logs property-management-ci 2>&1)"; then
+            echo 'Unexpected unique-constraint error in the application log.' >&2
+            exit 1
+          fi
+      - name: Application logs and cleanup
+        if: always()
+        run: |
+          if docker container inspect property-management-ci >/dev/null 2>&1; then
+            docker logs property-management-ci
+            docker rm --force property-management-ci
+          fi

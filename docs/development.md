@@ -4,9 +4,9 @@ This guide applies to macOS (Apple Silicon or Intel) and Windows (native PowerSh
 
 ## 1. Prerequisites
 
-- [Git](https://git-scm.com/downloads), with access to the private GitHub repository.
+- [Git](https://git-scm.com/downloads), with access to the GitHub repository.
 - [Docker Desktop](https://docs.docker.com/desktop/) or another compatible Docker Compose runtime. Use Linux containers on Windows. The personal-use edition is sufficient; check applicable licensing for professional use.
-- [Rust stable via rustup](https://rust-lang.org/tools/install/). On Mac, install the Command Line Tools (`xcode-select --install`) if needed. On Windows, install the Visual Studio C++ Build Tools as prompted by rustup. If using WSL, install the Linux Rust toolchain *inside* WSL instead of mixing it with the Windows toolchain.
+- [Rust via rustup](https://rust-lang.org/tools/install/). On Mac, install the Command Line Tools (`xcode-select --install`) if needed. On Windows, install the Visual Studio C++ Build Tools as prompted by rustup. If using WSL, install the Linux Rust toolchain *inside* WSL instead of mixing it with the Windows toolchain.
 - [Visual Studio Code](https://code.visualstudio.com/) with [rust-analyzer](https://rust-analyzer.github.io/book/vs_code.html) and [CodeLLDB](https://github.com/vadimcn/codelldb). The repository recommends these extensions; accept the extension recommendations when VS Code opens the folder.
 
 Verify the prerequisites in your terminal:
@@ -26,6 +26,8 @@ git clone https://github.com/TriGerZ/property-management.git
 cd property-management
 code .
 ```
+
+Rustup selects the stable release pinned in `rust-toolchain.toml` from the repository directory. The same release is used in CI and in the Docker build stage. Keep the toolchain file and Dockerfile in sync when upgrading Rust.
 
 If `code` is not on PATH, open VS Code and choose **File > Open Folder**. Authenticate to GitHub using your existing account and approved Git credential manager; do not copy credentials into the source tree.
 
@@ -104,7 +106,7 @@ docker compose -p property-management-dev -f compose.yml -f compose.dev.yml down
 
 ### Upgrading to 0.2
 
-Back up the existing database before deploying. Startup applies the additive SQLx migration. No fixture runs at startup. Existing property owners, rent periods, payments, bank references and archived PDFs stay in place. Enter the shared landlord in **Paramètres** for new properties. For each older lease, verify the dates and monthly amounts and supply its type, charge mode, deadline and deposit under **Biens → Baux**. Saving fills uncovered full months from the start of the lease through the current month. Existing records take precedence for every calendar month they touch. Review historical gaps before activating a lease.
+Back up the existing database before deploying. Startup applies the additive SQLx migration. No fixture runs at startup. Existing property owners, rent periods, payments, bank references and archived PDFs stay in place. Enter the shared landlord in **Paramètres** for new properties. For each older lease, verify the dates and monthly amounts and supply its type, charge mode, deadline and deposit under **Biens → Locations**. Saving fills uncovered full months from the start of the lease through the current month. Existing records take precedence for every calendar month they touch. Review historical gaps before activating a lease.
 
 ### Isolated demo
 
@@ -120,7 +122,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-Run `bash scripts/integration.sh` for the HTTP/PostgreSQL test. It builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, then removes the test stack. The regular app and demo can stay running. Windows developers can use Git Bash or WSL with Docker integration. CI supplies its disposable URL directly to `scripts/smoke-test.sh`, which writes fixed test rows and requires an empty database. Never point it at a live instance.
+Run `bash scripts/integration.sh` for the HTTP/PostgreSQL test. It builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, then removes the test stack. The regular app and demo can stay running. Windows developers can use Git Bash or WSL with Docker integration. CI starts the exact built application image in an isolated PostgreSQL 18 service network, then supplies its disposable URL directly to `scripts/smoke-test.sh`, which writes fixed test rows and requires an empty database. Never point it at a live instance.
 
 The app's `/livez` and `/readyz` endpoints return status for process and DB readiness, respectively.
 
@@ -135,12 +137,13 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | `migrations/` | Versioned PostgreSQL schema |
 | `templates/`, `static/` | French user interface |
 | `scripts/smoke-test.sh` | End-to-end test against a fresh database |
-| `.github/workflows/ci.yml` | Formatting, linting, tests and image build |
+| `.github/workflows/ci.yml` | Independent Rust quality and packaged integration jobs |
+| `rust-toolchain.toml` | Pinned compiler and development tools |
 | `compose*.yml` | Local runtime and development-only override |
 
 ## 7. Changes and debugging
 
-Create a short-lived Git branch for changes. Make a small commit with an English message, run the checks above, then open a pull request. CI repeats the checks with a real PostgreSQL service and builds the OCI image. No external deployment or registry publishing is configured at this stage.
+Create a short-lived Git branch for changes. Make a small commit with an English message, run the checks above, then open a pull request. CI runs the independent quality and integration jobs for pull requests to `main` and pushes to `main`. The quality job caches public Cargo dependencies and build outputs by operating system, architecture, toolchain and lockfile. The integration job builds and loads the Docker image once, then tests that image against PostgreSQL without publishing it; Buildx caches intermediate image layers in GitHub Actions. A newer run for the same ref cancels obsolete work. When configuring branch protection on `main`, require both job checks: **Rust quality** and **Packaged application integration**. No external deployment or registry publishing is configured at this stage.
 
 - If port 8080 is already in use, stop the other application container or debugger; avoid changing the default port unnecessarily.
 - If port 5433 is occupied, stop the other dev DB. Do not expose PostgreSQL to the LAN.

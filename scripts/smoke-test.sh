@@ -26,8 +26,8 @@ post 400 /leases "$lease&start_on=2024-02-01&end_on="
 for i in 1 2; do
   curl -fsS "$base/rent" > "$tmp/rent"
   grep -q '29/02/2024' "$tmp/rent"
-  [[ $(grep -c 'id="due-' "$tmp/rent") == 1 ]]
-  [[ $(grep -c 'action="/partial"' "$tmp/rent") == 2 ]]
+  [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/rent" | wc -l) -eq 1 ]]
+  [[ $(grep -o 'action="/partial"' "$tmp/rent" | wc -l) -eq 2 ]]
 done
 partial='lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50'
 post 303 /partial "$partial"
@@ -37,6 +37,7 @@ post 400 /partial 'lease_id=1&start=2024-02-01&end=2024-02-29&due_on=2024-02-01&
 post 303 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
 post 400 /receipts/1 ''
 post 409 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
+grep -q 'Cette référence de paiement existe déjà' "$tmp/response"
 post 303 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&amount=100'
 post 303 /receipts/1 ''
 curl -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
@@ -46,10 +47,33 @@ post 303 /settings "name=Autre+nom&address=&phone=&email="
 post 303 /receipts/1 ''
 curl -fsS "$base/receipts/1" -o "$tmp/receipt2.pdf"
 cmp "$tmp/receipt.pdf" "$tmp/receipt2.pdf"
+post 409 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&amount=100'
 post 400 /payments 'due_id=1&external_reference=TEST-003&received_on=2025-01-07&amount=10'
 post 404 /dues 'lease_id=1&period_start=2025-01-10&period_end=2025-01-25&due_on=2025-01-15&rent=100&charges=0'
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://untrusted.example' -d 'label=untrusted' "$base/properties")" == 403 ]]
 curl -fsS "$base/documents" -o "$tmp/documents.html"
 grep -q 'Appartement test' "$tmp/documents.html"
 grep -q 'Télécharger PDF' "$tmp/documents.html"
-echo 'End-to-end flow passed: property, lease, rent due, payments, idempotent receipt and origin validation.'
+# Navigation and real server-side filtering after the same persisted lifecycle.
+curl -fsS "$base/?month=2024-02" -o "$tmp/dashboard.html"
+grep -q 'Février 2024' "$tmp/dashboard.html"
+grep -q 'id="tasks-heading"' "$tmp/dashboard.html"
+grep -q '/rent?month=2024-02&amp;filter=received' "$tmp/dashboard.html"
+curl -fsS "$base/rent?month=2024-02&filter=paid" -o "$tmp/filtered.html"
+[[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/filtered.html" | wc -l) -eq 1 ]]
+grep -q 'Quittance PDF' "$tmp/filtered.html"
+curl -fsS "$base/rent/1" -o "$tmp/detail.html"
+grep -q 'TEST-001' "$tmp/detail.html"
+grep -q 'TEST-002' "$tmp/detail.html"
+grep -q 'Envoi non suivi' "$tmp/detail.html"
+if grep -q 'action="/payments"' "$tmp/detail.html"; then
+  echo 'Payment form shown on a settled due' >&2
+  exit 1
+fi
+curl -fsS "$base/properties?filter=vacant" -o "$tmp/properties.html"
+grep -q 'Appartement test' "$tmp/properties.html"
+curl -fsS "$base/properties/1/overview" -o "$tmp/property.html"
+grep -q 'Appartement test' "$tmp/property.html"
+curl -fsS "$base/settings?saved" -o "$tmp/settings.html"
+grep -q 'Coordonnées enregistrées' "$tmp/settings.html"
+echo 'End-to-end flow passed: property, lease, rent due, payments, idempotent receipt, origin validation and navigation filters.'
