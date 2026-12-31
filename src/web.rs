@@ -16,6 +16,7 @@ mod corrections;
 pub use corrections::{confirm_identity, correct_payment};
 pub mod audit_history;
 mod availability;
+pub mod bank_credits;
 pub mod compliance;
 pub mod delivery;
 pub mod due_amendments;
@@ -1032,6 +1033,7 @@ impl Page {
             && self.tasks.is_empty()
             && self.partial_receipt_tasks.is_empty()
             && self.deposit_tasks.is_empty()
+            && self.unmatched_credits == 0
     }
 
     // Inputs keep an ungrouped decimal representation, accepted by the cent parser.
@@ -1104,6 +1106,7 @@ struct Page {
     partial_receipts: Vec<Payment>,
     partial_receipt_tasks: Vec<Payment>,
     deposit_tasks: Vec<compliance::DepositTask>,
+    unmatched_credits: i64,
     pending: Vec<Pending>,
     today: NaiveDate,
     expected: i64,
@@ -1416,6 +1419,11 @@ async fn render_impl(
     } else {
         vec![]
     };
+    let unmatched_credits = if section.is_empty() {
+        bank_credits::pending_count(&pool).await?
+    } else {
+        0
+    };
     let deposit_tasks = if section.is_empty() {
         compliance::deposit_tasks(&pool).await?
     } else {
@@ -1523,6 +1531,7 @@ async fn render_impl(
             partial_receipts,
             partial_receipt_tasks,
             deposit_tasks,
+            unmatched_credits,
             pending,
             today,
             expected,

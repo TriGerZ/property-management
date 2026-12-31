@@ -23,7 +23,7 @@ pub(super) struct Change {
     pub(super) previous_amount: i64,
     pub(super) kind: String,
     pub(super) reason: String,
-    pub(super) from_due: i64,
+    pub(super) from_due: Option<i64>,
     pub(super) due_id: i64,
     pub(super) amount_cents: i64,
     pub(super) received_on: NaiveDate,

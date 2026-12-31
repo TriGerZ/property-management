@@ -319,6 +319,20 @@ impl Page {
                 "+",
             ));
         }
+        if self.unmatched_credits > 0 {
+            actions.push(Task::new(
+                1,
+                today,
+                "Virements à rapprocher".into(),
+                format!(
+                    "{} crédit(s) reçu(s), non affecté(s) aux loyers",
+                    self.unmatched_credits
+                ),
+                "/bank-credits".into(),
+                "Rapprocher",
+                "!",
+            ));
+        }
         for d in self.tasks.iter().filter(|d| d.needs_action(&today)) {
             let period = format!("{} · {}", d.tenant_name, d.period_start.format("%m/%Y"));
             let (rank, title, detail, anchor, label, symbol) = if d.reconciliation_required {

@@ -120,6 +120,7 @@ fn example_page() -> Page {
         partial_receipts: vec![],
         partial_receipt_tasks: vec![credit],
         deposit_tasks: vec![],
+        unmatched_credits: 0,
         pending: vec![],
         today,
         expected: 94_000,

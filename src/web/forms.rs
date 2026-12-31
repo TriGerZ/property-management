@@ -111,6 +111,8 @@ enum Target {
     Settings,
     Property,
     Payment,
+    BankCreate,
+    BankAction(i64),
     Partial,
     Review(i64),
     Correction(i64),
@@ -138,6 +140,8 @@ impl Target {
             ["", "settings"] => Some(Self::Settings),
             ["", "properties"] => Some(Self::Property),
             ["", "payments"] => Some(Self::Payment),
+            ["", "bank-credits"] => Some(Self::BankCreate),
+            ["", "bank-credits", n] => Some(Self::BankAction(id(n)?)),
             ["", "partial"] => Some(Self::Partial),
             ["", "leases", n, "review"] => Some(Self::Review(id(n)?)),
             ["", "payments", n, "corrections"] => Some(Self::Correction(id(n)?)),
@@ -181,6 +185,8 @@ impl Target {
                 ("payment", n, rent_path(n))
             }
             Self::Partial => ("partial", numeric("lease_id").unwrap_or(0), "/rent".into()),
+            Self::BankCreate => ("bank_create", 0, "/bank-credits".into()),
+            Self::BankAction(n) => ("bank_action", n, format!("/bank-credits#credit-{n}")),
             Self::Review(n) => ("review", n, format!("/leases/{n}/review")),
             Self::Correction(n) => ("correction", n, rent_path(numeric("due_id").unwrap_or(0))),
             Self::Identity(n) => ("identity", n, rent_path(n)),
@@ -210,6 +216,9 @@ impl Target {
             Self::Property => "edit",
             Self::Partial => "rent",
             Self::Review(n) => return compliance::review_with_draft(pool, n, draft).await,
+            Self::BankCreate | Self::BankAction(_) => {
+                return super::bank_credits::page_with_draft(pool, draft).await;
+            }
             _ => "due",
         };
         let property = (section == "edit").then_some(draft.id);
