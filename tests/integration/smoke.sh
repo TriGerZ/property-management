@@ -990,11 +990,16 @@ assert_absent "id=\"due-$audit_src\"" "$tmp/response"
 echo 'Cancelled history preserves real refunds, moved credits and reversed entries without resurrecting claims.'
 
 # The key date is recorded only on the lease, and verified deposit reminders
-# stay independent of the dashboard's visible month; completed/unknown/conflicting
-# facts cannot create a stale or invented reminder.
+# stay independent of the dashboard's visible month. Unverified or conflicting
+# facts create a verification task, never an invented repayment claim.
 get 200 "/leases/$audit_lease/review"
 grep -Fq 'Remise des clés enregistrée dans le bail : 15/01/2024' "$tmp/response"
 assert_absent 'name="keys"' "$tmp/response"
+for month in 2024-01 2025-02; do
+  get 200 "/?month=$month"
+  grep -Fq 'Dépôt à vérifier · Audit history' "$tmp/response"
+  assert_absent 'Dépôt à restituer · Audit history' "$tmp/response"
+done
 post 400 "/leases/$audit_lease/review" 'revision=0&lease_keys_on=2024-01-14&same=yes&received=100&deductions=0&deposit_state=pending'
 post 400 "/leases/$audit_lease/review" 'revision=0&lease_keys_on=2024-01-15&keys=2024-01-14&same=yes&received=100&deductions=0&deposit_state=pending'
 post 400 "/leases/$audit_lease/review" 'revision=0&lease_keys_on=2024-01-15&same=yes&deposit_state=pending'
@@ -1004,6 +1009,8 @@ for month in 2024-01 2025-02; do
   get 200 "/?month=$month"
   grep -Fq "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response"
   grep -Fq 'Dépôt à restituer · Audit history' "$tmp/response"
+  assert_absent 'Dépôt à vérifier · Audit history' "$tmp/response"
+  [[ $(grep -oF "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response" | wc -l) == 1 ]]
 done
 post 400 "/leases/$audit_lease/review" "revision=$audit_revision&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=returned&deposit_returned_on=9999-12-31&deposit_returned_amount=100&deposit_reference=Fake"
 post 400 "/leases/$audit_lease/review" "revision=$audit_revision&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=returned&deposit_returned_on=2023-12-31&deposit_returned_amount=100&deposit_reference=Before+lease"
@@ -1021,7 +1028,8 @@ legacy_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$audit_l
 get 200 "/leases/$audit_lease/review"
 grep -Fq 'Ancienne date de remise dans un contrôle : 14/01/2024' "$tmp/response"
 get 200 /
-assert_absent "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response"
+grep -Fq 'Dépôt à vérifier · Audit history' "$tmp/response"
+assert_absent 'Dépôt à restituer · Audit history' "$tmp/response"
 post 303 "/leases/$audit_lease/review" "revision=$legacy_revision&lease_keys_on=2024-01-15&keys_resolution=use_lease&same=yes&received=100&deductions=0&deposit_state=pending"
 [[ $(sql "SELECT facts->>'keys' FROM lease_reviews WHERE id=$legacy_revision") == 2024-01-14 ]]
 get 200 /
@@ -1034,7 +1042,8 @@ last_deposit_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$a
 key_edit_version=$(sql "SELECT xmin::text FROM leases WHERE id=$audit_lease")
 post 303 /leases "${audit_edit/keys_returned_on=2024-01-15/keys_returned_on=2024-01-14}&lease_version=$key_edit_version"
 get 200 /
-assert_absent "href=\"/leases/$audit_lease/review#review-group-6\"" "$tmp/response"
+grep -Fq 'Dépôt à vérifier · Audit history' "$tmp/response"
+assert_absent 'Dépôt à restituer · Audit history' "$tmp/response"
 post 400 "/leases/$audit_lease/review" "revision=$last_deposit_revision&lease_keys_on=2024-01-15&same=yes&received=100&deductions=0&deposit_state=pending"
 [[ $(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$audit_lease") == "$last_deposit_revision" ]]
 post 303 "/leases/$audit_lease/review" "revision=$last_deposit_revision&lease_keys_on=2024-01-14&same=yes&received=100&deductions=0&deposit_state=pending"
@@ -1051,10 +1060,28 @@ grep -Fq 'Loyer ou dépôt à vérifier.' "$tmp/response"
 grep -Fq 'Remise des clés enregistrée dans le bail : 31/12/2024' "$tmp/response"
 post 400 "/leases/$unknown_lease/review" 'revision=0&lease_keys_on=2024-12-31&same=yes&deposit_state=pending'
 get 200 /
+grep -Fq "href=\"/leases/$unknown_lease/review#review-group-6\"" "$tmp/response"
+grep -Fq 'Dépôt historique à vérifier' "$tmp/response"
+post 400 "/leases/$unknown_lease/review" 'revision=0&lease_keys_on=2024-12-31&received=100&deductions=0&deposit_state=none_due'
+post 400 "/leases/$unknown_lease/review" 'revision=0&lease_keys_on=2024-12-31&received=0&deposit_state=none_due'
+post 303 "/leases/$unknown_lease/review" 'revision=0&lease_keys_on=2024-12-31&received=0&deductions=0&deposit_state=none_due'
+get 200 "/leases/$unknown_lease/review"
+grep -Fq 'Aucun solde à restituer, confirmé.' "$tmp/response"
+get 200 /
 assert_absent "href=\"/leases/$unknown_lease/review#review-group-6\"" "$tmp/response"
 [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$unknown_lease") == 0 ]]
 [[ $(sql "SELECT rent_cents IS NULL AND deposit_cents IS NULL FROM leases WHERE id=$unknown_lease") == t ]]
-echo 'Authoritative key amendment invalidates stale deposit action; unknown archive stays non-actionable.'
+zero_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$unknown_lease")
+unknown_version=$(sql "SELECT xmin::text FROM leases WHERE id=$unknown_lease")
+post 303 /leases "id=$unknown_lease&lease_version=$unknown_version&property_id=$unknown_prop&tenant_name=Unknown+historical&tenant_email=&kind=empty&start_on=2024-01-01&end_on=2024-12-31&keys_returned_on=2024-12-30&rent=&charges=&charge_type=&due_day=&deposit="
+get 200 /
+grep -Fq "href=\"/leases/$unknown_lease/review#review-group-6\"" "$tmp/response"
+grep -Fq 'Dépôt historique à vérifier' "$tmp/response"
+post 400 "/leases/$unknown_lease/review" "revision=$zero_revision&lease_keys_on=2024-12-31&received=0&deductions=0&deposit_state=none_due"
+post 303 "/leases/$unknown_lease/review" "revision=$zero_revision&lease_keys_on=2024-12-30&received=0&deductions=0&deposit_state=none_due"
+get 200 /
+assert_absent "href=\"/leases/$unknown_lease/review#review-group-6\"" "$tmp/response"
+echo 'Authoritative key amendment requests verification again; archive unknown is not a claim and confirmed zero stops the task.'
 
 # A single due can be amended with its original snapshot and an audited reason.
 # Payment history, issued PDFs, stale forms and departure confirmation are protected.
