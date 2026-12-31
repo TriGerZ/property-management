@@ -32,3 +32,5 @@ label{display:grid;gap:6px;margin:12px 0;font-size:.875rem;font-weight:680;min-w
 @media (max-width:350px){.metric{padding:10px;gap:8px}.metric strong{font-size:1.2rem}.task-row .btn{grid-column:1/-1;width:100%}.status-pair{gap:8px}.fields{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
 @media(forced-colors:active){:is(button,a,input,select,textarea,summary,[tabindex]):focus-visible{outline:3px solid Highlight;box-shadow:none}.app-nav a[aria-current=page],.tabs a[aria-current=page],.filter.selected{border:2px solid Highlight}}
+
+.payment-receipt-action{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}.payment-receipt-action form{margin:0}.payment-receipt-action .badge{white-space:normal}.payment-receipt-action .btn{max-width:100%}

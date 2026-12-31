@@ -11,10 +11,13 @@ INSERT INTO payments(due_id,external_reference,received_on,amount_cents) VALUES(
 INSERT INTO receipts(due_id,issued_on,pdf) VALUES(1,'2024-01-15','archived');
 \i migrations/0002_portfolio.sql
 \i migrations/0003_receipt_details.sql
+\i migrations/0004_payment_receipts.sql
 DO $$
 BEGIN
  ASSERT NOT EXISTS (SELECT FROM pending_periods);
  ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
+ ASSERT NOT EXISTS (SELECT FROM payment_receipts);
+ ASSERT EXISTS (SELECT FROM payment_receipt_ledger WHERE payment_id=1 AND final_receipt_issued AND NOT receipt_eligible);
  ASSERT EXISTS (SELECT FROM rent_ledger WHERE issued AND paid=expected);
  ASSERT EXISTS (SELECT FROM properties WHERE NOT use_profile AND landlord_name='Owner' AND landlord_address='');
  ASSERT EXISTS (SELECT FROM leases WHERE tenant_postal_address='');

@@ -197,13 +197,36 @@ fn block(lines: &mut Vec<Line>, text: &str, bold: bool, gap: f32) {
     }
 }
 
+pub struct PartialSettlement {
+    pub payment_cents: i64,
+    pub paid_to_date_cents: i64,
+}
+
 pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
+    render(r, None)
+}
+
+pub fn generate_partial(
+    r: &Receipt<'_>,
+    settlement: PartialSettlement,
+) -> Result<Vec<u8>, &'static str> {
+    render(r, Some(settlement))
+}
+
+fn render(r: &Receipt<'_>, partial: Option<PartialSettlement>) -> Result<Vec<u8>, &'static str> {
     let total = r
         .rent_cents
         .checked_add(r.charges_cents)
         .ok_or("Montant invalide")?;
     if r.rent_cents < 0 || r.charges_cents < 0 || total <= 0 {
         return Err("Montant invalide");
+    }
+    if let Some(ref p) = partial
+        && (p.payment_cents <= 0
+            || p.paid_to_date_cents < p.payment_cents
+            || p.paid_to_date_cents >= total)
+    {
+        return Err("Reçu partiel impossible : ce versement ne laisse pas de solde à régler.");
     }
     if [
         r.landlord,
@@ -220,13 +243,20 @@ pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
     .iter()
     .any(|value| value.trim().is_empty())
     {
-        return Err(
-            "Complétez les coordonnées du bailleur, du locataire et le lieu d’établissement avant de générer la quittance.",
-        );
+        return Err(if partial.is_some() {
+            "Complétez les coordonnées du bailleur, du locataire et le lieu d’établissement avant de générer le reçu."
+        } else {
+            "Complétez les coordonnées du bailleur, du locataire et le lieu d’établissement avant de générer la quittance."
+        });
     }
 
     let mut lines = vec![Line {
-        text: "QUITTANCE DE LOYER".into(),
+        text: if partial.is_some() {
+            "REÇU DE PAIEMENT PARTIEL"
+        } else {
+            "QUITTANCE DE LOYER"
+        }
+        .into(),
         size: 22.0,
         bold: true,
         gap: 8.0,
@@ -250,15 +280,32 @@ pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
     block(&mut lines, r.address, false, 10.0);
     block(
         &mut lines,
-        "Le bailleur atteste que les sommes dues pour la période ci-dessus ont été intégralement réglées, sans renoncer à ses autres droits.",
+        if partial.is_some() {
+            "Le bailleur confirme avoir reçu le versement indiqué ci-dessous au titre du loyer et des charges de cette période. Ce document ne constitue pas une quittance."
+        } else {
+            "Le bailleur atteste que les sommes dues pour la période ci-dessus ont été intégralement réglées, sans renoncer à ses autres droits."
+        },
         false,
         10.0,
     );
 
-    block(&mut lines, "DÉTAIL DU RÈGLEMENT", true, 4.0);
     block(
         &mut lines,
-        &format!("Loyer hors charges : {}", money(r.rent_cents)),
+        if partial.is_some() {
+            "MONTANTS DUS ET VERSEMENT"
+        } else {
+            "DÉTAIL DU RÈGLEMENT"
+        },
+        true,
+        4.0,
+    );
+    block(
+        &mut lines,
+        &format!(
+            "Loyer hors charges{} : {}",
+            if partial.is_some() { " dû" } else { "" },
+            money(r.rent_cents)
+        ),
         false,
         2.0,
     );
@@ -273,24 +320,69 @@ pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
         false,
         4.0,
     );
-    block(
-        &mut lines,
-        &format!("Total reçu : {}", money(total)),
-        true,
-        2.0,
-    );
-    block(
-        &mut lines,
-        &format!("En lettres : {}", money_words(total as u64)),
-        false,
-        6.0,
-    );
-    block(
-        &mut lines,
-        &format!("Date du dernier paiement : {}", r.paid_on),
-        false,
-        5.0,
-    );
+    if let Some(ref p) = partial {
+        block(
+            &mut lines,
+            &format!("Total attendu : {}", money(total)),
+            false,
+            4.0,
+        );
+        block(
+            &mut lines,
+            &format!("Ce versement reçu : {}", money(p.payment_cents)),
+            true,
+            2.0,
+        );
+        block(
+            &mut lines,
+            &format!("En lettres : {}", money_words(p.payment_cents as u64)),
+            false,
+            2.0,
+        );
+        block(
+            &mut lines,
+            &format!(
+                "Cumul reçu après ce versement : {}",
+                money(p.paid_to_date_cents)
+            ),
+            false,
+            2.0,
+        );
+        block(
+            &mut lines,
+            &format!(
+                "Solde après ce versement : {}",
+                money(total - p.paid_to_date_cents)
+            ),
+            true,
+            5.0,
+        );
+        block(
+            &mut lines,
+            &format!("Date du versement : {}", r.paid_on),
+            false,
+            5.0,
+        );
+    } else {
+        block(
+            &mut lines,
+            &format!("Total reçu : {}", money(total)),
+            true,
+            2.0,
+        );
+        block(
+            &mut lines,
+            &format!("En lettres : {}", money_words(total as u64)),
+            false,
+            6.0,
+        );
+        block(
+            &mut lines,
+            &format!("Date du dernier paiement : {}", r.paid_on),
+            false,
+            5.0,
+        );
+    }
     block(
         &mut lines,
         &format!("Établi à {}, le {}", r.issued_at, r.issued_on),
@@ -305,7 +397,11 @@ pub fn generate(r: &Receipt<'_>) -> Result<Vec<u8>, &'static str> {
     );
     block(
         &mut lines,
-        "Cette quittance remplace les reçus de paiements partiels pour la même période. À conserver par le locataire pendant trois ans. Loi du 6 juillet 1989, articles 7-1 et 21.",
+        if partial.is_some() {
+            "Ce reçu atteste uniquement ce paiement et le solde connu après ce versement. Une quittance pourra être établie après rapprochement du paiement intégral. Loi du 6 juillet 1989, article 21."
+        } else {
+            "Cette quittance remplace les reçus de paiements partiels pour la même période. À conserver par le locataire pendant trois ans. Loi du 6 juillet 1989, articles 7-1 et 21."
+        },
         false,
         0.0,
     );
@@ -413,6 +509,58 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn partial_receipt_is_not_a_full_rent_receipt() {
+        let pdf = generate_partial(
+            &example(),
+            PartialSettlement {
+                payment_cents: 20_000,
+                paid_to_date_cents: 60_000,
+            },
+        )
+        .unwrap();
+        let content = String::from_utf8_lossy(&pdf).to_ascii_lowercase();
+        for field in [
+            "REÇU DE PAIEMENT PARTIEL",
+            "Ce versement reçu : 200,00 €",
+            "Cumul reçu après ce versement : 600,00 €",
+            "Solde après ce versement : 400,00 €",
+            "En lettres : deux cents euros",
+        ] {
+            let hex = WINDOWS_1252
+                .encode(field)
+                .0
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            assert!(
+                content.contains(&hex)
+                    || content.contains(&format!("({})", field.to_ascii_lowercase())),
+                "missing {field}"
+            );
+        }
+        if let Ok(path) = std::env::var("PARTIAL_RECEIPT_TEST_OUT") {
+            std::fs::write(path, pdf).unwrap();
+        }
+        for (payment, cumulative) in [
+            (0, 0),
+            (50_000, 10_000),
+            (40_000, 100_000),
+            (50_000, 110_000),
+        ] {
+            assert!(
+                generate_partial(
+                    &example(),
+                    PartialSettlement {
+                        payment_cents: payment,
+                        paid_to_date_cents: cumulative
+                    }
+                )
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn rejects_incomplete_identity() {
         let mut r = example();

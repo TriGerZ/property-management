@@ -473,9 +473,17 @@ impl Due {
 }
 #[derive(FromRow)]
 struct Payment {
+    payment_id: i64,
+    due_id: i64,
+    label: String,
+    tenant_name: String,
+    period_start: NaiveDate,
     received_on: NaiveDate,
     external_reference: String,
     amount_cents: i64,
+    receipt_eligible: bool,
+    receipt_issued: bool,
+    final_receipt_issued: bool,
 }
 #[derive(FromRow)]
 struct Pending {
@@ -560,6 +568,8 @@ struct Page {
     dues: Vec<Due>,
     tasks: Vec<Due>,
     payments: Vec<Payment>,
+    partial_receipts: Vec<Payment>,
+    partial_receipt_tasks: Vec<Payment>,
     pending: Vec<Pending>,
     today: NaiveDate,
     expected: i64,
@@ -727,9 +737,30 @@ async fn render(
             return Err(AppError::Missing);
         }
         sqlx::query_as::<_, Payment>(
-            "SELECT received_on,external_reference,amount_cents FROM payments WHERE due_id=$1 ORDER BY received_on,id",
+            "SELECT * FROM payment_receipt_ledger WHERE due_id=$1 ORDER BY received_on,payment_id",
         )
         .bind(key)
+        .fetch_all(&pool)
+        .await?
+    } else {
+        vec![]
+    };
+    let partial_receipts = if section == "documents" {
+        sqlx::query_as::<_, Payment>(
+            "SELECT * FROM payment_receipt_ledger WHERE receipt_issued
+             AND ($1::bigint IS NULL OR property_id=$1) ORDER BY received_on DESC,payment_id DESC",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await?
+    } else {
+        vec![]
+    };
+    let partial_receipt_tasks = if section.is_empty() {
+        sqlx::query_as::<_, Payment>(
+            "SELECT * FROM payment_receipt_ledger WHERE receipt_eligible AND NOT receipt_issued
+             AND NOT final_receipt_issued ORDER BY received_on,payment_id",
+        )
         .fetch_all(&pool)
         .await?
     } else {
@@ -765,7 +796,8 @@ async fn render(
         && vacant == 0
         && unscheduled == 0
         && pending.is_empty()
-        && tasks.is_empty();
+        && tasks.is_empty()
+        && partial_receipt_tasks.is_empty();
     let months = [
         "Janvier",
         "Février",
@@ -792,6 +824,8 @@ async fn render(
             dues,
             tasks,
             payments,
+            partial_receipts,
+            partial_receipt_tasks,
             pending,
             today,
             expected,
@@ -901,10 +935,8 @@ struct ReceiptData {
     paid_cents: i64,
     demo: bool,
 }
-pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Redirect> {
-    let mut tx = pool.begin().await?;
-    if !lock_due(&mut tx, id).await? {
-        let d = sqlx::query_as::<_,ReceiptData>(
+async fn receipt_data(db: &mut sqlx::PgConnection, id: i64) -> Result<ReceiptData> {
+    sqlx::query_as::<_,ReceiptData>(
             "SELECT CASE WHEN p.use_profile THEN coalesce(owner.name,'') ELSE p.landlord_name END AS landlord_name,
              CASE WHEN p.use_profile THEN coalesce(owner.address,'') ELSE p.landlord_address END AS landlord_address,
              coalesce(owner.receipt_city,'') receipt_city,
@@ -913,7 +945,44 @@ pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> R
              d.rent_cents,d.charges_cents,l.paid AS paid_cents,current_database()='portfolio_demo' demo
              FROM rent_dues d JOIN rent_ledger l ON l.id=d.id JOIN leases lease ON lease.id=d.lease_id
              JOIN properties p ON p.id=l.property_id LEFT JOIN landlord owner ON true WHERE d.id=$1"
-        ).bind(id).fetch_one(&mut *tx).await?;
+        ).bind(id).fetch_one(db).await.map_err(Into::into)
+}
+
+impl ReceiptData {
+    fn pdf(
+        &self,
+        paid_on: NaiveDate,
+        issue_date: NaiveDate,
+        partial: Option<receipt::PartialSettlement>,
+    ) -> Result<Vec<u8>> {
+        let doc = receipt::Receipt {
+            landlord: &self.landlord_name,
+            landlord_address: &self.landlord_address,
+            tenant: &self.tenant_name,
+            tenant_postal_address: &self.tenant_postal_address,
+            address: &self.address,
+            period_start: &self.period_start.format("%d/%m/%Y").to_string(),
+            period_end: &self.period_end.format("%d/%m/%Y").to_string(),
+            paid_on: &paid_on.format("%d/%m/%Y").to_string(),
+            issued_on: &issue_date.format("%d/%m/%Y").to_string(),
+            issued_at: &self.receipt_city,
+            charge_type: &self.charge_type,
+            rent_cents: self.rent_cents,
+            charges_cents: self.charges_cents,
+            demo: self.demo,
+        };
+        match partial {
+            Some(partial) => receipt::generate_partial(&doc, partial),
+            None => receipt::generate(&doc),
+        }
+        .map_err(AppError::Invalid)
+    }
+}
+
+pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Redirect> {
+    let mut tx = pool.begin().await?;
+    if !lock_due(&mut tx, id).await? {
+        let d = receipt_data(&mut tx, id).await?;
         if !(RentDue {
             rent_cents: d.rent_cents as u64,
             charges_cents: d.charges_cents as u64,
@@ -931,23 +1000,7 @@ pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> R
         let last_payment = d
             .last_payment
             .ok_or(AppError::Invalid("Date de paiement manquante"))?;
-        let pdf = receipt::generate(&receipt::Receipt {
-            landlord: &d.landlord_name,
-            landlord_address: &d.landlord_address,
-            tenant: &d.tenant_name,
-            tenant_postal_address: &d.tenant_postal_address,
-            address: &d.address,
-            period_start: &d.period_start.format("%d/%m/%Y").to_string(),
-            period_end: &d.period_end.format("%d/%m/%Y").to_string(),
-            paid_on: &last_payment.format("%d/%m/%Y").to_string(),
-            issued_on: &now.format("%d/%m/%Y").to_string(),
-            issued_at: &d.receipt_city,
-            charge_type: &d.charge_type,
-            rent_cents: d.rent_cents,
-            charges_cents: d.charges_cents,
-            demo: d.demo,
-        })
-        .map_err(AppError::Invalid)?;
+        let pdf = d.pdf(last_payment, now, None)?;
         sqlx::query("INSERT INTO receipts(due_id,issued_on,pdf) VALUES($1,$2,$3)")
             .bind(id)
             .bind(now)
@@ -964,7 +1017,80 @@ pub async fn download_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -
         .fetch_optional(&pool)
         .await?
         .ok_or(AppError::Missing)?;
-    let disposition = HeaderValue::from_str(&format!("attachment; filename=quittance-{id}.pdf"))
+    pdf_download(pdf, "quittance", id)
+}
+
+#[derive(FromRow)]
+struct PartialCredit {
+    received_on: NaiveDate,
+    amount_cents: i64,
+    paid_to_date: i64,
+    receipt_eligible: bool,
+    receipt_issued: bool,
+}
+
+pub async fn issue_payment_receipt(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+) -> Result<Redirect> {
+    let mut tx = pool.begin().await?;
+    let due_id: i64 = sqlx::query_scalar("SELECT due_id FROM payments WHERE id=$1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::Missing)?;
+    // Serialize with both payment entry and final rent receipt issuance.
+    let final_issued = lock_due(&mut tx, due_id).await?;
+    let p = sqlx::query_as::<_, PartialCredit>(
+        "SELECT received_on,amount_cents,paid_to_date,receipt_eligible,receipt_issued
+         FROM payment_receipt_ledger WHERE payment_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !p.receipt_issued {
+        if final_issued || !p.receipt_eligible {
+            return Err(AppError::Invalid(
+                "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",
+            ));
+        }
+        let d = receipt_data(&mut tx, due_id).await?;
+        let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
+            .fetch_one(&mut *tx)
+            .await?;
+        let pdf = d.pdf(
+            p.received_on,
+            today,
+            Some(receipt::PartialSettlement {
+                payment_cents: p.amount_cents,
+                paid_to_date_cents: p.paid_to_date,
+            }),
+        )?;
+        sqlx::query("INSERT INTO payment_receipts(payment_id,issued_on,pdf) VALUES($1,$2,$3)")
+            .bind(id)
+            .bind(today)
+            .bind(pdf)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Redirect::to(&format!("/payment-receipts/{id}")))
+}
+
+pub async fn download_payment_receipt(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+) -> Result<Response> {
+    let pdf: Vec<u8> = sqlx::query_scalar("SELECT pdf FROM payment_receipts WHERE payment_id=$1")
+        .bind(id)
+        .fetch_optional(&pool)
+        .await?
+        .ok_or(AppError::Missing)?;
+    pdf_download(pdf, "recu-paiement", id)
+}
+
+fn pdf_download(pdf: Vec<u8>, name: &str, id: i64) -> Result<Response> {
+    let disposition = HeaderValue::from_str(&format!("attachment; filename={name}-{id}.pdf"))
         .map_err(|_| AppError::Invalid("Référence invalide"))?;
     Ok((
         [
@@ -1077,6 +1203,8 @@ mod tests {
             dues: vec![due.clone()],
             tasks: vec![older, due],
             payments: vec![],
+            partial_receipts: vec![],
+            partial_receipt_tasks: vec![],
             pending: vec![],
             today,
             expected: 94_000,

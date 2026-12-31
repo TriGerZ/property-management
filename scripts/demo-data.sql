@@ -77,13 +77,23 @@ BEGIN
     -- Keep an outstanding balance from a prior month and a late but fully paid
     -- historical rent so the global action list and filters can be exercised.
     INSERT INTO payments(due_id,external_reference,amount_cents,received_on)
-    SELECT id,'DEMO-ARCHIVE-'||id,expected,
+    SELECT id,'DEMO-ARCHIVE-'||id,
+        CASE WHEN label='Les Amandiers' AND period_start>=demo_month-interval '1 month'
+             THEN expected/2 ELSE expected END,
         least(current_date,greatest(period_start,due_on)+
             CASE WHEN label='Les Terrasses' AND period_start>=demo_month-interval '1 month'
                  THEN 8 ELSE 0 END)
     FROM rent_ledger
     WHERE period_start < demo_month
       AND NOT (label='Studio Iris' AND period_start>=demo_month-interval '1 month');
+
+    -- A historical split payment has a receipt that is superseded by
+    -- the final quittance. The receipt is kept in the document archive.
+    INSERT INTO payments(due_id,external_reference,amount_cents,received_on)
+    SELECT id,'DEMO-ARCHIVE-'||id||'-2',expected-expected/2,due_on+1
+    FROM rent_ledger
+    WHERE label='Les Amandiers' AND period_start>=demo_month-interval '1 month'
+      AND period_start<demo_month;
 
     -- The current month covers a two-part settlement (receipt not yet issued),
     -- a partial payment, two unpaid rents, and an overpayment to reconcile.
@@ -103,11 +113,22 @@ BEGIN
 END $$;
 COMMIT;
 
--- Only issue missing receipts for settled demo history. On repeated launches,
--- already issued PDFs are preserved and user-created payments are untouched.
-SELECT l.id FROM rent_ledger l
-WHERE l.paid=l.expected AND NOT l.issued AND EXISTS (
-    SELECT FROM payments p
-    WHERE p.due_id=l.id AND p.external_reference='DEMO-ARCHIVE-'||l.id
-)
-ORDER BY l.id;
+-- Issue the selected partial receipts before the related full rent receipts.
+-- On repeated launches, preserve existing PDFs and user-created payments.
+SELECT kind,id FROM (
+    SELECT 'partial' AS kind,payment_id AS id
+    FROM payment_receipt_ledger
+    WHERE receipt_eligible AND NOT receipt_issued AND NOT final_receipt_issued
+      AND label='Les Amandiers'
+      AND ((period_start>=date_trunc('month',current_date)
+            AND external_reference='DEMO-CURRENT-'||due_id||'-1')
+        OR (period_start>=date_trunc('month',current_date)-interval '1 month'
+            AND external_reference='DEMO-ARCHIVE-'||due_id))
+    UNION ALL
+    SELECT 'full' AS kind,l.id
+    FROM rent_ledger l
+    WHERE l.paid=l.expected AND NOT l.issued AND EXISTS (
+        SELECT FROM payments p
+        WHERE p.due_id=l.id AND p.external_reference='DEMO-ARCHIVE-'||l.id
+    )
+) actions ORDER BY kind DESC,id;

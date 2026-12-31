@@ -42,6 +42,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/receipts/{id}",
             get(web::download_receipt).post(web::issue_receipt),
         )
+        .route(
+            "/payment-receipts/{id}",
+            get(web::download_payment_receipt).post(web::issue_payment_receipt),
+        )
         .layer(axum::middleware::from_fn(web::local_only))
         .with_state(pool);
     let listener = tokio::net::TcpListener::bind(bind).await?;

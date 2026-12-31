@@ -23,10 +23,15 @@ sql() {
 [[ $(sql "SELECT count(*) FROM rent_ledger WHERE period_start < date_trunc('month',current_date) AND paid=expected AND NOT issued") == 0 ]]
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference LIKE 'DEMO-CURRENT-%'") == 4 ]]
 [[ $(sql "SELECT count(*) FROM leases WHERE start_on>current_date") == 1 ]]
+[[ $(sql 'SELECT count(*) FROM payment_receipts') == 2 ]]
+[[ $(sql 'SELECT count(*) FROM payment_receipt_ledger WHERE receipt_issued AND final_receipt_issued') == 1 ]]
+[[ $(sql 'SELECT count(*) FROM payment_receipt_ledger WHERE receipt_eligible AND NOT receipt_issued AND NOT final_receipt_issued') == 1 ]]
+
 
 curl -fsS "$base/" -o "$tmp/dashboard"
 grep -q 'Démonstration · données fictives' "$tmp/dashboard"
 grep -q 'Quittance à générer' "$tmp/dashboard"
+grep -q 'Reçu à générer' "$tmp/dashboard"
 grep -q 'Périodes à confirmer' "$tmp/dashboard"
 grep -q 'Trop-perçu' "$tmp/dashboard"
 curl -fsS "$base/properties?filter=vacant" -o "$tmp/vacant"
@@ -35,6 +40,8 @@ curl -fsS "$base/rent?filter=partial" -o "$tmp/partial"
 grep -q 'Maison Azur' "$tmp/partial"
 curl -fsS "$base/documents" -o "$tmp/documents"
 grep -q 'Télécharger PDF' "$tmp/documents"
+grep -q 'Reçus de paiement partiel' "$tmp/documents"
+grep -q 'Remplacé par la quittance' "$tmp/documents"
 
 id=$(sql "SELECT id FROM properties WHERE label='Les Amandiers'")
 curl -fsS "$base/properties/$id/leases" -o "$tmp/leases"
@@ -44,5 +51,9 @@ grep -q 'Terminé' "$tmp/leases"
 id=$(sql 'SELECT due_id FROM receipts ORDER BY due_id LIMIT 1')
 curl -fsS "$base/receipts/$id" -o "$tmp/receipt.pdf"
 [[ $(head -c 5 "$tmp/receipt.pdf") == '%PDF-' ]]
+id=$(sql 'SELECT payment_id FROM payment_receipts ORDER BY payment_id LIMIT 1')
+curl -fsS "$base/payment-receipts/$id" -o "$tmp/partial-receipt.pdf"
+[[ $(head -c 5 "$tmp/partial-receipt.pdf") == '%PDF-' ]]
+
 
 echo 'Demo passed: realistic portfolio, historical and future leases, settlements, pending partial period and archived PDF receipts.'
