@@ -174,7 +174,8 @@ if (obligations) {
     if (condition === "notice") return current === "yes";
     if (condition === "renewal") return current !== "";
     if (condition === "leaving")
-      return current === "yes" || value("keys") !== "" || value("deductions") !== "";
+      return current === "yes" || obligations.dataset.keysRecorded === "yes" || value("deductions") !== "";
+    if (condition === "deposit_state") return current === "returned";
     if (condition === "deductions")
       return Number(value("deductions").replace(",", ".")) > 0;
     if (condition === "repair")

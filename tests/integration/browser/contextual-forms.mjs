@@ -158,6 +158,47 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       await review.locator("summary").filter({ hasText: "Diagnostics" }).click();
       await answer("gas").selectOption("yes");
       assert.equal(await answer("gas_issued").inputValue(), "");
+      // The key date lives on the lease, and verified deposit follow-up
+      // does not require the user to enter it again in the review.
+      await page.goto(new URL("/properties/" + id + "/leases", base).href);
+      await page.getByRole("link", { name: "Historique des échéances retirées" }).click();
+      await page.getByRole("heading", { name: "Aucune échéance retirée" }).waitFor();
+      await checkAccessibility(page, "read-only financial history " + width);
+      assert(await noOverflow(page));
+      await page.getByRole("link", { name: /Locations ·/ }).click();
+      await page.getByRole("link", { name: "Modifier le bail" }).click();
+      await wizard.getByRole("button", { name: "Continuer" }).click();
+      await leaseField("keys_returned_on").fill("2024-05-31");
+      await wizard.getByRole("button", { name: "Continuer" }).click();
+      await wizard.getByRole("button", { name: "Vérifier" }).click();
+      const keySave = post(page, "/leases");
+      await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
+      assert.equal((await keySave).status(), 303);
+      await page.goto(reviewUrl);
+      assert.equal(await answer("keys").count(), 0, "the review has no second key-date field");
+      assert.match(await page.locator(".review-context").textContent(), /31\/05\/2024/);
+      await review.locator("summary").filter({ hasText: "Congé, départ" }).click();
+      await answer("same").selectOption("yes");
+      await answer("received").fill("100");
+      await answer("deductions").fill("0");
+      await answer("deposit_state").selectOption("pending");
+      const depositPending = post(page, new URL(reviewUrl).pathname);
+      await review.getByRole("button", { name: "Enregistrer le contrôle" }).click();
+      assert.equal((await depositPending).status(), 303);
+      await page.waitForURL(reviewUrl);
+      await page.getByText("Solde déclaré restant dû.", { exact: false }).first().waitFor();
+      await checkAccessibility(page, "verified deposit reminder " + width);
+      assert(await noOverflow(page));
+      await answer("deposit_state").selectOption("returned");
+      await answer("deposit_returned_on").fill("2024-06-15");
+      await answer("deposit_returned_amount").fill("100");
+      await answer("deposit_reference").fill("Virement fictif");
+      const depositComplete = post(page, new URL(reviewUrl).pathname);
+      await review.getByRole("button", { name: "Enregistrer le contrôle" }).click();
+      assert.equal((await depositComplete).status(), 303);
+      await page.waitForURL(reviewUrl);
+      await page.goto(new URL("/", base).href);
+      assert.equal(await page.locator('a[href="' + new URL(reviewUrl).pathname + '#review-group-6"]').count(), 0);
       console.log("Contextual forms passed: " + width + "px");
     } finally { await context.close(); }
   }
