@@ -12,6 +12,7 @@ SELECT coalesce(count(*) > 0 AND bool_and(success) AND min(version)=1
     coalesce(max(version)>=8, false) AS has_reviews,
     coalesce(max(version)>=11, false) AS has_deliveries,
     coalesce(max(version)>=13, false) AS has_terms,
+    coalesce(max(version)>=14, false) AS has_due_snapshot_changes,
     coalesce(max(version),0) AS schema_version
 FROM _sqlx_migrations \gset
 \if :supported
@@ -24,7 +25,7 @@ WITH expected(name, introduced_in) AS (
     VALUES ('_sqlx_migrations',1),('properties',1),('leases',1),('rent_dues',1),
         ('payments',1),('receipts',1),('landlord',2),('payment_receipts',4),
         ('payment_changes',7),('lease_reviews',8),('receipt_requests',8),
-        ('payment_receipt_deliveries',11),('lease_term_history',13)
+        ('payment_receipt_deliveries',11),('lease_term_history',13),('due_snapshot_changes',14)
 ), actual(name) AS (
     SELECT tablename::text FROM pg_tables WHERE schemaname='public'
 )
@@ -43,7 +44,7 @@ WITH table_contents(name, rows) AS (
 \endif
     UNION ALL SELECT 'leases', jsonb_agg(to_jsonb(t) ORDER BY id) FROM leases t
     UNION ALL SELECT 'rent_dues', jsonb_agg(to_jsonb(t) ORDER BY id) FROM rent_dues t
-    -- Migration 14 adds unmatched credit fields to payments and payment_changes;
+    -- Migration 15 adds unmatched credit fields to payments and payment_changes;
     -- both complete row hashes already include all new and historical values.
     UNION ALL SELECT 'payments', jsonb_agg(to_jsonb(t) ORDER BY id) FROM payments t
 \if :has_changes
@@ -55,6 +56,9 @@ WITH table_contents(name, rows) AS (
 \endif
 \if :has_terms
     UNION ALL SELECT 'lease_term_history', jsonb_agg(to_jsonb(t) ORDER BY lease_id,valid_until) FROM lease_term_history t
+\endif
+\if :has_due_snapshot_changes
+    UNION ALL SELECT 'due_snapshot_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM due_snapshot_changes t
 \endif
     UNION ALL SELECT '_sqlx_migrations', jsonb_agg(to_jsonb(t) ORDER BY version) FROM _sqlx_migrations t
 )

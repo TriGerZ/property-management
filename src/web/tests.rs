@@ -172,15 +172,15 @@ fn due_detail_separates_payment_and_receipt_actions() {
     page.section = "due".into();
     let partial = page.render().unwrap();
     assert!(partial.contains("action=\"/payments\""));
-    assert!(!partial.contains("action=\"/receipts/12\""));
-    assert!(partial.contains("action=\"/payment-receipts/7\""));
+    assert!(!partial.contains("action=\"/receipts/12?version="));
+    assert!(partial.contains("action=\"/payment-receipts/7?version="));
     page.payments[0].receipt_issued = true;
     let with_receipt = page.render().unwrap();
     assert!(with_receipt.contains("href=\"/payment-receipts/7\""));
-    assert!(!with_receipt.contains("action=\"/payment-receipts/7\""));
+    assert!(!with_receipt.contains("action=\"/payment-receipts/7?version="));
     page.dues[0].paid = page.dues[0].expected;
     let settled = page.render().unwrap();
-    assert!(settled.contains("action=\"/receipts/12\""));
+    assert!(settled.contains("action=\"/receipts/12?version="));
     assert!(settled.contains(">Générer la quittance</button>"));
     assert!(!settled.contains("href=\"/receipts/12\""));
     assert!(!settled.contains("action=\"/payments\""));
@@ -193,7 +193,7 @@ fn due_detail_separates_payment_and_receipt_actions() {
     assert!(issued.contains("Remise non renseignée (historique)"));
     assert!(issued.contains("Remplacé par la quittance"));
     assert!(issued.contains("href=\"/payment-receipts/7\""));
-    assert!(!issued.contains("action=\"/receipts/12\""));
+    assert!(!issued.contains("action=\"/receipts/12?version="));
 }
 
 #[test]
@@ -442,8 +442,8 @@ fn archived_documents_show_distinct_downloads_and_truthful_delivery_status() {
     assert!(html.contains("href=\"/payment-receipts/7\""));
     assert!(html.contains("Remplacé par la quittance"));
     assert!(html.contains("Remise non renseignée (historique)"));
-    assert!(!html.contains("action=\"/receipts/12\""));
-    assert!(!html.contains("action=\"/payment-receipts/7\""));
+    assert!(!html.contains("action=\"/receipts/12?version="));
+    assert!(!html.contains("action=\"/payment-receipts/7?version="));
 }
 
 #[test]
@@ -455,7 +455,7 @@ fn overpayment_requires_reconciliation_and_never_issues_a_receipt() {
     let html = page.render().unwrap();
     assert!(html.contains("Rapprochement nécessaire"));
     assert!(html.contains("Trop-perçu"));
-    assert!(!html.contains("action=\"/receipts/12\""));
+    assert!(!html.contains("action=\"/receipts/12?version="));
     assert!(!html.contains("action=\"/payments\""));
 }
 
@@ -1514,9 +1514,18 @@ fn historical_review_suppresses_issuance_and_escapes_party_names() {
     assert!(!html.contains("<Example>"));
     assert!(!html.contains("Générer le reçu"));
     page.dues[0].paid = page.dues[0].expected;
-    assert!(!page.render().unwrap().contains("action=\"/receipts/12\""));
+    assert!(
+        !page
+            .render()
+            .unwrap()
+            .contains("action=\"/receipts/12?version=")
+    );
     page.review.draft = None;
-    assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("action=\"/receipts/12?version=")
+    );
 }
 
 #[test]
@@ -1879,8 +1888,8 @@ fn incomplete_issue_city_blocks_only_new_document_generation() {
     page.browse.identity_pending.clear();
     page.section = "due".into();
     let html = page.render().unwrap();
-    assert!(!html.contains("action=\"/receipts/12\""));
-    assert!(!html.contains("action=\"/payment-receipts/7\""));
+    assert!(!html.contains("action=\"/receipts/12?version="));
+    assert!(!html.contains("action=\"/payment-receipts/7?version="));
     assert!(html.contains("href=\"/settings#receipt-city\""));
 
     page.profile.receipt_city = "Example city".into();
@@ -1888,7 +1897,11 @@ fn incomplete_issue_city_blocks_only_new_document_generation() {
     page.dues[0].paid = paid.expected;
     // The historical snapshot (including SCI or an explicitly recorded
     // personal owner) is independent of the current personal profile.
-    assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("action=\"/receipts/12?version=")
+    );
 
     page.profile.receipt_city.clear();
     page.dues[0].issued = true;
@@ -1944,8 +1957,10 @@ fn pending_deposit_task_is_global_and_never_reported_as_a_rent_claim() {
         id: 123,
         label: "Bien de test".into(),
         tenant_name: "Locataire fictif".into(),
-        deadline,
-        balance: 12345,
+        follow_up: compliance::DepositFollowUp::Repay {
+            deadline,
+            balance: 12345,
+        },
     });
     let actions = page.action_items();
     assert_eq!(actions.len(), before + 1);
@@ -1962,4 +1977,45 @@ fn pending_deposit_task_is_global_and_never_reported_as_a_rent_claim() {
             .iter()
             .any(|task| task.href == "/leases/123/review#review-group-6")
     );
+}
+
+#[test]
+fn unknown_deposit_task_never_claims_money_or_deadline_and_is_global() {
+    let mut page = example_page();
+    page.tasks.clear();
+    page.partial_receipt_tasks.clear();
+    assert!(page.all_actions_resolved());
+    let keys = page.today.pred_opt().unwrap();
+    page.deposit_tasks.push(compliance::DepositTask {
+        id: 123,
+        label: "Bien fictif".into(),
+        tenant_name: "Locataire fictif".into(),
+        follow_up: compliance::DepositFollowUp::Verify {
+            keys,
+            archive: false,
+        },
+    });
+    assert!(!page.all_actions_resolved());
+    page.month_filter = "2024-01".into();
+    let actions = page.action_items();
+    let task = actions
+        .iter()
+        .find(|task| task.href == "/leases/123/review#review-group-6")
+        .unwrap();
+    assert_eq!(task.label, "Vérifier le dépôt");
+    assert!(task.title.contains("Dépôt à vérifier"));
+    assert!(task.detail.contains("clés remises le"));
+    assert!(!task.detail.contains('€'));
+    assert!(!task.detail.contains("délai"));
+    page.deposit_tasks[0].follow_up = compliance::DepositFollowUp::Verify {
+        keys,
+        archive: true,
+    };
+    let actions = page.action_items();
+    let task = actions
+        .iter()
+        .find(|task| task.href == "/leases/123/review#review-group-6")
+        .unwrap();
+    assert!(task.secondary());
+    assert!(task.title.contains("Dépôt historique à vérifier"));
 }

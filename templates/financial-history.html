@@ -6,13 +6,16 @@
 <nav class="review-nav" aria-label="Navigation principale"><a href="/">Accueil</a><a href="/properties">Biens</a><a href="/rent">Loyers</a><a href="/documents">Documents</a><a href="/settings">Paramètres</a></nav>
 <a class="back-link" href="/properties/{{ lease.property_id }}/leases">← Locations · {{ lease.property_label }}</a>
 <header class="header"><div><h1>Historique des échéances retirées</h1><p class="muted">{{ lease.tenant_name }}</p></div></header>
-<p class="callout">Archives en lecture seule. Les montants initiaux ne constituent pas une créance. Ils sont exclus des échéances et des actions en cours. Les entrées, annulations, réaffectations et remboursements constituent un historique de saisie, pas un relevé bancaire.</p>
+<p class="callout">Archives en lecture seule. Les montants au retrait ne constituent pas une créance. Ils sont exclus des échéances et des actions en cours. Les entrées, annulations, réaffectations et remboursements constituent un historique de saisie, pas un relevé bancaire.</p>
 {% for period in periods %}
 <section class="panel" id="cancelled-{{ period.id }}">
 <h2>{{ period.period_start.format("%d/%m/%Y") }} – {{ period.period_end.format("%d/%m/%Y") }}</h2>
 <p>{{ period.tenant_name }} · Échéance n° {{ period.id }} · Retirée le {{ period.cancelled_on.format("%d/%m/%Y") }}</p>
-<dl class="data-list"><div><dt>Date d’exigibilité initiale</dt><dd>{{ period.due_on.format("%d/%m/%Y") }}</dd></div><div><dt>Loyer initial</dt><dd>{{ self.money(period.rent_cents) }}</dd></div><div><dt>Charges initiales</dt><dd>{{ self.money(period.charges_cents) }}</dd></div></dl>
+<dl class="data-list"><div><dt>Date d’exigibilité au retrait</dt><dd>{{ period.due_on.format("%d/%m/%Y") }}</dd></div><div><dt>Loyer au retrait</dt><dd>{{ self.money(period.rent_cents) }}</dd></div><div><dt>Charges au retrait</dt><dd>{{ self.money(period.charges_cents) }}</dd></div></dl>
 {% if period.issued %}<a class="btn" href="/receipts/{{ period.id }}">Télécharger la quittance historique</a>{% endif %}
+{% for c in self.amendments_for(period.id) %}
+<article class="pending-period"><h3>Rectification de l’échéance · {{ c.changed_on.format("%d/%m/%Y") }}</h3><p>Motif : {{ c.reason }}</p><dl class="data-list"><div><dt>Avant</dt><dd>{{ c.before() }}</dd></div><div><dt>Après</dt><dd>{{ c.after() }}</dd></div></dl></article>
+{% endfor %}
 <h3>Versements et historique des corrections</h3>
 {% for payment in self.payments_for(period.id) %}
 <article class="pending-period"><h4>Versement n° {{ payment.id }} · {{ payment.external_reference }}</h4>
