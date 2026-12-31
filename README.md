@@ -67,4 +67,5 @@ See the [developer guide](docs/development.md#5-tests) for prerequisites and tar
 - [Contributing](CONTRIBUTING.md) and [architecture](docs/architecture.md)
 - [V24 design reference and implementation status](docs/implementation-v24.md)
 - [Landlord obligations](docs/landlord-obligations.md), [receipt rules](docs/rent-receipts.md) and [what compliance checks verify](docs/compliance-checks.md)
+- [CI quality and security policy](docs/ci-quality.md)
 - [Security and private reporting](SECURITY.md)

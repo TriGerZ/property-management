@@ -1,0 +1,57 @@
+name: Weekly security
+
+on:
+  schedule:
+    - cron: '37 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-security-main
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Audit main
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Activate pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Audit Rust dependencies
+        run: bash scripts/audit-rust-dependencies.sh
+      - name: Set up pinned Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+      - name: Audit the browser test lockfile, including development dependencies
+        working-directory: tests/integration/browser
+        run: npm audit --package-lock-only --include=dev --audit-level=high
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build current main with refreshed base images
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          tags: property-management:security
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          pull: true
+          load: true
+          push: false
+          cache-from: type=gha,scope=property-management-ci
+      - name: Export and scan the current main image
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' property-management:security)" = "$GITHUB_SHA"
+          docker save property-management:security | gzip -1 > "$RUNNER_TEMP/security-image.tar.gz"
+          bash scripts/scan-image.sh "$RUNNER_TEMP/security-image.tar.gz"
