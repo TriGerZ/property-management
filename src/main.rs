@@ -67,6 +67,10 @@ fn router(pool: PgPool) -> Router {
             "/payment-receipts/{id}",
             get(web::download_payment_receipt).post(web::issue_payment_receipt),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            pool.clone(),
+            web::recover_forms,
+        ))
         .layer(axum::middleware::from_fn(web::local_only))
         .with_state(pool)
 }

@@ -102,6 +102,7 @@ fn example_page() -> Page {
         leases: vec![],
         edit: Lease::default(),
         lease_draft: None,
+        form_draft: forms::Draft::default(),
         availability: free_windows(&[]),
         occupied_periods: vec![],
         dues: vec![due.clone()],
@@ -1321,6 +1322,17 @@ async fn real_router_serves_assets_probes_and_rejects_bad_routes_and_forms() {
             .await
             .unwrap();
         assert_eq!(response.status(), status, "{path}: {fields}");
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains("id=\"form-error\""));
+        assert!(html.contains("/style.css"));
+        if status.is_server_error() {
+            assert!(html.contains("Résultat à vérifier"));
+            assert!(!html.contains("Opération non enregistrée"));
+            assert!(!html.contains("<form"));
+        }
     }
 }
 
@@ -1438,6 +1450,105 @@ fn historical_review_suppresses_issuance_and_escapes_party_names() {
     assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
 }
 
+#[tokio::test]
+async fn failed_form_server_response_does_not_invite_replay() {
+    use axum::{Router, http::Method, middleware, routing::post};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tower::ServiceExt;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let internal = {
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                AppError::Database(sqlx::Error::Protocol(
+                    "fictional private database detail".into(),
+                ))
+            }
+        }
+    };
+    let unavailable = {
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                AppError::Database(sqlx::Error::PoolClosed)
+            }
+        }
+    };
+    let app = Router::new()
+        .route("/settings", post(internal))
+        .route("/payments", post(unavailable))
+        .layer(middleware::from_fn_with_state(
+            closed_pool().await,
+            recover_forms,
+        ))
+        .layer(middleware::from_fn(local_only));
+    let request = |path: &str, host: &str, origin: &str, body: String| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::HOST, host)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    for (path, status) in [
+        ("/settings", StatusCode::INTERNAL_SERVER_ERROR),
+        ("/payments", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                path,
+                "localhost:8080",
+                "http://localhost:8080",
+                "name=FICTIVE_PRIVATE_DRAFT&due_id=1".into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains("Résultat à vérifier"));
+        assert!(!html.contains("<form"));
+        assert!(!html.contains("FICTIVE_PRIVATE_DRAFT"));
+        assert!(!html.contains("fictional private database detail"));
+        assert!(!html.contains("Opération non enregistrée"));
+    }
+    for (host, origin) in [
+        ("other.invalid", "http://other.invalid"),
+        ("localhost:8080", "http://other.invalid"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("/settings", host, origin, "name=Fictif".into()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let response = app
+        .oneshot(request(
+            "/settings",
+            "localhost:8080",
+            "http://localhost:8080",
+            "x".repeat(2 * 1024 * 1024 + 1),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn held_historical_due_is_not_a_new_claim() {
     let mut page = example_page();
@@ -1462,4 +1573,23 @@ fn held_historical_due_is_not_a_new_claim() {
     assert!(!dues[0].needs_action(&today));
     assert!(!dues[0].matches_filter("outstanding", &today));
     assert_eq!(dues[0].status(&today), "Régularisé hors application");
+}
+
+#[test]
+fn reconciliation_recovery_never_reopens_a_resolved_historical_due() {
+    let mut page = example_page();
+    page.section = "due".into();
+    page.dues[0].reconciliation_required = true;
+    page.form_draft = forms::Draft::test_reconciliation(page.dues[0].id);
+    let html = page.render().unwrap();
+    assert!(html.contains("FICTIVE NOTE"));
+    assert!(html.contains("name=\"resolved_on\""));
+    assert!(!html.contains("action=\"/payments\""));
+    assert!(!html.contains("/rent/12/identity\""));
+    assert!(!html.contains("action=\"/rent/12/request\""));
+    page.dues[0].reconciliation_resolved_on = Some(page.today);
+    let html = page.render().unwrap();
+    assert!(!html.contains("FICTIVE NOTE"));
+    assert!(!html.contains("name=\"resolved_on\""));
+    assert!(!html.contains("action=\"/payments\""));
 }

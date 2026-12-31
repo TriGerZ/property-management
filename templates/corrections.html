@@ -1,27 +1,28 @@
 {% if !tx.receipt_issued && !tx.final_receipt_issued %}
-<details class="correction">
+<details class="correction" {% if draft.matches("correction", tx.payment_id) %}open{% endif %}>
   <summary>Corriger le versement du {{ tx.received_on.format("%d/%m/%Y") }} · {{ self.display_money(tx.amount_cents) }} €</summary>
   <p>La référence bancaire reste réservée. Aucune opération bancaire ne sera effectuée. Les versements couverts par un reçu sont protégés.</p>
   {% for action in ["correct","transfer","refund","reverse"] %}
+  {% let retained=draft.correction(tx.payment_id, tx.revision, action) %}
   {% if (*action!="refund" || d.balance()<0) && (*action!="transfer" || !review.targets.is_empty()) %}
   <form method="post" action="/payments/{{ tx.payment_id }}/corrections">
     <input type="hidden" name="due_id" value="{{ d.id }}">
     <input type="hidden" name="revision" value="{{ tx.revision }}">
     <input type="hidden" name="kind" value="{{ action }}">
     {% if *action=="correct" %}
-    <label>Montant corrigé (€)<input name="amount" inputmode="decimal" required value="{{ self.money(tx.amount_cents) }}"></label>
-    <label>Date de réception corrigée<input name="received_on" type="date" required value="{{ tx.received_on }}" max="{{ today }}"></label>
+    <label>Montant corrigé (€)<input name="amount" inputmode="decimal" required value="{{ draft.retained("amount", self.money(tx.amount_cents), retained) }}"></label>
+    <label>Date de réception corrigée<input name="received_on" type="date" required value="{{ draft.retained("received_on", tx.received_on, retained) }}" max="{{ today }}"></label>
     {% else if *action=="transfer" %}
     <label>Nouvelle échéance du même bailleur<select name="target" required>
       <option value="">Choisir une échéance</option>
-      {% for t in review.targets %}<option value="{{ t.id }}">{{ t.label }} · {{ t.tenant_name }} · {{ t.period_start.format("%d/%m/%Y") }} – {{ t.period_end.format("%d/%m/%Y") }} · n° {{ t.id }}</option>{% endfor %}
+      {% for t in review.targets %}<option value="{{ t.id }}" {% if draft.retained("target", "", retained)==t.id.to_string() %}selected{% endif %}>{{ t.label }} · {{ t.tenant_name }} · {{ t.period_start.format("%d/%m/%Y") }} – {{ t.period_end.format("%d/%m/%Y") }} · n° {{ t.id }}</option>{% endfor %}
     </select></label>
     {% else if *action=="refund" %}
-    <label>Excédent déjà remboursé (€)<input name="amount" inputmode="decimal" required></label>
+    <label>Excédent déjà remboursé (€)<input name="amount" inputmode="decimal" required value="{{ draft.retained("amount", "", retained) }}"></label>
     {% else %}
     <p>Annuler uniquement une saisie erronée. Pour corriger une référence, ressaisissez le versement avec sa référence exacte après annulation.</p>
     {% endif %}
-    <label>Motif et justificatif<input name="reason" required maxlength="200"></label>
+    <label>Motif et justificatif<input name="reason" required maxlength="200" value="{{ draft.retained("reason", "", retained) }}"></label>
     <button class="btn" type="submit">{% if *action=="correct" %}Enregistrer la correction{% else if *action=="transfer" %}Réaffecter le versement entier{% else if *action=="refund" %}Confirmer le remboursement{% else %}Annuler cette saisie{% endif %}</button>
   </form>
   {% endif %}

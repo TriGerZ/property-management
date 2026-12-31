@@ -1,4 +1,5 @@
 //! Server-side lease checks and operator reviews. No automatic ledger changes.
+use super::forms::Draft;
 use super::{
     AppError, Form, Html, LeaseForm as Wizard, Path, PgPool, Redirect, Result, State, Template,
     cents, lock_due,
@@ -184,6 +185,10 @@ async fn contract(db: &mut sqlx::PgConnection, id: i64) -> Result<Contract> {
 }
 
 pub async fn review(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Html<String>> {
+    review_with_draft(pool, id, Draft::default()).await
+}
+
+pub(super) async fn review_with_draft(pool: PgPool, id: i64, draft: Draft) -> Result<Html<String>> {
     let mut db = pool.acquire().await?;
     let lease = contract(&mut db, id).await?;
     let facts = sqlx::query_as::<_, (String, String)>(
@@ -194,7 +199,20 @@ pub async fn review(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<H
     .await?
     .into_iter()
     .collect();
-    Ok(Html(build(lease, &facts)?.render()?))
+    let mut page = build(lease, &facts)?;
+    if draft.active() && draft.value("revision", "") == page.lease.revision.to_string() {
+        // Only controls in the saved revision may retain submitted values.
+        // Recompute legal alerts only after the corrected review is saved.
+        for group in &mut page.groups {
+            for field in &mut group.fields {
+                let value = draft.value(&field.name, &field.value);
+                group.reopened |= value != field.value;
+                field.value = value;
+            }
+        }
+    }
+    page.draft = draft;
+    Ok(Html(page.render()?))
 }
 
 pub async fn save(
@@ -269,6 +287,7 @@ pub async fn save(
 struct ReviewPage {
     lease: Contract,
     groups: Vec<Group>,
+    draft: Draft,
 }
 
 #[derive(Default)]
@@ -276,6 +295,7 @@ struct Group {
     title: &'static str,
     fields: Vec<Field>,
     notes: Vec<String>,
+    reopened: bool,
 }
 
 type Options = &'static [(&'static str, &'static str)];
@@ -366,6 +386,7 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
     let Some(kind) = regime(&lease.kind, lease.qualifying_share) else {
         return Ok(ReviewPage {
             lease,
+            draft: Draft::default(),
             groups: vec![Group {
                 title: "Régime particulier ou inconnu",
                 notes: vec![
@@ -464,7 +485,11 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         &[],
     )?;
     groups.push(proof.group);
-    Ok(ReviewPage { lease, groups })
+    Ok(ReviewPage {
+        lease,
+        groups,
+        draft: Draft::default(),
+    })
 }
 
 fn diagnostics(facts: &Facts, lease: &Contract) -> Result<Group> {

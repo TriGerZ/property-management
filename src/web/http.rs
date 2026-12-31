@@ -63,14 +63,13 @@ impl From<askama::Error> for AppError {
 }
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        match self {
-            Self::Invalid(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
-            Self::Missing => (StatusCode::NOT_FOUND, "Élément introuvable").into_response(),
+        let (status, message) = match self {
+            Self::Invalid(msg) => (StatusCode::BAD_REQUEST, msg),
+            Self::Missing => (StatusCode::NOT_FOUND, "Élément introuvable"),
             Self::DuplicatePaymentReference => (
                 StatusCode::CONFLICT,
                 "Cette référence de paiement existe déjà. Aucun paiement supplémentaire n’a été enregistré.",
-            )
-                .into_response(),
+            ),
             Self::Database(e) => {
                 let code = e.as_database_error().and_then(|e| e.code());
                 tracing::warn!(kind=?code, "Database operation failed");
@@ -83,18 +82,32 @@ impl IntoResponse for AppError {
                 };
                 let message = match status {
                     StatusCode::NOT_FOUND => "Élément introuvable",
-                    StatusCode::BAD_REQUEST => "Opération non enregistrée. Vérifiez les données saisies.",
-                    StatusCode::CONFLICT => "Opération non enregistrée. Vérifiez les références et les doublons.",
-                    StatusCode::SERVICE_UNAVAILABLE => "Service temporairement indisponible. Réessayez plus tard.",
-                    _ => "Erreur interne. L’opération n’a pas été enregistrée.",
+                    StatusCode::BAD_REQUEST => {
+                        "Opération non enregistrée. Vérifiez les données saisies."
+                    }
+                    StatusCode::CONFLICT => {
+                        "Opération non enregistrée. Vérifiez les références et les doublons."
+                    }
+                    StatusCode::SERVICE_UNAVAILABLE => {
+                        "Service temporairement indisponible. Vérifiez le résultat enregistré avant de réessayer."
+                    }
+                    _ => "Erreur interne. Vérifiez le résultat enregistré avant de réessayer.",
                 };
-                (status, message).into_response()
+                (status, message)
             }
             Self::Template(e) => {
                 tracing::warn!(%e, "Template rendering failed");
-                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Erreur interne. Vérifiez le résultat enregistré avant de réessayer.",
+                )
             }
-        }
+        };
+        let mut response = (status, message).into_response();
+        response
+            .extensions_mut()
+            .insert(super::forms::ErrorMessage(message));
+        response
     }
 }
 // Distinguish expected constraint failures from operational or programming errors.

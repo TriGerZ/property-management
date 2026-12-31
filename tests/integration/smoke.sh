@@ -585,8 +585,15 @@ get 200 "/rent?filter=reconciliation"
 grep -Fq "href=\"/rent/$src#reconciliation\"" "$tmp/response"
 post 400 "/rent/$src/reconciliation" 'resolved_on=9999-12-31&note=Future'
 post 400 "/rent/$src/reconciliation" 'resolved_on=2024-02-11&note=Before+keys'
+grep -Fq 'id="form-error"' "$tmp/response"
+grep -Fq 'value="2024-02-11"' "$tmp/response"
+grep -Fq 'value="Before keys"' "$tmp/response"
+assert_absent 'id="payment-form"' "$tmp/response"
 post 303 "/rent/$src/reconciliation" 'resolved_on=2024-02-20&note=External+signed+account+R-001'
 post 400 "/rent/$src/reconciliation" 'resolved_on=2024-02-21&note=Replay'
+grep -Fq 'id="form-error"' "$tmp/response"
+assert_absent 'name="resolved_on"' "$tmp/response"
+assert_absent 'value="Replay"' "$tmp/response"
 [[ $(sql "SELECT reconciliation_resolved_on||'|'||reconciliation_note FROM rent_dues WHERE id=$src") == '2024-02-20|External signed account R-001' ]]
 [[ $(sql "SELECT expected||'|'||paid FROM rent_ledger WHERE id=$src") == "$old_totals" ]]
 post 400 /payments "due_id=$src&external_reference=HELD-RESOLVED&amount=1&received_on=2024-02-05"
@@ -660,6 +667,9 @@ assert_absent "action=\"/payments/$nov_payment/corrections\"" "$tmp/response"
 protected_http_operations() {
   post 400 /payments "due_id=$nov&external_reference=INVALID-HELD-NEW&amount=892&received_on=2024-11-06"
   grep -Fq 'Décompte initial protégé' "$tmp/response"
+  grep -Fq 'id="form-error"' "$tmp/response"
+  assert_absent 'id="payment-form"' "$tmp/response"
+  assert_absent 'value="INVALID-HELD-NEW"' "$tmp/response"
   post 400 "/receipts/$nov" ''
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/payment-receipts/$nov_payment" ''
