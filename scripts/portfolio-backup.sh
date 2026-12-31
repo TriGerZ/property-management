@@ -5,7 +5,12 @@ umask 077
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
 die() { echo "$*" >&2; exit 1; }
-endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+# Docker gives an explicit DOCKER_CONTEXT precedence over DOCKER_HOST.
+if [[ -n ${DOCKER_CONTEXT:-} ]]; then
+  endpoint=$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}')
+else
+  endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+fi
 case "$endpoint" in unix://*|npipe://*) ;; *) die 'Select a local Docker socket first.' ;; esac
 
 source_db() {
@@ -38,6 +43,7 @@ case "${1:-}" in
       "${client[@]}" psql -XqAtw -v ON_ERROR_STOP=1 < ops/postgres/inventory.sql
       exit
     fi
+    command -v gpg >/dev/null || die 'Install GnuPG (gpg) to create encrypted backups.'
     [[ ${BACKUP_DIR:-} == /* && -d "$BACKUP_DIR" ]] || die 'Set BACKUP_DIR to an existing absolute private directory.'
     dir=$(cd "$BACKUP_DIR" && pwd -P)
     case "$dir/" in "$root/"*) die 'Backups cannot be stored inside the checkout.' ;; esac
@@ -46,7 +52,7 @@ case "${1:-}" in
     tmp=$(mktemp "$dir/.pm-XXXXXXXX")
     trap 'rm -f -- "$tmp"' EXIT
     "${client[@]}" pg_dump -w -Fc --no-owner --no-acl |
-      gpg --batch --trust-model always --output - --encrypt --recipient "$BACKUP_RECIPIENT" > "$tmp"
+      gpg --batch --no-auto-key-retrieve --auto-key-locate local --trust-model always --output - --encrypt --recipient "$BACKUP_RECIPIENT" > "$tmp"
     [[ -s "$tmp" ]] || die 'No encrypted archive produced.'
     file="$dir/portfolio-$(date -u +%Y%m%dT%H%M%SZ)-${tmp##*-}.dump.gpg"
     ln "$tmp" "$file" || die 'Could not publish archive without overwriting an existing file.'
@@ -54,6 +60,9 @@ case "${1:-}" in
     ;;
   restore)
     [[ $# == 2 && "$2" == /* && -s "$2" ]] || die "Usage: $0 restore /absolute/path/to/trusted.dump.gpg"
+    command -v gpg >/dev/null || die 'Install GnuPG (gpg) to verify and restore backups.'
+    # Verify the whole encrypted stream before creating any database. Never write plaintext to disk.
+    gpg --no-auto-key-retrieve --decrypt -- "$2" >/dev/null || die 'Archive verification failed; no target created.'
     # No target argument: never restore into a pre-existing project or volume.
     project="pm-recovered-$(openssl rand -hex 12)"
     [[ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$project")" ]] || die 'Project collision.'
@@ -66,7 +75,7 @@ case "${1:-}" in
     owner=(docker exec -i "$target" sh /opt/pm/as-owner.sh)
     tables=$("${owner[@]}" psql -XAtqw -c "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")
     [[ "$tables" == 0 ]] || die 'Refusing a nonempty target.'
-    gpg --decrypt --output - -- "$2" |
+    gpg --no-auto-key-retrieve --decrypt --output - -- "$2" |
       "${owner[@]}" pg_restore -w --dbname=property_management --exit-on-error --single-transaction --no-owner --no-acl >/dev/null
     "${owner[@]}" psql -XqAtw -v ON_ERROR_STOP=1 < ops/postgres/inventory.sql >/dev/null
     printf '%s\n' "$project"

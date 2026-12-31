@@ -2,6 +2,7 @@
 # Called only with the synthetic dump and inventory built by the guarded HTTP suite.
 set -euo pipefail
 umask 077
+command -v gpg >/dev/null || { echo 'GnuPG (gpg) is required for the encrypted recovery fixture.' >&2; exit 1; }
 [[ $# == 3 && -s "$1" && -s "$2" && "$3" =~ ^sha256:[0-9a-f]{64}$ ]]
 sandbox=$(mktemp -d)
 legacy_project="pm-test-legacy-$(openssl rand -hex 12)"
@@ -36,10 +37,19 @@ docker exec -i "$legacy" pg_restore -w -h 127.0.0.1 -U property_manager -d prope
   --single-transaction --exit-on-error --no-owner --no-acl < "$1"
 op=(bash scripts/portfolio-backup.sh)
 if "${op[@]}" save "$legacy_project" >/dev/null 2>&1; then echo 'Missing legacy guard.' >&2; exit 1; fi
+if BACKUP_RECIPIENT=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF "${op[@]}" save "$legacy_project" --legacy >/dev/null 2>&1; then
+  echo 'Unknown GnuPG recipient unexpectedly succeeded.' >&2; exit 1
+fi
+[[ -z "$(ls -A "$BACKUP_DIR")" ]]
 archive=$("${op[@]}" save "$legacy_project" --legacy)
 [[ -s "$archive" && "$archive" == "$BACKUP_DIR/"*.dump.gpg ]]
 "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/before"
 cmp "$2" "$sandbox/before"
+head -c 64 "$archive" > "$sandbox/truncated.gpg"
+if "${op[@]}" restore "$sandbox/truncated.gpg" >"$sandbox/rejected" 2>&1; then
+  echo 'Truncated archive accepted.' >&2; exit 1
+fi
+if grep -Fq 'Isolated target:' "$sandbox/rejected"; then echo 'Invalid archive provisioned a target.' >&2; exit 1; fi
 recovered=$("${op[@]}" restore "$archive")
 [[ "$recovered" =~ ^pm-recovered-[a-f0-9]{24}$ ]]
 stack=(docker compose -p "$recovered" -f compose.yml)
