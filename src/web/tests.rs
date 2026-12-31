@@ -1513,9 +1513,18 @@ fn historical_review_suppresses_issuance_and_escapes_party_names() {
     assert!(!html.contains("<Example>"));
     assert!(!html.contains("Générer le reçu"));
     page.dues[0].paid = page.dues[0].expected;
-    assert!(!page.render().unwrap().contains("action=\"/receipts/12?version="));
+    assert!(
+        !page
+            .render()
+            .unwrap()
+            .contains("action=\"/receipts/12?version=")
+    );
     page.review.draft = None;
-    assert!(page.render().unwrap().contains("action=\"/receipts/12?version="));
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("action=\"/receipts/12?version=")
+    );
 }
 
 #[test]
@@ -1887,7 +1896,11 @@ fn incomplete_issue_city_blocks_only_new_document_generation() {
     page.dues[0].paid = paid.expected;
     // The historical snapshot (including SCI or an explicitly recorded
     // personal owner) is independent of the current personal profile.
-    assert!(page.render().unwrap().contains("action=\"/receipts/12?version="));
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("action=\"/receipts/12?version=")
+    );
 
     page.profile.receipt_city.clear();
     page.dues[0].issued = true;

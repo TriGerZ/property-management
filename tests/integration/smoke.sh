@@ -1078,6 +1078,8 @@ amend_values='kind=terms&rent=105&charges=15&charge_type=provisions&due_on=2024-
 post 400 "/rent/$amend_jan/amendment" "$amend_values&version=$amend_version&reason="
 post 400 "/rent/$amend_jan/amendment" "${amend_values/rent=105/rent=bad}&version=$amend_version&reason=Invalid"
 grep -Fq 'value="bad"' "$tmp/response"
+post 400 "/rent/$amend_jan/amendment" "${amend_values/charge_type=provisions/charge_type=invalid}&version=$amend_version&reason=Invalid"
+grep -Fq 'selected disabled>Choisissez le mode applicable' "$tmp/response"
 [[ $(sql "SELECT count(*) FROM due_snapshot_changes WHERE due_id=$amend_jan") == 0 ]]
 post 303 "/rent/$amend_jan/amendment" "$amend_values&version=$amend_version&reason=Verified+charge+error"
 [[ $(sql "SELECT rent_cents||'|'||charges_cents||'|'||due_on FROM rent_dues WHERE id=$amend_jan") == '10500|1500|2024-01-03' ]]
@@ -1087,6 +1089,8 @@ post 303 "/rent/$amend_jan/amendment" "$amend_values&version=$amend_version&reas
 post 400 "/rent/$amend_jan/amendment" "$amend_values&version=$amend_version&reason=Stale"
 [[ $(sql "SELECT count(*) FROM due_snapshot_changes WHERE due_id=$amend_jan") == 1 ]]
 amend_version=$(due_version "$amend_jan")
+post 400 "/rent/$amend_jan/amendment" "$amend_values&version=$amend_version&reason=No+change"
+[[ $(sql "SELECT count(*) FROM due_snapshot_changes WHERE due_id=$amend_jan") == 1 ]]
 post 303 "/rent/$amend_jan/amendment" "kind=identity&version=$amend_version&reason=Correct+tenant&${amend_parties/Tenant+fictitious/Corrected+tenant}"
 [[ $(sql "SELECT (before_state->>'tenant_name')||'|'||(after_state->>'tenant_name') FROM due_snapshot_changes WHERE due_id=$amend_jan AND kind='identity'") == 'Tenant fictitious|Corrected tenant' ]]
 get 200 "/rent/$amend_jan"
@@ -1139,7 +1143,10 @@ post 200 /leases "$amend_exit"
 amend_exit_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
 [[ -n "$amend_exit_key" ]]
 amend_mar_version=$(due_version "$amend_mar")
-post 303 "/rent/$amend_mar/amendment" "kind=terms&version=$amend_mar_version&rent=101&charges=10&charge_type=provisions&due_on=2024-03-06&reason=Verified+March"
+amend_mar_form="kind=terms&version=$amend_mar_version&rent=101&charges=10&charge_type=provisions&due_on=2024-03-06&reason=Verified+March"
+race "SELECT id FROM rent_dues WHERE id=$amend_mar FOR UPDATE" "/rent/$amend_mar/amendment" "$amend_mar_form" "/rent/$amend_mar/amendment" "$amend_mar_form"
+expect_race_pair '303,400'
+[[ $(sql "SELECT count(*) FROM due_snapshot_changes WHERE due_id=$amend_mar") == 1 ]]
 post 400 /leases "$amend_exit&retire_unpaid=true&exit_key=$amend_exit_key"
 [[ $(sql "SELECT cancelled_at IS NULL FROM rent_dues WHERE id=$amend_mar") == t ]]
 post 200 /leases "$amend_exit"

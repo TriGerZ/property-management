@@ -385,6 +385,24 @@ mod tests {
     }
 
     #[test]
+    fn amendment_recovery_never_replays_stale_or_other_form_values() {
+        let draft = Target::DueAmendment(12).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("version".into(), "12:7:0:0".into()),
+                ("kind".into(), "terms".into()),
+                ("rent".into(), "bad".into()),
+            ]),
+        );
+        assert!(draft.due_amendment(12_i64, "12:7:0:0", "terms"));
+        assert!(!draft.due_amendment(12_i64, "12:8:0:0", "terms"));
+        assert!(!draft.due_amendment(12_i64, "12:7:0:0", "identity"));
+        assert!(!draft.due_amendment(13_i64, "12:7:0:0", "terms"));
+        let stale = draft.due_amendment(12_i64, "12:8:0:0", "terms");
+        assert_eq!(draft.retained("rent", "100,00", stale), "100,00");
+    }
+
+    #[test]
     fn canonical_destinations_and_bounded_values() {
         let draft = Target::Property.draft(
             "Saisie invalide",

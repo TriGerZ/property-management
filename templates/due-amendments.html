@@ -11,10 +11,14 @@
 <label>Loyer hors charges (€)<input name="rent" inputmode="decimal" required value="{{ draft.retained("rent", self.money(a.rent_cents), retained) }}"></label>
 <label>Charges (€)<input name="charges" inputmode="decimal" required value="{{ draft.retained("charges", self.money(a.charges_cents), retained) }}"></label>
 </div>
-<label>Mode des charges<select name="charge_type">
-{% if a.charge_type.is_empty() %}<option value="" {% if draft.retained("charge_type", a.charge_type.as_str(), retained)=="" %}selected{% endif %}>Mode historique non renseigné</option>{% endif %}
-<option value="provisions" {% if draft.retained("charge_type", a.charge_type.as_str(), retained)=="provisions" %}selected{% endif %}>Provisions</option>
-<option value="flat" {% if draft.retained("charge_type", a.charge_type.as_str(), retained)=="flat" %}selected{% endif %}>Forfait</option>
+{% let selected_mode=draft.retained("charge_type", a.charge_type.as_str(), retained) %}
+<label>Mode des charges<select name="charge_type" {% if !a.charge_type.is_empty() %}required{% endif %}>
+{% if a.charge_type.is_empty() %}<option value="" {% if selected_mode=="" %}selected{% endif %}>Mode historique non renseigné</option>{% endif %}
+{% if selected_mode!="provisions" && selected_mode!="flat" && (!selected_mode.is_empty() || !a.charge_type.is_empty()) %}
+<option value="" selected disabled>Choisissez le mode applicable</option>
+{% endif %}
+<option value="provisions" {% if selected_mode=="provisions" %}selected{% endif %}>Provisions</option>
+<option value="flat" {% if selected_mode=="flat" %}selected{% endif %}>Forfait</option>
 </select></label>
 <label>Date d’exigibilité<input name="due_on" type="date" required value="{{ draft.retained("due_on", a.due_on, retained) }}"></label>
 <label>Motif de la rectification<input name="reason" required maxlength="200" value="{{ draft.retained("reason", "", retained) }}"></label>
@@ -38,7 +42,8 @@
 <input type="hidden" name="owner_name" value="{{ a.owner_name }}"><input type="hidden" name="owner_address" value="{{ a.owner_address }}">
 {% else %}
 <label>Logement loué<input name="rental_address" required maxlength="200" value="{{ draft.retained("rental_address", a.rental_address.as_str(), retained) }}"></label>
-<label>Détention<select name="ownership" required><option value="personal" {% if draft.retained("ownership", a.ownership.as_str(), retained)=="personal" %}selected{% endif %}>En propre</option><option value="sci" {% if draft.retained("ownership", a.ownership.as_str(), retained)=="sci" %}selected{% endif %}>SCI</option></select></label>
+{% let selected_ownership=draft.retained("ownership", a.ownership.as_str(), retained) %}
+<label>Détention<select name="ownership" required>{% if selected_ownership!="personal" && selected_ownership!="sci" %}<option value="" selected disabled>Choisissez la détention</option>{% endif %}<option value="personal" {% if selected_ownership=="personal" %}selected{% endif %}>En propre</option><option value="sci" {% if selected_ownership=="sci" %}selected{% endif %}>SCI</option></select></label>
 <label>Bailleur<input name="owner_name" required maxlength="200" value="{{ draft.retained("owner_name", a.owner_name.as_str(), retained) }}"></label>
 <label>Adresse du bailleur<input name="owner_address" required maxlength="200" value="{{ draft.retained("owner_address", a.owner_address.as_str(), retained) }}"></label>
 {% endif %}
@@ -46,6 +51,8 @@
 <button type="submit" class="btn primary">Enregistrer les coordonnées</button>
 </form>
 </details>
+{% else if a.identity_confirmed %}
+<p class="muted small">Les coordonnées confirmées sont protégées par un document déjà généré. Conservez le document d’origine.</p>
 {% endif %}
 {% endif %}
 {% endif %}
