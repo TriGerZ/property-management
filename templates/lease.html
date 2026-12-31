@@ -44,7 +44,8 @@
 {% endif %}
 {% if l.id>0 %}
 <p>{% if edit.financial_tracking %}Suivi financier depuis le {{ self.date_label(edit.tracking_start_on) }}.{% else %}Archive sans suivi financier : historique des paiements inconnu.{% endif %}</p>
-<p>Pour une fin de bail en cours de mois, indiquez le dernier jour dû, préavis compris. Vous pourrez vérifier le prorata avant de remplacer une échéance existante.</p>
+<p>La fin du bail ci-dessus représente le dernier jour dû, préavis et relocation éventuelle compris (jour inclus). Le départ physique peut être antérieur. Vérifiez le dernier jour dû avant toute confirmation.</p>
+<div class="fields"><label>Départ effectif (si connu)<input type="date" name="departure_on" value="{{ l.departure_on }}" max="{{ today }}"></label><label>Remise des clés (si connue)<input type="date" name="keys_returned_on" value="{{ l.keys_returned_on }}" max="{{ today }}"></label></div>
 <p>Les coordonnées modifiées s’appliqueront aux nouvelles échéances. Les échéances existantes conservent leurs coordonnées.</p>{% endif %}
 <p>Pour tout mois incomplet, précisez ensuite les montants dans Loyers.</p></section>
 <section><h3>3 / 3 · Conditions financières</h3>

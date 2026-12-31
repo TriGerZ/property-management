@@ -304,14 +304,26 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await checkAccessibility(page, name + " termination review");
     if (isMobile) {
       await exit.getByRole("heading", { name: "Régularisation nécessaire" }).waitFor();
-      assert.equal(await exit.getByRole("button").count(), 0);
+      await exit.getByRole("button", { name: "Enregistrer la fin et laisser à régulariser" }).waitFor();
       assert((await exit.textContent()).includes("Excédent à vérifier"));
-      await exit.getByRole("link", { name: "Consulter les documents et versements" }).click();
+      await exit.getByRole("button", { name: "Enregistrer la fin et laisser à régulariser" }).click();
+      await page.waitForURL(destination);
+      await page.getByText("Fin enregistrée · échéances à régulariser.", { exact: false }).waitFor();
+      await page.getByRole("link", { name: "Voir les échéances concernées" }).click();
+      await page.locator(".rent-record").filter({hasText: tenant}).getByRole("link", {name: "Régularisation à vérifier"}).click();
+      await page.getByRole("heading", { name: "Régularisation nécessaire" }).waitFor();
       await page.getByRole("heading", { name: "Quittance générée" }).waitFor();
+      assert.equal(await page.locator("#payment-form").count(), 0);
+      await checkAccessibility(page, name + " held historical period");
+      await page.getByLabel("Date de régularisation effective").fill("2024-05-20");
+      await page.getByLabel("Référence ou justificatif conservé hors application").fill("Fictional external final account");
+      await page.getByRole("button", { name: "Confirmer la régularisation réalisée" }).click();
+      await page.getByRole("heading", { name: "Régularisation enregistrée hors application" }).waitFor();
+      assert.equal(await page.locator("#payment-form").count(), 0);
     } else {
       assert.match(await exit.textContent(), /15 jours sur 31/);
-      await exit.getByRole("link", { name: "Retour au bail sans enregistrer" }).click();
-      assert.equal(await input("end_on").inputValue(), "2024-05-31");
+      await exit.getByRole("button", { name: "Retour au bail sans enregistrer" }).click();
+      assert.equal(await input("end_on").inputValue(), "2024-05-15");
       await requestExit();
       await exit.getByLabel("Date d’exigibilité").fill("2024-05-04");
       await exit.getByRole("button", { name: "Confirmer les montants et enregistrer le bail" }).click();

@@ -211,7 +211,7 @@
                   <dd>{{ self.date_label(l.start_on) }}</dd>
                 </div>
                 <div>
-                  <dt>Fin</dt>
+                  <dt>Dernier jour dû</dt>
                   <dd>{% if l.end_on.is_empty() %}Non renseignée{% else %}{{ self.date_label(l.end_on) }}{% endif %}</dd>
                 </div>
                 <div>
@@ -232,6 +232,8 @@
               {% else if l.tracking_start_on > l.start_on %}
                 <p class="muted small">Suivi financier depuis le {{ self.date_label(l.tracking_start_on) }}. Historique antérieur inconnu.</p>
               {% endif %}
+              {% if !l.departure_on.is_empty() || !l.keys_returned_on.is_empty() %}<p class="muted">{% if !l.departure_on.is_empty() %}Départ effectif : {{ self.date_label(l.departure_on) }}{% endif %}{% if !l.keys_returned_on.is_empty() %} · Remise des clés : {{ self.date_label(l.keys_returned_on) }}{% endif %}</p>{% endif %}
+              {% if l.reconciliation_required %}<p class="callout warning">Fin enregistrée · échéances à régulariser. <a href="/properties/{{ property.id }}/rent?filter=reconciliation">Voir les échéances concernées</a></p>{% endif %}
               {% if l.kind=="other" || l.kind.is_empty() || l.signed_on.is_empty() || l.energy_class.is_empty() || l.advance_months.is_empty() %}<p class="callout warning">Régime, signature, DPE ou périodicité à vérifier dans les obligations du bail.</p>{% endif %}
               {% if l.financial_tracking && l.due_day.is_empty() %}
                 <p class="callout warning">Complétez le bail pour activer les échéances.</p>

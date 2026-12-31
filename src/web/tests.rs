@@ -22,6 +22,9 @@ fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
         delivered: String::new(),
         channel: String::new(),
         charge_type_known: true,
+        reconciliation_required: false,
+        reconciliation_resolved_on: None,
+        reconciliation_note: None,
     };
     assert_eq!(due.balance(), 400);
     assert!(!due.late(&day));
@@ -52,6 +55,9 @@ fn example_page() -> Page {
         delivered: String::new(),
         channel: String::new(),
         charge_type_known: true,
+        reconciliation_required: false,
+        reconciliation_resolved_on: None,
+        reconciliation_note: None,
     };
     let older = Due {
         id: 13,
@@ -75,6 +81,7 @@ fn example_page() -> Page {
         receipt_eligible: true,
         receipt_issued: false,
         final_receipt_issued: false,
+        reconciliation_required: false,
     };
     Page {
         section: String::new(),
@@ -1429,4 +1436,30 @@ fn historical_review_suppresses_issuance_and_escapes_party_names() {
     assert!(!page.render().unwrap().contains("action=\"/receipts/12\""));
     page.review.draft = None;
     assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
+}
+
+#[test]
+fn held_historical_due_is_not_a_new_claim() {
+    let mut page = example_page();
+    let month = page.dues[0].period_start;
+    let today = page.today;
+    page.dues[0].reconciliation_required = true;
+    let d = &page.dues[0];
+    assert!(d.needs_action(&today));
+    assert!(!d.late(&today));
+    assert!(!d.matches_filter("outstanding", &today));
+    assert!(d.matches_filter("reconciliation", &today));
+    assert_eq!(d.status(&today), "À régulariser");
+    let paid = d.paid;
+    let mut dues = vec![d.clone()];
+    let summary = summarize_dues(&mut dues, "", month, true, "all", &today);
+    assert_eq!(
+        (summary.expected, summary.remaining, summary.received),
+        (0, 0, paid)
+    );
+    assert_eq!(summary.tasks.len(), 1);
+    dues[0].reconciliation_resolved_on = Some(today);
+    assert!(!dues[0].needs_action(&today));
+    assert!(!dues[0].matches_filter("outstanding", &today));
+    assert_eq!(dues[0].status(&today), "Régularisé hors application");
 }
