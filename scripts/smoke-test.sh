@@ -54,7 +54,11 @@ fi
 post 409 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
 grep -q 'Cette référence de paiement existe déjà' "$tmp/response"
 post 303 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&amount=100'
-post 400 /payment-receipts/2 ''
+# A rejected duplicate can consume an identity value. Read the actual final credit id.
+curl -fsS "$base/rent/1" -o "$tmp/full-detail.html"
+final_payment_id=$(grep -o 'id="payment-[0-9][0-9]*"' "$tmp/full-detail.html" | tail -n 1 | tr -cd '0-9')
+[[ -n "$final_payment_id" ]]
+post 400 "/payment-receipts/$final_payment_id" ''
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=&phone=&email='
 post 400 /receipts/1 ''
 grep -q 'avant de générer la quittance' "$tmp/response"
@@ -70,7 +74,7 @@ cmp "$tmp/receipt.pdf" "$tmp/receipt2.pdf"
 post 303 /payment-receipts/1 ''
 curl -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt-after-full.pdf"
 cmp "$tmp/partial-receipt.pdf" "$tmp/partial-receipt-after-full.pdf"
-post 400 /payment-receipts/2 ''
+post 400 "/payment-receipts/$final_payment_id" ''
 post 404 /payment-receipts/999999 ''
 
 post 409 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&amount=100'
