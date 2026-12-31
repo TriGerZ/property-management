@@ -12,8 +12,15 @@ pub(super) struct OccupiedPeriod {
 impl OccupiedPeriod {
     pub(super) fn label(&self) -> String {
         match self.end_on {
-            Some(end) => format!("du {} au {}", self.start_on.format("%d/%m/%Y"), end.format("%d/%m/%Y")),
-            None => format!("depuis le {} (sans fin renseignée)", self.start_on.format("%d/%m/%Y")),
+            Some(end) => format!(
+                "du {} au {}",
+                self.start_on.format("%d/%m/%Y"),
+                end.format("%d/%m/%Y")
+            ),
+            None => format!(
+                "depuis le {} (sans fin renseignée)",
+                self.start_on.format("%d/%m/%Y")
+            ),
         }
     }
 }
@@ -42,7 +49,11 @@ impl Window {
             (None, None) => "Toutes les dates".into(),
             (None, Some(end)) => format!("Jusqu’au {}", end.format("%d/%m/%Y")),
             (Some(start), None) => format!("À partir du {}", start.format("%d/%m/%Y")),
-            (Some(start), Some(end)) => format!("Du {} au {}", start.format("%d/%m/%Y"), end.format("%d/%m/%Y")),
+            (Some(start), Some(end)) => format!(
+                "Du {} au {}",
+                start.format("%d/%m/%Y"),
+                end.format("%d/%m/%Y")
+            ),
         }
     }
 }
@@ -56,13 +67,23 @@ pub(super) fn free_windows(occupied: &[OccupiedPeriod]) -> Vec<Window> {
         if let Some(end) = period.start_on.pred_opt()
             && next.is_none_or(|start| start <= end)
         {
-            windows.push(Window { start: next, end: Some(end) });
+            windows.push(Window {
+                start: next,
+                end: Some(end),
+            });
         }
-        let Some(end) = period.end_on else { return windows };
-        let Some(after) = end.succ_opt() else { return windows };
+        let Some(end) = period.end_on else {
+            return windows;
+        };
+        let Some(after) = end.succ_opt() else {
+            return windows;
+        };
         next = Some(next.map_or(after, |start: NaiveDate| start.max(after)));
     }
-    windows.push(Window { start: next, end: None });
+    windows.push(Window {
+        start: next,
+        end: None,
+    });
     windows
 }
 
@@ -75,7 +96,10 @@ mod tests {
     }
 
     fn period(start: &str, end: Option<&str>) -> OccupiedPeriod {
-        OccupiedPeriod { start_on: date(start), end_on: end.map(date) }
+        OccupiedPeriod {
+            start_on: date(start),
+            end_on: end.map(date),
+        }
     }
 
     #[test]
