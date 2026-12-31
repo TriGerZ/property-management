@@ -213,7 +213,7 @@ post 404 /dues 'lease_id=1&period_start=2025-01-10&period_end=2025-01-25&due_on=
 [[ "$(request -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://untrusted.example' -d 'label=untrusted' "$base/properties")" == 403 ]]
 request -fsS "$base/documents" -o "$tmp/documents.html"
 grep -q 'Appartement test' "$tmp/documents.html"
-grep -q 'Télécharger PDF' "$tmp/documents.html"
+grep -q 'Télécharger la quittance' "$tmp/documents.html"
 # Archived document listing must identify the original printed recipient,
 # even after the lease name (and issuer profile) have been edited.
 [[ $(grep -o 'Locataire test' "$tmp/documents.html" | wc -l) -eq 2 ]]
@@ -232,7 +232,7 @@ grep -q 'id="tasks-heading"' "$tmp/dashboard.html"
 grep -q '/rent?month=2024-02&amp;filter=received' "$tmp/dashboard.html"
 request -fsS "$base/rent?month=2024-02&filter=paid" -o "$tmp/filtered.html"
 [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/filtered.html" | wc -l) -eq 1 ]]
-grep -q 'Quittance PDF' "$tmp/filtered.html"
+grep -q 'Télécharger la quittance' "$tmp/filtered.html"
 request -fsS "$base/rent/1" -o "$tmp/detail.html"
 grep -q 'TEST-001' "$tmp/detail.html"
 grep -q 'TEST-002' "$tmp/detail.html"

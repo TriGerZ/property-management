@@ -42,7 +42,7 @@ grep -q 'Le Belvédère' "$tmp/vacant"
 curl --noproxy '*' -fsS --max-time 30 "$base/rent?filter=partial" -o "$tmp/partial"
 grep -q 'Maison Azur' "$tmp/partial"
 curl --noproxy '*' -fsS --max-time 30 "$base/documents" -o "$tmp/documents"
-grep -q 'Télécharger PDF' "$tmp/documents"
+grep -q 'Télécharger la quittance' "$tmp/documents"
 grep -q 'Reçus de paiement partiel' "$tmp/documents"
 grep -q 'Remplacé par la quittance' "$tmp/documents"
 
