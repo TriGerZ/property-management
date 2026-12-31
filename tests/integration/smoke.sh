@@ -142,11 +142,11 @@ for _ in 1 2; do
   [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/rent" | wc -l) -eq 1 ]]
   [[ $(grep -o 'action="/partial"' "$tmp/rent" | wc -l) -eq 2 ]]
 done
-partial='lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50'
+partial='lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50&charge_type=flat'
 post 303 /partial "$partial"
 post 400 /partial "$partial"
-post 303 /partial 'lease_id=1&start=2024-03-01&end=2024-03-10&due_on=2024-03-05&rent=300&charges=20'
-post 400 /partial 'lease_id=1&start=2024-02-01&end=2024-02-29&due_on=2024-02-01&rent=300&charges=20'
+post 303 /partial 'lease_id=1&start=2024-03-01&end=2024-03-10&due_on=2024-03-05&rent=300&charges=20&charge_type=flat'
+post 400 /partial 'lease_id=1&start=2024-02-01&end=2024-02-29&due_on=2024-02-01&rent=300&charges=20&charge_type=flat'
 first_credit='due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
 race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /payments "$first_credit" /payments "$first_credit"
 expect_race_pair '303,409'
@@ -329,7 +329,7 @@ future=$(sql 'SELECT current_date+1')
 post 400 /settings 'name=&address=Ignored&receipt_city=Ignored&phone=&email='
 post 400 /properties 'id=0&label=&address=Ignored&kind=Studio&rooms=1&surface=20&ownership=personal'
 post 400 /leases "$lease&start_on=2024-03-10&end_on=2024-03-01"
-post 400 /partial 'lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=0&charges=0'
+post 400 /partial 'lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=0&charges=0&charge_type=flat'
 post 400 /payments "due_id=$jan&external_reference=TEST-FUTURE&received_on=$future&amount=20"
 post 400 /payments "due_id=$jan&external_reference=TEST-NEGATIVE&received_on=2024-01-05&amount=-20"
 post 404 /payments 'due_id=999999&external_reference=TEST-NOT-FOUND&received_on=2024-01-05&amount=20'

@@ -21,7 +21,7 @@ esac
 
 check_marker() {
   local url="$1" token="$2"
-  [[ "$(curl -fsS --max-time 10 -H "X-Integration-Test-Token: $token" "$url/integration-check")" == property-management:disposable-ready ]]
+  [[ "$(curl --noproxy '*' -fsS --max-time 10 -H "X-Integration-Test-Token: $token" "$url/integration-check")" == property-management:disposable-ready ]]
 }
 
 # The independently issued runtime token proves this is an intentional test stack.
@@ -83,8 +83,8 @@ SQL
 due_id=$(db_sql "$source_db" "$source_user" -c 'SELECT due_id FROM receipts ORDER BY due_id LIMIT 1')
 payment_id=$(db_sql "$source_db" "$source_user" -c 'SELECT payment_id FROM payment_receipts ORDER BY payment_id LIMIT 1')
 [[ "$due_id" =~ ^[0-9]+$ && "$payment_id" =~ ^[0-9]+$ ]]
-curl -fsS --max-time 10 "$source_base/receipts/$due_id" -o "$tmp/original-receipt.pdf"
-curl -fsS --max-time 10 "$source_base/payment-receipts/$payment_id" -o "$tmp/original-payment-receipt.pdf"
+curl --noproxy '*' -fsS --max-time 10 "$source_base/receipts/$due_id" -o "$tmp/original-receipt.pdf"
+curl --noproxy '*' -fsS --max-time 10 "$source_base/payment-receipts/$payment_id" -o "$tmp/original-payment-receipt.pdf"
 head -c 5 "$tmp/original-receipt.pdf" | grep -q '^%PDF-'
 head -c 5 "$tmp/original-payment-receipt.pdf" | grep -q '^%PDF-'
 file_hash() {
@@ -129,7 +129,7 @@ restore_app=$(docker run --pull=never --detach --rm \
 restore_base="http://$(docker port "$restore_app" 8080/tcp)"
 [[ "$restore_base" =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ && "$restore_base" != "$source_base" ]]
 for _ in $(seq 1 60); do
-  if curl -fsS --max-time 2 "$restore_base/readyz" >/dev/null 2>&1; then break; fi
+  if curl --noproxy '*' -fsS --max-time 2 "$restore_base/readyz" >/dev/null 2>&1; then break; fi
   sleep 1
 done
 check_marker "$restore_base" "$restore_token"
@@ -142,16 +142,16 @@ restore_app_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.
 
 fingerprint "$restore_db" "$restore_user" > "$tmp/restored.fingerprint"
 cmp "$tmp/original.fingerprint" "$tmp/restored.fingerprint"
-curl -fsS --max-time 10 "$restore_base/receipts/$due_id" -o "$tmp/restored-receipt.pdf"
-curl -fsS --max-time 10 "$restore_base/payment-receipts/$payment_id" -o "$tmp/restored-payment-receipt.pdf"
+curl --noproxy '*' -fsS --max-time 10 "$restore_base/receipts/$due_id" -o "$tmp/restored-receipt.pdf"
+curl --noproxy '*' -fsS --max-time 10 "$restore_base/payment-receipts/$payment_id" -o "$tmp/restored-payment-receipt.pdf"
 cmp "$tmp/original-receipt.pdf" "$tmp/restored-receipt.pdf"
 cmp "$tmp/original-payment-receipt.pdf" "$tmp/restored-payment-receipt.pdf"
 
 # Stop only the newly created database: process liveness must be independent of
 # database readiness. The SQLx connection acquisition timeout can take 30 seconds.
 docker stop --time 2 "$restore_db" >/dev/null
-[[ "$(curl -sS --max-time 45 -o /dev/null -w '%{http_code}' "$restore_base/readyz")" == 503 ]]
-curl -fsS --max-time 10 "$restore_base/livez" >/dev/null
+[[ "$(curl --noproxy '*' -sS --max-time 45 -o /dev/null -w '%{http_code}' "$restore_base/readyz")" == 503 ]]
+curl --noproxy '*' -fsS --max-time 10 "$restore_base/livez" >/dev/null
 check_marker "$source_base" "$source_token"
 fingerprint "$source_db" "$source_user" > "$tmp/source-after.fingerprint"
 cmp "$tmp/original.fingerprint" "$tmp/source-after.fingerprint"

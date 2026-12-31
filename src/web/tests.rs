@@ -802,11 +802,57 @@ async fn invalid_payment_amount_and_reference_fail_before_database_access() {
         due_on: day,
         rent: "0".into(),
         charges: "0".into(),
+        charge_type: "flat".into(),
     };
     assert!(matches!(
         partial(State(pool), Form(partial_form)).await,
         Err(AppError::Invalid(_))
     ));
+}
+
+#[tokio::test]
+async fn unconfirmed_period_requires_an_explicit_valid_charge_mode_before_database_access() {
+    let pool = closed_pool().await;
+    let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    for invalid in ["", "unknown"] {
+        let form = PartialForm {
+            lease_id: 1,
+            start: day,
+            end: day,
+            due_on: day,
+            rent: "450".into(),
+            charges: "50".into(),
+            charge_type: invalid.into(),
+        };
+        assert!(matches!(
+            partial(State(pool.clone()), Form(form)).await,
+            Err(AppError::Invalid("Mode de charges invalide"))
+        ));
+    }
+    assert_eq!(valid_charge_type("flat").unwrap(), "flat");
+    assert_eq!(valid_charge_type("provisions").unwrap(), "provisions");
+}
+
+#[test]
+fn pending_period_form_has_no_implicit_charge_mode() {
+    let mut page = example_page();
+    page.section = "rent".into();
+    page.pending.push(Pending {
+        lease_id: 1,
+        label: "Example property".into(),
+        tenant_name: "Example tenant".into(),
+        period_start: page.today,
+        period_end: page.today,
+    });
+    let html = page.render().unwrap();
+    let (_, mode) = html
+        .split_once("<select name=\"charge_type\" required>")
+        .unwrap();
+    let (options, _) = mode.split_once("</select>").unwrap();
+    assert!(options.starts_with("<option value=\"\" selected disabled>"));
+    assert!(options.contains("<option value=\"provisions\">"));
+    assert!(options.contains("<option value=\"flat\">"));
+    assert_eq!(options.matches(" selected").count(), 1);
 }
 
 #[test]

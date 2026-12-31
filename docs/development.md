@@ -133,11 +133,11 @@ cargo llvm-cov --locked --lib --bins
 
 GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. It does not impose a threshold until a baseline is established. The integration job tests the packaged application independently; its results are not included in the unit-test coverage percentage.
 
-Run the integration suite from the repository root. Docker Compose, Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS).
+Run the integration suite from the repository root. Docker Compose, Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS). Playwright may also require Chromium system libraries on Linux; install them with `npx playwright install-deps chromium` from the browser test directory if needed.
 
 ```sh
 bash scripts/integration.sh
-# Run the real Chromium browser scenario too (requires Node.js/npm).
+# Run the real Chromium browser scenario too (requires Node.js 20+ and npm).
 WITH_BROWSER=1 bash scripts/integration.sh
 ```
 

@@ -8,7 +8,7 @@ db_name="${TEST_DB_NAME:?Set the disposable database name}"
 db_user="${TEST_DB_USER:?Set the disposable database user}"
 [[ "$base" =~ ^http://(127\.0\.0\.1|localhost):[0-9]{1,5}$ ]] || { echo 'Expected a loopback test URL.' >&2; exit 1; }
 [[ "$db_name" == property_management_test || "$db_name" == portfolio_demo ]] || { echo 'Unexpected database name.' >&2; exit 1; }
-[[ "$(curl --noproxy '*' --fail --silent --show-error -H "X-Integration-Test-Token: $token" "$base/integration-check")" == property-management:disposable-ready ]] || {
+[[ "$(curl --noproxy '*' --connect-timeout 5 --max-time 30 --fail --silent --show-error -H "X-Integration-Test-Token: $token" "$base/integration-check")" == property-management:disposable-ready ]] || {
     echo 'Charge-history test requires the populated disposable integration stack.' >&2
     exit 1
 }
@@ -22,7 +22,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 post() {
     local expected="$1" path="$2" data="$3" actual
-    actual="$(curl --noproxy '*' -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$data" "$base$path")"
+    actual="$(curl --noproxy '*' --connect-timeout 5 --max-time 30 -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$data" "$base$path")"
     if [[ "$actual" != "$expected" ]]; then
         printf 'Expected %s, got %s for %s\n' "$expected" "$actual" "$path" >&2
         cat "$tmp/response" >&2
@@ -30,7 +30,7 @@ post() {
     fi
 }
 download() {
-    curl --noproxy '*' -fsS "$base$1" -o "$2"
+    curl --noproxy '*' --connect-timeout 5 --max-time 30 -fsS "$base$1" -o "$2"
 }
 assert_absent() {
     if grep -Fq "$1" "$2"; then
@@ -47,10 +47,9 @@ lease_id="$(sql "SELECT id FROM leases WHERE property_id=$property_id")"
 [[ "$lease_id" =~ ^[0-9]+$ ]]
 full_due="$(sql "SELECT id FROM rent_dues WHERE lease_id=$lease_id AND period_start='2024-02-01'")"
 [[ "$full_due" =~ ^[0-9]+$ ]]
-post 303 /partial "lease_id=$lease_id&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50"
-partial_due="$(sql "SELECT id FROM rent_dues WHERE lease_id=$lease_id AND period_start='2024-01-15'")"
-[[ "$partial_due" =~ ^[0-9]+$ ]]
-[[ "$(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$lease_id AND charge_type='flat'")" == 2 ]]
+# Leave the first incomplete period unconfirmed under the original flat mode.
+[[ "$(sql "SELECT count(*) FROM pending_periods WHERE lease_id=$lease_id AND period_start='2024-01-15' AND partial")" == 1 ]]
+[[ "$(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$lease_id AND charge_type='flat'")" == 1 ]]
 
 # Simulate an unissued pre-migration historical due. Its true charge mode is unknown.
 legacy_due="$(sql "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents)
@@ -58,6 +57,17 @@ legacy_due="$(sql "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on
 [[ "$legacy_due" =~ ^[0-9]+$ ]]
 post 303 /leases "id=$lease_id&charge_type=provisions&rent=1000&charges=200&$lease"
 [[ "$(sql "SELECT charge_type FROM leases WHERE id=$lease_id")" == provisions ]]
+# An incomplete period may be confirmed after the lease terms have changed.
+# Require the operator's explicit historical selection; never inherit the new mode.
+partial="lease_id=$lease_id&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50"
+post 422 /partial "$partial"
+post 400 /partial "$partial&charge_type="
+post 400 /partial "$partial&charge_type=invalid"
+[[ "$(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$lease_id AND period_start='2024-01-15'")" == 0 ]]
+post 303 /partial "$partial&charge_type=flat"
+partial_due="$(sql "SELECT id FROM rent_dues WHERE lease_id=$lease_id AND period_start='2024-01-15'")"
+[[ "$partial_due" =~ ^[0-9]+$ ]]
+[[ "$(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$lease_id AND charge_type='flat'")" == 2 ]]
 [[ "$(sql "SELECT charge_type || ':' || rent_cents || ':' || charges_cents FROM rent_dues WHERE id=$full_due")" == flat:90000:10000 ]]
 [[ "$(sql "SELECT charge_type || ':' || rent_cents || ':' || charges_cents FROM rent_dues WHERE id=$partial_due")" == flat:45000:5000 ]]
 [[ "$(sql "SELECT charge_type IS NULL FROM rent_dues WHERE id=$legacy_due")" == t ]]

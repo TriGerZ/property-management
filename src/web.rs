@@ -170,6 +170,12 @@ fn valid_rooms(value: &str) -> Result<&str> {
     }
     Ok(value)
 }
+fn valid_charge_type(value: &str) -> Result<&str> {
+    match value {
+        "provisions" | "flat" => Ok(value),
+        _ => Err(AppError::Invalid("Mode de charges invalide")),
+    }
+}
 fn cents(value: &str) -> Result<i64> {
     let clean = value.trim().replace(',', ".");
     let (whole, fraction) = clean.split_once('.').unwrap_or((&clean, ""));
@@ -347,9 +353,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
     if !matches!(f.kind.as_str(), "empty" | "furnished" | "other") {
         return Err(AppError::Invalid("Type de bail invalide"));
     }
-    if !matches!(f.charge_type.as_str(), "provisions" | "flat") {
-        return Err(AppError::Invalid("Mode de charges invalide"));
-    }
+    let charge_type = valid_charge_type(&f.charge_type)?;
     if !(1..=31).contains(&f.due_day) {
         return Err(AppError::Invalid("Jour d’échéance invalide"));
     }
@@ -409,7 +413,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
         .bind(end)
         .bind(rent)
         .bind(charges)
-        .bind(f.charge_type)
+        .bind(charge_type)
         .bind(f.due_day)
         .bind(deposit)
         .bind(f.id)
@@ -455,6 +459,7 @@ pub struct PartialForm {
     due_on: NaiveDate,
     rent: String,
     charges: String,
+    charge_type: String,
 }
 pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> Result<Redirect> {
     if f.lease_id <= 0 || f.end < f.start {
@@ -463,6 +468,9 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
     let rent = cents(&f.rent)?;
     let charges = cents(&f.charges)?;
     check_due(rent, charges)?;
+    // The operator confirms the terms for this historical partial period, not
+    // necessarily the current lease terms after a subsequent amendment.
+    let charge_type = valid_charge_type(&f.charge_type)?;
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT id FROM leases WHERE id=$1 FOR UPDATE")
         .bind(f.lease_id)
@@ -470,8 +478,8 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
         .await?;
     sqlx::query(
         "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
-         SELECT m.lease_id,m.period_start,m.period_end,$4,$5,$6,l.charge_type
-         FROM pending_periods m JOIN leases l ON l.id=m.lease_id
+         SELECT m.lease_id,m.period_start,m.period_end,$4,$5,$6,$7
+         FROM pending_periods m
          WHERE m.partial AND m.lease_id=$1 AND m.period_start=$2 AND m.period_end=$3 RETURNING id",
     )
     .bind(f.lease_id)
@@ -480,6 +488,7 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
     .bind(f.due_on)
     .bind(rent)
     .bind(charges)
+    .bind(charge_type)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::Invalid("Période déjà traitée ou invalide."))?;
