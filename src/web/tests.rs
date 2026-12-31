@@ -95,6 +95,7 @@ fn example_page() -> Page {
         leases: vec![],
         edit: Lease::default(),
         lease_draft: None,
+        form_draft: forms::Draft::default(),
         availability: free_windows(&[]),
         occupied_periods: vec![],
         dues: vec![due.clone()],
@@ -1282,6 +1283,17 @@ async fn real_router_serves_assets_probes_and_rejects_bad_routes_and_forms() {
             .await
             .unwrap();
         assert_eq!(response.status(), status, "{path}: {fields}");
+        let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains("id=\"form-error\""));
+        assert!(html.contains("/style.css"));
+        if status.is_server_error() {
+            assert!(html.contains("Résultat à vérifier"));
+            assert!(!html.contains("Opération non enregistrée"));
+            assert!(!html.contains("<form"));
+        }
     }
 }
 

@@ -17,7 +17,9 @@ pub use corrections::{confirm_identity, correct_payment};
 mod availability;
 pub mod compliance;
 mod dues;
+mod forms;
 mod http;
+pub use forms::recover_forms;
 mod termination;
 mod validation;
 
@@ -712,6 +714,7 @@ struct Page {
     leases: Vec<Lease>,
     edit: Lease,
     lease_draft: Option<(LeaseForm, String, usize)>,
+    form_draft: forms::Draft,
     availability: Vec<Window>,
     occupied_periods: Vec<OccupiedPeriod>,
     dues: Vec<Due>,
@@ -795,6 +798,36 @@ async fn render_with_draft(
     due_id: Option<i64>,
     q: PageQuery,
     lease_draft: Option<(LeaseForm, String, usize)>,
+) -> Result<Html<String>> {
+    render_impl(
+        pool,
+        section,
+        id,
+        due_id,
+        q,
+        lease_draft,
+        forms::Draft::default(),
+    )
+    .await
+}
+async fn render_with_form_draft(
+    pool: PgPool,
+    section: &str,
+    id: Option<i64>,
+    due_id: Option<i64>,
+    q: PageQuery,
+    draft: forms::Draft,
+) -> Result<Html<String>> {
+    render_impl(pool, section, id, due_id, q, None, draft).await
+}
+async fn render_impl(
+    pool: PgPool,
+    section: &str,
+    id: Option<i64>,
+    due_id: Option<i64>,
+    q: PageQuery,
+    lease_draft: Option<(LeaseForm, String, usize)>,
+    form_draft: forms::Draft,
 ) -> Result<Html<String>> {
     let (today, demo): (NaiveDate, bool) =
         sqlx::query_as("SELECT current_date,current_database()='portfolio_demo'")
@@ -884,7 +917,9 @@ async fn render_with_draft(
     let mut pending = vec![];
     let mut unscheduled = 0;
     if matches!(section, "" | "rent") {
-        schedule(&pool).await?;
+        if !form_draft.active() {
+            schedule(&pool).await?;
+        }
         pending = sqlx::query_as(
             "SELECT m.*,p.label FROM pending_periods m JOIN properties p ON p.id=m.property_id
              WHERE partial AND ($1::bigint IS NULL OR p.id=$1)
@@ -980,6 +1015,7 @@ async fn render_with_draft(
             leases,
             edit,
             lease_draft,
+            form_draft,
             availability,
             occupied_periods,
             dues,

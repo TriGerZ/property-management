@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
 import { checkNarrowRentJourney } from "./rent-journey.mjs";
+import { checkFormRecovery } from "./form-recovery.mjs";
 
 const rawBase = process.env.TEST_BASE_URL;
 const token = process.env.INTEGRATION_TEST_TOKEN;
@@ -332,6 +333,7 @@ const browser = await chromium.launch();
 try {
   await exerciseWizard(browser, "bureau", { width: 1280, height: 900 }, false);
   await exerciseWizard(browser, "mobile", { width: 390, height: 844 }, true);
+  await checkFormRecovery(browser, base, checkAccessibility);
 } finally {
   await browser.close();
 }

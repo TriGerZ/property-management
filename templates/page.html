@@ -57,6 +57,7 @@
             <a href="/properties/{{ property.id }}/documents" {% if section=="documents" %}aria-current="page"{% endif %}>Documents</a>
           </nav>
         {% endif %}
+        {% let draft=form_draft %}{% include "form-error.html" %}
         {% if section=="" %}
           {% include "dashboard.html" %}
         {% else if section=="properties" %}
@@ -156,29 +157,29 @@
           {% else %}
             <form class="panel form-panel" method="post" action="/properties">
               <input type="hidden" name="id" value="{{ p.id }}">
-              <label>Nom du bien<input name="label" required maxlength="200" value="{{ p.label }}" placeholder="Studio des Lilas"></label>
-              <label>Adresse<input name="address" required maxlength="200" value="{{ p.address }}"></label>
-              <details {% if p.id>0 %}open{% endif %}>
+              <label>Nom du bien<input name="label" required maxlength="200" value="{{ draft.scoped("property", p.id, "label", p.label) }}" placeholder="Studio des Lilas"></label>
+              <label>Adresse<input name="address" required maxlength="200" value="{{ draft.scoped("property", p.id, "address", p.address) }}"></label>
+              <details {% if p.id>0 || draft.matches("property", p.id) %}open{% endif %}>
                 <summary>Informations complémentaires</summary>
-                <label>Type de bien<input name="kind" value="{{ p.kind }}" placeholder="Appartement"></label>
+                <label>Type de bien<input name="kind" value="{{ draft.scoped("property", p.id, "kind", p.kind) }}" placeholder="Appartement"></label>
                 <div class="fields">
-                  <label>Surface (m²)<input name="surface" type="number" step=".01" min=".01" value="{{ p.surface }}"></label>
-                  <label>Pièces<input name="rooms" type="number" min="1" value="{{ p.rooms }}"></label>
+                  <label>Surface (m²)<input name="surface" type="number" step=".01" min=".01" value="{{ draft.scoped("property", p.id, "surface", p.surface) }}"></label>
+                  <label>Pièces<input name="rooms" type="number" min="1" value="{{ draft.scoped("property", p.id, "rooms", p.rooms) }}"></label>
                 </div>
                 <label>Détention
                   <select name="ownership">
-                    <option value="personal" {% if p.ownership!="sci" %}selected{% endif %}>En propre</option>
-                    <option value="sci" {% if p.ownership=="sci" %}selected{% endif %}>SCI</option>
+                    <option value="personal" {% if draft.scoped("property", p.id, "ownership", p.ownership)!="sci" %}selected{% endif %}>En propre</option>
+                    <option value="sci" {% if draft.scoped("property", p.id, "ownership", p.ownership)=="sci" %}selected{% endif %}>SCI</option>
                   </select>
                 </label>
                 <label>Bailleur sur les quittances
                   <select name="use_profile">
-                    <option value="true" {% if p.id==0 || p.use_profile %}selected{% endif %}>Coordonnées des paramètres</option>
-                    <option value="false" {% if p.id>0 && !p.use_profile %}selected{% endif %}>Bailleur propre à ce bien (obligatoire pour une SCI)</option>
+                    <option value="true" {% if draft.scoped("property", p.id, "use_profile", (p.id==0 || p.use_profile))=="true" %}selected{% endif %}>Coordonnées des paramètres</option>
+                    <option value="false" {% if draft.scoped("property", p.id, "use_profile", (p.id==0 || p.use_profile))=="false" %}selected{% endif %}>Bailleur propre à ce bien (obligatoire pour une SCI)</option>
                   </select>
                 </label>
-                <label>Nom ou raison sociale du bailleur spécifique<input name="landlord_name" maxlength="200" value="{{ p.landlord_name }}"></label>
-                <label>Adresse du bailleur spécifique<input name="landlord_address" maxlength="200" value="{{ p.landlord_address }}"></label>
+                <label>Nom ou raison sociale du bailleur spécifique<input name="landlord_name" maxlength="200" value="{{ draft.scoped("property", p.id, "landlord_name", p.landlord_name) }}"></label>
+                <label>Adresse du bailleur spécifique<input name="landlord_address" maxlength="200" value="{{ draft.scoped("property", p.id, "landlord_address", p.landlord_address) }}"></label>
                 <p class="muted small">Ces deux champs sont utilisés uniquement si un bailleur spécifique est sélectionné.</p>
               </details>
               <div class="actions">
@@ -257,12 +258,13 @@
           <form class="panel form-panel" action="/settings" method="post">
             <h2>Coordonnées du bailleur</h2>
             <p class="muted">Le nom sera repris sur les quittances des nouveaux biens.</p>
-            <label>Nom ou raison sociale<input name="name" required maxlength="200" value="{{ profile.name }}"></label>
-            <label>Adresse postale du bailleur<input name="address" maxlength="200" value="{{ profile.address }}"></label>
-            <label>Ville d’établissement des quittances<input name="receipt_city" maxlength="100" value="{{ profile.receipt_city }}"></label>
+            <label>Nom ou raison sociale<input name="name" required maxlength="200" value="{{ draft.scoped("settings", 0, "name", profile.name) }}"></label>
+            <label>Adresse postale du bailleur<input name="address" maxlength="200" value="{{ draft.scoped("settings", 0, "address", profile.address) }}"></label>
+            <label>Ville d’établissement des quittances<input name="receipt_city" maxlength="100" value="{{ draft.scoped("settings", 0, "receipt_city", profile.receipt_city) }}"></label>
             <p class="muted small">Ces coordonnées sont nécessaires pour générer les nouvelles quittances.</p>
-            <label>Courriel<input type="email" name="email" value="{{ profile.email }}"></label>
-            <label>Téléphone<input type="tel" name="phone" value="{{ profile.phone }}"></label>
+            {% if profile.address.trim().is_empty() || profile.receipt_city.trim().is_empty() %}<p class="callout warning">Coordonnées incomplètes : renseignez l’adresse postale et la ville des quittances avant de générer un document.</p>{% endif %}
+            <label>Courriel<input type="email" name="email" value="{{ draft.scoped("settings", 0, "email", profile.email) }}"></label>
+            <label>Téléphone<input type="tel" name="phone" value="{{ draft.scoped("settings", 0, "phone", profile.phone) }}"></label>
             {% if saved %}
               <p class="callout success" role="status">Coordonnées enregistrées. <a href="/properties/new">Ajouter un bien</a></p>
             {% endif %}

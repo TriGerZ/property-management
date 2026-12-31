@@ -117,3 +117,6 @@ if (form) {
   show(Number(form.dataset.initialStep) || 0, false);
   document.querySelector("#lease-error")?.focus();
 }
+
+// Focus the server-rendered error summary after a rejected form.
+document.querySelector("#form-error")?.focus();
