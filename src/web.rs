@@ -78,18 +78,39 @@ impl IntoResponse for AppError {
             )
                 .into_response(),
             Self::Database(e) => {
-                tracing::warn!(kind=?e.as_database_error().and_then(|x| x.code()), "Database operation failed");
-                (
-                    StatusCode::CONFLICT,
-                    "Opération non enregistrée. Vérifiez les références et les doublons.",
-                )
-                    .into_response()
+                let code = e.as_database_error().and_then(|e| e.code());
+                tracing::warn!(kind=?code, "Database operation failed");
+                let status = match e {
+                    sqlx::Error::RowNotFound => StatusCode::NOT_FOUND,
+                    sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut | sqlx::Error::Io(_) => {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                    _ => database_error_status(code.as_deref()),
+                };
+                let message = match status {
+                    StatusCode::NOT_FOUND => "Élément introuvable",
+                    StatusCode::BAD_REQUEST => "Opération non enregistrée. Vérifiez les données saisies.",
+                    StatusCode::CONFLICT => "Opération non enregistrée. Vérifiez les références et les doublons.",
+                    StatusCode::SERVICE_UNAVAILABLE => "Service temporairement indisponible. Réessayez plus tard.",
+                    _ => "Erreur interne. L’opération n’a pas été enregistrée.",
+                };
+                (status, message).into_response()
             }
             Self::Template(e) => {
                 tracing::warn!(%e, "Template rendering failed");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             }
         }
+    }
+}
+// Distinguish expected constraint failures from operational or programming errors.
+fn database_error_status(code: Option<&str>) -> StatusCode {
+    match code {
+        Some("23505" | "23P01" | "40001" | "40P01") => StatusCode::CONFLICT,
+        Some("23502" | "23503" | "23514" | "22001" | "22003" | "22P02") => StatusCode::BAD_REQUEST,
+        Some("57P01" | "57P02" | "57P03" | "53300") => StatusCode::SERVICE_UNAVAILABLE,
+        Some(code) if code.starts_with("08") => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 type Result<T> = std::result::Result<T, AppError>;
@@ -115,12 +136,39 @@ pub async fn ready(State(pool): State<PgPool>) -> StatusCode {
 }
 
 fn required(value: &str) -> Result<&str> {
-    let value = value.trim();
-    if value.is_empty() || value.chars().count() > 200 {
+    let value = bounded_text(value, 200)?;
+    if value.is_empty() {
         Err(AppError::Invalid("Champ obligatoire ou trop long"))
     } else {
         Ok(value)
     }
+}
+fn bounded_text(value: &str, max_chars: usize) -> Result<&str> {
+    let value = value.trim();
+    if value.contains('\0') || value.chars().count() > max_chars {
+        Err(AppError::Invalid("Champ trop long ou invalide"))
+    } else {
+        Ok(value)
+    }
+}
+fn valid_surface(value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    // numeric(9,2): positive, at most seven integer digits and two fractional digits.
+    let amount = cents(value).map_err(|_| AppError::Invalid("Surface invalide"))?;
+    if amount == 0 || amount > 999_999_999 {
+        return Err(AppError::Invalid("Surface invalide"));
+    }
+    Ok(format!("{}.{:02}", amount / 100, amount % 100))
+}
+fn valid_rooms(value: &str) -> Result<&str> {
+    let value = value.trim();
+    if !value.is_empty() && !value.parse::<i32>().is_ok_and(|rooms| rooms > 0) {
+        return Err(AppError::Invalid("Nombre de pièces invalide"));
+    }
+    Ok(value)
 }
 fn cents(value: &str) -> Result<i64> {
     let clean = value.trim().replace(',', ".");
@@ -147,7 +195,7 @@ fn cents(value: &str) -> Result<i64> {
         .ok_or(AppError::Invalid("Montant trop élevé"))
 }
 fn check_due(rent: i64, charges: i64) -> Result<()> {
-    if rent + charges == 0 {
+    if rent < 0 || charges < 0 || !rent.checked_add(charges).is_some_and(|total| total > 0) {
         Err(AppError::Invalid("Le total doit être positif"))
     } else {
         Ok(())
@@ -175,10 +223,10 @@ pub async fn settings(State(pool): State<PgPool>, Form(f): Form<Profile>) -> Res
  ON CONFLICT(singleton) DO UPDATE SET name=$1,address=$2,email=$3,phone=$4,receipt_city=$5",
     )
     .bind(required(&f.name)?)
-    .bind(f.address.trim())
-    .bind(f.email.trim())
-    .bind(f.phone.trim())
-    .bind(f.receipt_city.trim())
+    .bind(bounded_text(&f.address, 200)?)
+    .bind(bounded_text(&f.email, 254)?)
+    .bind(bounded_text(&f.phone, 200)?)
+    .bind(bounded_text(&f.receipt_city, 100)?)
     .execute(&pool)
     .await?;
     Ok(Redirect::to("/settings?saved"))
@@ -218,6 +266,22 @@ fn property_url(id: i64, section: &str) -> Redirect {
 pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -> Result<Redirect> {
     let label = required(&f.label)?;
     let address = required(&f.address)?;
+    if f.id < 0 || !matches!(f.ownership.as_str(), "personal" | "sci") {
+        return Err(AppError::Invalid("Bien ou détention invalide"));
+    }
+    let kind = bounded_text(&f.kind, 200)?;
+    let surface = valid_surface(&f.surface)?;
+    let rooms = valid_rooms(&f.rooms)?;
+    let landlord_name = f
+        .landlord_name
+        .as_deref()
+        .map(|name| bounded_text(name, 200))
+        .transpose()?;
+    let landlord_address = f
+        .landlord_address
+        .as_deref()
+        .map(|address| bounded_text(address, 200))
+        .transpose()?;
     if f.use_profile == Some(false) {
         required(f.landlord_name.as_deref().unwrap_or_default())?;
         required(f.landlord_address.as_deref().unwrap_or_default())?;
@@ -237,19 +301,21 @@ pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -
     let id = sqlx::query_scalar(statement)
         .bind(label)
         .bind(address)
-        .bind(f.kind)
-        .bind(f.surface.replace(',', "."))
-        .bind(f.rooms)
+        .bind(kind)
+        .bind(surface)
+        .bind(rooms)
         .bind(f.ownership)
         .bind(f.id)
         .bind(f.use_profile)
-        .bind(f.landlord_name.as_deref().map(str::trim))
-        .bind(f.landlord_address.as_deref().map(str::trim))
+        .bind(landlord_name)
+        .bind(landlord_address)
         .fetch_optional(&pool)
         .await?
-        .ok_or(AppError::Invalid(
-            "Vérifiez le bien et les paramètres du bailleur.",
-        ))?;
+        .ok_or(if f.id == 0 {
+            AppError::Invalid("Vérifiez le bien et les paramètres du bailleur.")
+        } else {
+            AppError::Missing
+        })?;
     Ok(property_url(id, "overview"))
 }
 
@@ -275,6 +341,24 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
     check_due(rent, charges)?;
     let tenant_name = required(&f.tenant_name)?;
     let deposit = cents(&f.deposit)?;
+    if f.id < 0 || f.property_id <= 0 {
+        return Err(AppError::Invalid("Bien ou bail invalide"));
+    }
+    if !matches!(f.kind.as_str(), "empty" | "furnished" | "other") {
+        return Err(AppError::Invalid("Type de bail invalide"));
+    }
+    if !matches!(f.charge_type.as_str(), "provisions" | "flat") {
+        return Err(AppError::Invalid("Mode de charges invalide"));
+    }
+    if !(1..=31).contains(&f.due_day) {
+        return Err(AppError::Invalid("Jour d’échéance invalide"));
+    }
+    let tenant_email = bounded_text(&f.tenant_email, 254)?;
+    let tenant_postal_address = f
+        .tenant_postal_address
+        .as_deref()
+        .map(|address| bounded_text(address, 200))
+        .transpose()?;
     let end = if f.end_on.is_empty() {
         None
     } else {
@@ -319,7 +403,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
     let lease_id: i64 = sqlx::query_scalar(statement)
         .bind(f.property_id)
         .bind(tenant_name)
-        .bind(f.tenant_email)
+        .bind(tenant_email)
         .bind(f.kind)
         .bind(f.start_on)
         .bind(end)
@@ -329,7 +413,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
         .bind(f.due_day)
         .bind(deposit)
         .bind(f.id)
-        .bind(f.tenant_postal_address.as_deref().map(str::trim))
+        .bind(tenant_postal_address)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::Invalid(
@@ -352,10 +436,11 @@ async fn schedule(pool: &PgPool) -> Result<()> {
 
 async fn insert_months(db: &mut sqlx::PgConnection, lease: Option<i64>) -> Result<()> {
     sqlx::query(
-        "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents)
-         SELECT lease_id,period_start,period_end,due_on,rent_cents,charges_cents
-         FROM pending_periods WHERE NOT partial AND ($1::bigint IS NULL OR lease_id=$1)
-         ORDER BY lease_id,period_start ON CONFLICT(lease_id,period_start) DO NOTHING",
+        "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
+         SELECT m.lease_id,m.period_start,m.period_end,m.due_on,m.rent_cents,m.charges_cents,l.charge_type
+         FROM pending_periods m JOIN leases l ON l.id=m.lease_id
+         WHERE NOT m.partial AND ($1::bigint IS NULL OR m.lease_id=$1)
+         ORDER BY m.lease_id,m.period_start ON CONFLICT(lease_id,period_start) DO NOTHING",
     )
     .bind(lease)
     .execute(db)
@@ -372,6 +457,9 @@ pub struct PartialForm {
     charges: String,
 }
 pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> Result<Redirect> {
+    if f.lease_id <= 0 || f.end < f.start {
+        return Err(AppError::Invalid("Période ou bail invalide"));
+    }
     let rent = cents(&f.rent)?;
     let charges = cents(&f.charges)?;
     check_due(rent, charges)?;
@@ -381,9 +469,10 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
         .fetch_one(&mut *tx)
         .await?;
     sqlx::query(
-        "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents)
-         SELECT lease_id,period_start,period_end,$4,$5,$6 FROM pending_periods
-         WHERE partial AND lease_id=$1 AND period_start=$2 AND period_end=$3 RETURNING id",
+        "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
+         SELECT m.lease_id,m.period_start,m.period_end,$4,$5,$6,l.charge_type
+         FROM pending_periods m JOIN leases l ON l.id=m.lease_id
+         WHERE m.partial AND m.lease_id=$1 AND m.period_start=$2 AND m.period_end=$3 RETURNING id",
     )
     .bind(f.lease_id)
     .bind(f.start)
@@ -426,6 +515,7 @@ struct Due {
     paid: i64,
     last_payment: Option<NaiveDate>,
     issued: bool,
+    charge_type_known: bool,
 }
 impl Due {
     fn balance(&self) -> i64 {
@@ -660,7 +750,11 @@ pub async fn detail(
     Path(params): Path<std::collections::HashMap<String, String>>,
     Query(q): Query<PageQuery>,
 ) -> Result<Html<String>> {
-    let id = params["id"].parse().map_err(|_| AppError::Missing)?;
+    let id = params
+        .get("id")
+        .and_then(|id| id.parse().ok())
+        .filter(|id: &i64| *id > 0)
+        .ok_or(AppError::Missing)?;
     let section = params
         .get("section")
         .map(String::as_str)
@@ -906,6 +1000,9 @@ pub async fn create_payment(
         return Err(AppError::Invalid("Montant ou date de crédit invalide"));
     }
     let reference = required(&f.external_reference)?;
+    if f.due_id <= 0 {
+        return Err(AppError::Invalid("Échéance invalide"));
+    }
     let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
         .fetch_one(&pool)
         .await?;
@@ -983,7 +1080,7 @@ async fn receipt_data(db: &mut sqlx::PgConnection, id: i64) -> Result<ReceiptDat
              CASE WHEN p.use_profile THEN coalesce(owner.address,'') ELSE p.landlord_address END AS landlord_address,
              coalesce(owner.receipt_city,'') receipt_city,
              l.tenant_name,coalesce(nullif(trim(lease.tenant_postal_address),''),p.address) tenant_postal_address,
-             p.address,d.period_start,d.period_end,l.last_payment,coalesce(lease.charge_type,'') charge_type,
+             p.address,d.period_start,d.period_end,l.last_payment,coalesce(d.charge_type,'') charge_type,
              d.rent_cents,d.charges_cents,l.paid AS paid_cents,current_database()='portfolio_demo' demo
              FROM rent_dues d JOIN rent_ledger l ON l.id=d.id JOIN leases lease ON lease.id=d.lease_id
              JOIN properties p ON p.id=l.property_id LEFT JOIN landlord owner ON true WHERE d.id=$1"

@@ -15,6 +15,7 @@ fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
         paid: 600,
         last_payment: Some(day),
         issued: false,
+        charge_type_known: true,
     };
     assert_eq!(due.balance(), 400);
     assert!(!due.late(&day));
@@ -40,12 +41,15 @@ fn example_page() -> Page {
         paid: 40_000,
         last_payment: Some(period),
         issued: false,
+        charge_type_known: true,
     };
     let older = Due {
         id: 13,
         label: "Older outstanding property".into(),
         period_start: month_date("2026-11").unwrap(),
+        period_end: NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
         due_on: month_date("2026-11").unwrap(),
+        last_payment: month_date("2026-11"),
         ..due.clone()
     };
     let credit = Payment {
@@ -67,7 +71,15 @@ fn example_page() -> Page {
             name: "Example landlord".into(),
             ..Profile::default()
         },
-        properties: vec![Property::default()],
+        properties: vec![Property {
+            id: 1,
+            label: "Example property".into(),
+            address: "Example property address".into(),
+            occupied: true,
+            tenant_name: "Example tenant".into(),
+            current_amount: 94_000,
+            ..Property::default()
+        }],
         property: Property::default(),
         leases: vec![],
         edit: Lease::default(),
@@ -190,6 +202,9 @@ fn required_fields_trim_and_count_unicode_characters() {
 #[test]
 fn a_rent_due_requires_a_positive_total() {
     assert!(check_due(0, 0).is_err());
+    assert!(check_due(-1, 200).is_err());
+    assert!(check_due(200, -1).is_err());
+    assert!(check_due(i64::MAX, 1).is_err());
     assert!(check_due(1, 0).is_ok());
     assert!(check_due(0, 1).is_ok());
     assert!(check_due(70_000, 10_000).is_ok());
@@ -493,8 +508,25 @@ async fn web_errors_preserve_status_and_do_not_leak_database_details() {
         ),
         (
             AppError::Database(sqlx::Error::Protocol("secret connection details".into())),
-            StatusCode::CONFLICT,
-            "Opération non enregistrée",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Erreur interne",
+        ),
+        (
+            AppError::Database(sqlx::Error::RowNotFound),
+            StatusCode::NOT_FOUND,
+            "Élément introuvable",
+        ),
+        (
+            AppError::Database(sqlx::Error::PoolClosed),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Service temporairement indisponible",
+        ),
+        (
+            AppError::Database(sqlx::Error::Io(std::io::Error::other(
+                "secret connection details",
+            ))),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Service temporairement indisponible",
         ),
     ];
     for (error, status, message) in cases {
@@ -511,24 +543,12 @@ async fn web_errors_preserve_status_and_do_not_leak_database_details() {
 
 #[tokio::test]
 async fn local_middleware_rejects_external_hosts_and_cross_origin_writes() {
-    use axum::{Router, http::Method, middleware, routing::any};
+    use axum::http::Method;
     use tower::ServiceExt;
-    let app = Router::new()
-        .route("/", any(|| async { StatusCode::NO_CONTENT }))
-        .layer(middleware::from_fn(local_only));
+    let app = crate::router(closed_pool().await);
     let cases = [
-        (
-            Method::GET,
-            Some("localhost:8080"),
-            None,
-            StatusCode::NO_CONTENT,
-        ),
-        (
-            Method::HEAD,
-            Some("127.0.0.1:8082"),
-            None,
-            StatusCode::NO_CONTENT,
-        ),
+        (Method::GET, Some("localhost:8080"), None, StatusCode::OK),
+        (Method::HEAD, Some("127.0.0.1:8082"), None, StatusCode::OK),
         (Method::GET, None, None, StatusCode::FORBIDDEN),
         (
             Method::GET,
@@ -558,17 +578,17 @@ async fn local_middleware_rejects_external_hosts_and_cross_origin_writes() {
             Method::POST,
             Some("localhost:8080"),
             Some("http://localhost:8080"),
-            StatusCode::NO_CONTENT,
+            StatusCode::METHOD_NOT_ALLOWED,
         ),
         (
             Method::DELETE,
             Some("127.0.0.1:8082"),
             Some("http://127.0.0.1:8082"),
-            StatusCode::NO_CONTENT,
+            StatusCode::METHOD_NOT_ALLOWED,
         ),
     ];
     for (method, host, origin, expected) in cases {
-        let mut request = Request::builder().method(method.clone()).uri("/");
+        let mut request = Request::builder().method(method.clone()).uri("/livez");
         if let Some(host) = host {
             request = request.header(header::HOST, host);
         }
@@ -585,7 +605,7 @@ async fn local_middleware_rejects_external_hosts_and_cross_origin_writes() {
             expected,
             "{method}, {host:?}, {origin:?}"
         );
-        if expected == StatusCode::NO_CONTENT {
+        if expected != StatusCode::FORBIDDEN {
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
             assert_eq!(
                 response.headers()[header::X_CONTENT_TYPE_OPTIONS],
@@ -657,6 +677,34 @@ async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
             end_on: "2026-11-30".into(),
             ..example_lease_form()
         },
+        LeaseForm {
+            due_day: 0,
+            ..example_lease_form()
+        },
+        LeaseForm {
+            due_day: 32,
+            ..example_lease_form()
+        },
+        LeaseForm {
+            kind: "invalid".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            charge_type: "invalid".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            property_id: 0,
+            ..example_lease_form()
+        },
+        LeaseForm {
+            tenant_postal_address: Some("é".repeat(201)),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            tenant_email: "\0".into(),
+            ..example_lease_form()
+        },
     ];
     for form in forms {
         assert!(matches!(
@@ -673,7 +721,7 @@ async fn invalid_profile_and_property_landlord_fail_before_database_access() {
         settings(State(pool.clone()), Form(Profile::default())).await,
         Err(AppError::Invalid(_))
     ));
-    let form = PropertyForm {
+    let property_form = || PropertyForm {
         id: 0,
         label: "Example property".into(),
         address: "Example address".into(),
@@ -683,10 +731,45 @@ async fn invalid_profile_and_property_landlord_fail_before_database_access() {
         ownership: "sci".into(),
         use_profile: Some(false),
         landlord_name: Some("Example company".into()),
-        landlord_address: None,
+        landlord_address: Some("Example company address".into()),
     };
+    for form in [
+        PropertyForm {
+            landlord_address: None,
+            ..property_form()
+        },
+        PropertyForm {
+            ownership: "unknown".into(),
+            ..property_form()
+        },
+        PropertyForm {
+            surface: "-1".into(),
+            ..property_form()
+        },
+        PropertyForm {
+            rooms: "0".into(),
+            ..property_form()
+        },
+        PropertyForm {
+            landlord_address: Some("A".repeat(201)),
+            ..property_form()
+        },
+    ] {
+        assert!(matches!(
+            property(State(pool.clone()), Form(form)).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
     assert!(matches!(
-        property(State(pool), Form(form)).await,
+        settings(
+            State(pool),
+            Form(Profile {
+                name: "Example landlord".into(),
+                receipt_city: "é".repeat(101),
+                ..Profile::default()
+            })
+        )
+        .await,
         Err(AppError::Invalid(_))
     ));
 }
@@ -730,7 +813,7 @@ async fn invalid_payment_amount_and_reference_fail_before_database_access() {
 fn dashboard_summary_uses_selected_month_but_keeps_actions_from_all_periods() {
     let base = example_page().dues[0].clone();
     let month = base.period_start;
-    let today = month.succ_opt().unwrap();
+    let today = month.with_day(20).unwrap();
     let mut dues = vec![
         Due {
             id: 1,
@@ -741,8 +824,10 @@ fn dashboard_summary_uses_selected_month_but_keeps_actions_from_all_periods() {
         Due {
             id: 2,
             period_start: month.with_day(15).unwrap(),
+            due_on: month.with_day(15).unwrap(),
             expected: 50_000,
             paid: 20_000,
+            last_payment: month.with_day(15),
             ..base.clone()
         },
         Due {
@@ -750,7 +835,9 @@ fn dashboard_summary_uses_selected_month_but_keeps_actions_from_all_periods() {
             expected: 70_000,
             paid: 0,
             period_start: adjacent_month(month, -1),
+            period_end: month.pred_opt().unwrap(),
             due_on: adjacent_month(month, -1),
+            last_payment: None,
             ..base
         },
     ];
@@ -880,9 +967,44 @@ fn receipt_adapter_generates_both_document_types_and_reports_invalid_identity() 
             }),
         )
         .unwrap();
-    assert!(full.starts_with(b"%PDF-"));
-    assert!(partial.starts_with(b"%PDF-"));
-    assert_ne!(full, partial);
+    for pdf in [&full, &partial] {
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert_pdf_fields(
+            pdf,
+            &[
+                "Example landlord",
+                "Example owner address",
+                "Example tenant",
+                "Example tenant address",
+                "Example property address",
+                "Période : du 01/12/2026 au 31/12/2026",
+                "Provision pour charges : 100,00 €",
+                "Établi à Example city, le 06/12/2026",
+                "DÉMONSTRATION - DOCUMENT FICTIF",
+            ],
+        );
+    }
+    assert_pdf_fields(
+        &full,
+        &[
+            "QUITTANCE DE LOYER",
+            "Loyer hors charges : 900,00 €",
+            "Total reçu : 1000,00 €",
+            "Date du dernier paiement : 05/12/2026",
+        ],
+    );
+    assert_pdf_fields(
+        &partial,
+        &[
+            "REÇU DE PAIEMENT PARTIEL",
+            "Loyer hors charges dû : 900,00 €",
+            "Total attendu : 1000,00 €",
+            "Ce versement reçu : 200,00 €",
+            "Cumul reçu après ce versement : 600,00 €",
+            "Solde après ce versement : 400,00 €",
+            "Date du versement : 05/12/2026",
+        ],
+    );
     data.landlord_address.clear();
     assert!(matches!(
         data.pdf(paid_on, issued_on, None),
@@ -895,7 +1017,9 @@ async fn malformed_property_routes_return_not_found_without_database_access() {
     use std::collections::HashMap;
     let pool = closed_pool().await;
     for params in [
+        HashMap::new(),
         HashMap::from([("id".into(), "not-a-number".into())]),
+        HashMap::from([("id".into(), "-1".into())]),
         HashMap::from([
             ("id".into(), "1".into()),
             ("section".into(), "unknown".into()),
@@ -911,4 +1035,171 @@ async fn malformed_property_routes_return_not_found_without_database_access() {
             Err(AppError::Missing)
         ));
     }
+}
+
+fn assert_pdf_fields(pdf: &[u8], fields: &[&str]) {
+    let content = String::from_utf8_lossy(pdf).to_ascii_lowercase();
+    for field in fields {
+        let hex = encoding_rs::WINDOWS_1252
+            .encode(field)
+            .0
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert!(
+            content.contains(&hex)
+                || content.contains(&format!("({})", field.to_ascii_lowercase())),
+            "missing printed field: {field}"
+        );
+    }
+}
+
+#[test]
+fn postgres_sqlstates_distinguish_invalid_conflict_unavailable_and_internal() {
+    for (code, status) in [
+        ("23505", StatusCode::CONFLICT),
+        ("23P01", StatusCode::CONFLICT),
+        ("23514", StatusCode::BAD_REQUEST),
+        ("23503", StatusCode::BAD_REQUEST),
+        ("22P02", StatusCode::BAD_REQUEST),
+        ("08006", StatusCode::SERVICE_UNAVAILABLE),
+        ("57P03", StatusCode::SERVICE_UNAVAILABLE),
+        ("42601", StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        assert_eq!(database_error_status(Some(code)), status, "{code}");
+    }
+    assert_eq!(
+        database_error_status(None),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+#[test]
+fn optional_property_measurements_accept_exact_bounds_and_reject_invalid_values() {
+    for (value, expected) in [
+        ("", ""),
+        ("35,25", "35.25"),
+        ("0.01", "0.01"),
+        ("9999999.99", "9999999.99"),
+    ] {
+        assert_eq!(valid_surface(value).unwrap(), expected);
+    }
+    for value in ["-1", "0", "0.001", "10000000", "abc", "1e2"] {
+        assert!(valid_surface(value).is_err(), "{value}");
+    }
+    for value in ["", "1", "2147483647"] {
+        assert_eq!(valid_rooms(value).unwrap(), value);
+    }
+    for value in ["0", "-2", "1.5", "2147483648", "abc"] {
+        assert!(valid_rooms(value).is_err(), "{value}");
+    }
+}
+
+#[tokio::test]
+async fn real_router_serves_assets_probes_and_rejects_bad_routes_and_forms() {
+    use tower::ServiceExt;
+    let app = crate::router(closed_pool().await);
+    for (path, status, content_type) in [
+        ("/livez", StatusCode::OK, "text/plain"),
+        ("/readyz", StatusCode::SERVICE_UNAVAILABLE, ""),
+        ("/style.css", StatusCode::OK, "text/css"),
+        ("/app.js", StatusCode::OK, "text/javascript"),
+        ("/identity-mark.svg", StatusCode::OK, "image/svg+xml"),
+        ("/unknown", StatusCode::NOT_FOUND, ""),
+        ("/properties/not-an-id", StatusCode::NOT_FOUND, ""),
+        ("/properties/1/unknown", StatusCode::NOT_FOUND, ""),
+        ("/rent/not-an-id", StatusCode::BAD_REQUEST, ""),
+        ("/payments", StatusCode::METHOD_NOT_ALLOWED, ""),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "localhost:8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{path}");
+        if !content_type.is_empty() {
+            assert!(
+                response.headers()[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with(content_type),
+                "{path}"
+            );
+            assert!(
+                !axum::body::to_bytes(response.into_body(), 1_000_000)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+    for (path, fields, status) in [
+        (
+            "/settings",
+            "name=&address=&email=&phone=",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/settings",
+            "name=Example&address=&email=&phone=",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "/payments",
+            "due_id=1&amount=no&external_reference=TEST&received_on=2025-01-05",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/payments",
+            "due_id=1&received_on=invalid",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header(header::HOST, "localhost:8080")
+                    .header(header::ORIGIN, "http://localhost:8080")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(fields))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{path}: {fields}");
+    }
+}
+
+#[test]
+fn legacy_due_warns_only_before_issuing_new_document() {
+    let mut page = example_page();
+    page.section = "due".into();
+    assert!(
+        !page
+            .render()
+            .unwrap()
+            .contains("Mode des charges non historisé")
+    );
+    page.dues[0].charge_type_known = false;
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("Mode des charges non historisé")
+    );
+    page.dues[0].issued = true;
+    assert!(
+        !page
+            .render()
+            .unwrap()
+            .contains("Mode des charges non historisé")
+    );
 }

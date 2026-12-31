@@ -1,0 +1,165 @@
+// Run only after smoke.sh, against the disposable packaged integration database.
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const rawBase = process.env.TEST_BASE_URL;
+const token = process.env.INTEGRATION_TEST_TOKEN;
+assert(rawBase && token, "Set TEST_BASE_URL and INTEGRATION_TEST_TOKEN for a disposable integration stack");
+const base = new URL(rawBase);
+assert(
+  base.protocol === "http:" && ["localhost", "127.0.0.1"].includes(base.hostname)
+    && base.pathname === "/" && !base.username && !base.password && !base.search && !base.hash,
+  "TEST_BASE_URL must be a loopback HTTP origin",
+);
+const guard = await fetch(new URL("/integration-check", base), {
+  headers: { "X-Integration-Test-Token": token },
+  redirect: "manual",
+  signal: AbortSignal.timeout(10_000),
+});
+assert.equal(guard.status, 200, "Disposable integration guard rejected the test target");
+assert.equal(await guard.text(), "property-management:disposable-ready",
+  "Run the smoke test before the browser test");
+
+async function createProperty(name) {
+  const response = await fetch(new URL("/properties", base), {
+    method: "POST",
+    headers: { Origin: base.origin },
+    body: new URLSearchParams({
+      id: "0", label: name, address: "1 rue Fictive", kind: "Studio",
+      surface: "30", rooms: "1", ownership: "personal",
+    }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(response.status, 303, "Create the dedicated fictional browser-test property");
+  const location = response.headers.get("location") ?? "";
+  const match = /^\/properties\/(\d+)\/overview$/.exec(location);
+  assert(match, "Property creation must return its actual generated identifier");
+  return match[1];
+}
+
+async function exerciseWizard(browser, name, viewport, isMobile) {
+  const property = await createProperty("Bien fictif navigateur " + name);
+  const tenant = "Locataire fictif " + name;
+  const context = await browser.newContext({ viewport, isMobile, hasTouch: isMobile, deviceScaleFactor: 1 });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(new URL(`/properties/${property}/lease`, base).href);
+    const wizard = page.locator("#wizard");
+    const steps = wizard.locator(":scope > section");
+    const input = name => wizard.locator(`[name="${name}"]`);
+    const next = wizard.locator('button[type="button"]').nth(1);
+    const back = wizard.getByRole("button", { name: "Retour", exact: true });
+    const save = wizard.locator('button[type="submit"]');
+    const review = wizard.locator("#review");
+    const output = wizard.locator("output");
+    const assertStep = async index => {
+      await steps.nth(index).waitFor({ state: "visible" });
+      assert.equal(await steps.count(), 4);
+      assert.equal(await steps.filter({ visible: true }).count(), 1);
+      assert.equal(await save.isVisible(), index === 3);
+    };
+    const focused = field => field.evaluate(element => element === document.activeElement);
+    const valid = field => field.evaluate(element => element.validity.valid);
+
+    await assertStep(0);
+    // Empty required fields cannot advance; Enter advances a completed step.
+    await input("tenant_name").press("Enter");
+    await assertStep(0);
+    await input("tenant_name").fill(tenant);
+    await input("tenant_name").press("Enter");
+    await assertStep(1);
+    assert(await focused(input("kind")), "Focus must follow the visible step");
+    await back.click();
+    await assertStep(0);
+    assert(await focused(input("tenant_name")), "Back must restore focus");
+    assert.equal(await input("tenant_name").inputValue(), tenant);
+    await next.click();
+    await assertStep(1);
+
+    await input("kind").selectOption("furnished");
+    await input("start_on").fill("2024-05-01");
+    await input("end_on").fill("2024-04-30");
+    assert.equal(await input("end_on").getAttribute("min"), "2024-05-01");
+    assert.equal(await valid(input("end_on")), false);
+    await next.click();
+    await assertStep(1);
+    await input("end_on").fill("2024-05-31");
+    assert(await valid(input("end_on")));
+    await next.click();
+    await assertStep(2);
+    assert(await focused(input("rent")), "Focus must move to rent");
+
+    await input("charges").fill("90.95");
+    await input("charge_type").selectOption("provisions");
+    await input("due_day").fill("5");
+    await input("deposit").fill("900,10");
+    await input("rent").fill("1000000000.01");
+    assert.equal(await valid(input("rent")), false, "Reject amounts above the server maximum");
+    assert.equal(await output.textContent(), "—");
+    await next.click();
+    await assertStep(2);
+    await input("rent").fill("900,101");
+    assert.equal(await valid(input("rent")), false, "Reject fractional cents");
+    assert.equal(await output.textContent(), "—");
+    await input("rent").fill("0");
+    await input("charges").fill("0");
+    assert.equal(await valid(input("rent")), false, "Zero monthly rent plus charges cannot advance");
+    await next.click();
+    await assertStep(2);
+    await input("rent").fill("900,10");
+    await input("charges").fill("90.95");
+    assert.equal(await output.textContent(), "991,05 €");
+    assert(await valid(input("rent")));
+    await next.click();
+    await assertStep(3);
+    assert(await focused(steps.nth(3).locator("h3")), "Focus must land on the review heading");
+    assert.match(await review.textContent(), /Total mensuel · 991,05 €/);
+    assert((await review.textContent()).includes(tenant));
+    await back.click();
+    await assertStep(2);
+    assert.equal(await input("charges").inputValue(), "90.95");
+    await input("rent").fill("901,10");
+    assert.equal(await output.textContent(), "992,05 €");
+    await next.click();
+    await assertStep(3);
+    const reviewed = await review.textContent();
+    assert.equal(reviewed.match(/Total mensuel · 992,05 €/g)?.length, 1);
+    assert(!reviewed.includes("991,05 €"), "Review must reflect the edited amount");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+      "Wizard must not overflow the viewport horizontally");
+
+    const destination = new URL(`/properties/${property}/leases`, base).href;
+    const saved = page.waitForResponse(response =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === "/leases");
+    await Promise.all([page.waitForURL(destination), save.click()]);
+    assert.equal((await saved).status(), 303, "Valid browser form must persist a lease");
+    const lease = page.locator(".lease-card").filter({ hasText: tenant });
+    assert.equal(await lease.count(), 1);
+    assert.match(await lease.textContent(), /901,10 €/);
+    assert.match(await lease.textContent(), /90,95 €/);
+    await page.reload();
+    assert.equal(await lease.count(), 1, "Lease must persist after a reload");
+    await lease.getByRole("link", { name: "Modifier le bail" }).click();
+    await assertStep(0);
+    assert.equal(await input("tenant_name").inputValue(), tenant);
+    assert.equal(await input("rent").inputValue(), "901,10");
+    assert.equal(await input("charges").inputValue(), "90,95");
+    assert.equal(await input("end_on").inputValue(), "2024-05-31");
+    assert.deepEqual(errors, [], "Wizard must not throw browser errors");
+    console.log(`Browser wizard passed: ${name} (${viewport.width}×${viewport.height})`);
+  } finally {
+    await context.close();
+  }
+}
+
+const browser = await chromium.launch();
+try {
+  await exerciseWizard(browser, "bureau", { width: 1280, height: 900 }, false);
+  await exerciseWizard(browser, "mobile", { width: 390, height: 844 }, true);
+} finally {
+  await browser.close();
+}
