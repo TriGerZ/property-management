@@ -485,7 +485,8 @@ async function exerciseHistoricalTracking(browser) {
 
 
 async function exerciseIssuerSetup(browser) {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+  const page = await context.newPage();
   const propertyLabel = "SCI fictive contrôle émetteur";
   const profile = { name: "Bailleur fictif navigateur", address: "2 rue Fictive", email: "", phone: "", receipt_city: "Ville Fictive" };
   const post = async (path, form, status = 303) => {
@@ -566,7 +567,7 @@ async function exerciseIssuerSetup(browser) {
     console.log("Issuer setup journey passed: SCI snapshot, city repair and archived PDF");
   } finally {
     await post("/settings", profile);
-    await page.close();
+    await context.close();
   }
 }
 
