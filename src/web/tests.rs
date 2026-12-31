@@ -1446,7 +1446,10 @@ async fn failed_form_server_response_does_not_invite_replay() {
     let app = Router::new()
         .route("/settings", post(internal))
         .route("/payments", post(unavailable))
-        .layer(middleware::from_fn_with_state(closed_pool().await, recover_forms))
+        .layer(middleware::from_fn_with_state(
+            closed_pool().await,
+            recover_forms,
+        ))
         .layer(middleware::from_fn(local_only));
     let request = |path: &str, host: &str, origin: &str, body: String| {
         Request::builder()
