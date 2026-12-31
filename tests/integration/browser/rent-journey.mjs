@@ -243,9 +243,18 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
 }
 
 export async function checkPartialProposalJourney(browser, base, property, checkAccessibility) {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
-  const field = type => parts.find(part => part.type === type).value;
-  const today = `${field("year")}-${field("month")}-${field("day")}`;
+  // Read the application business date and verify its Paris calendar. Do not
+  // independently assume the runner's UTC date is today's lease boundary.
+  const parisDay = () => {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+    const field = type => parts.find(part => part.type === type).value;
+    return `${field("year")}-${field("month")}-${field("day")}`;
+  };
+  const before = parisDay();
+  const dayPage = await fetch(new URL(`/properties/${property}/lease`, base));
+  assert.equal(dayPage.status, 200);
+  const today = (await dayPage.text()).match(/data-today="(\d{4}-\d{2}-\d{2})"/)?.[1];
+  assert([before, parisDay()].includes(today), "The application business date must use Europe/Paris");
   const day = new Date(today + "T12:00:00Z");
   const monthDays = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate();
   const response = await fetch(new URL("/leases", base), {

@@ -50,7 +50,11 @@ pub async fn identity_mark() -> impl IntoResponse {
     )
 }
 pub async fn ready(State(pool): State<PgPool>) -> StatusCode {
-    if sqlx::query("SELECT 1").execute(&pool).await.is_ok() {
+    if sqlx::query_scalar::<_, bool>("SELECT current_setting('TimeZone') = 'Europe/Paris'")
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(false)
+    {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE

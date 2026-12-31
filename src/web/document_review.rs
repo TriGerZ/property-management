@@ -1007,7 +1007,12 @@ mod tests {
         assert_eq!(effective_rectification(&history).unwrap().id, 4);
         let archive = page(fixture(), false, history);
         assert!(archive.current_rectification().unwrap().pdf_archived);
-        assert!(archive.render().unwrap().contains("Rectification abandonnée après vérification"));
+        assert!(
+            archive
+                .render()
+                .unwrap()
+                .contains("Rectification abandonnée après vérification")
+        );
     }
 
     #[test]

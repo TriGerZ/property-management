@@ -18,6 +18,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let pool = PgPoolOptions::new()
         .max_connections(5)
+        // SQLx otherwise uses UTC even when PostgreSQL's server default is Paris.
+        // Lease deadlines and receipt dates follow the French business calendar.
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET TIME ZONE 'Europe/Paris'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .connect(&database_url)
         .await?;
     sqlx::migrate!().run(&pool).await?;
