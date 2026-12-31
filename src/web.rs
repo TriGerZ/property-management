@@ -17,6 +17,7 @@ pub use corrections::{confirm_identity, correct_payment};
 mod availability;
 mod dues;
 mod http;
+mod termination;
 mod validation;
 
 use availability::{OccupiedPeriod, Window, free_windows};
@@ -185,6 +186,12 @@ pub struct LeaseForm {
     due_day: String,
     deposit: String,
     retire_unpaid: Option<bool>,
+    exit_key: Option<String>,
+    final_rent: Option<i64>,
+    final_charges: Option<i64>,
+    final_deadline: Option<NaiveDate>,
+    #[serde(skip)]
+    exit_review: Option<Box<termination::Review>>,
 }
 impl LeaseForm {
     fn postal_address(&self) -> &str {
@@ -202,6 +209,7 @@ enum LeaseStep {
 enum LeaseSaveError {
     Validation(AppError, LeaseStep),
     Other(AppError),
+    Review(Box<termination::Review>),
 }
 impl From<AppError> for LeaseSaveError {
     fn from(error: AppError) -> Self {
@@ -217,7 +225,8 @@ fn at_step<T>(result: Result<T>, step: LeaseStep) -> std::result::Result<T, Leas
     result.map_err(|error| LeaseSaveError::Validation(error, step))
 }
 
-pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Result<Response> {
+pub async fn lease(State(pool): State<PgPool>, Form(mut f): Form<LeaseForm>) -> Result<Response> {
+    let mut status = StatusCode::BAD_REQUEST;
     let (message, step) = match save_lease(&pool, &f).await {
         Ok(None) => return Ok(property_url(f.property_id, "leases").into_response()),
         Ok(Some(period)) => (
@@ -227,6 +236,13 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
             ),
             LeaseStep::Dates,
         ),
+        Err(LeaseSaveError::Review(review)) => {
+            if !review.blocked && f.exit_key.is_none() {
+                status = StatusCode::OK;
+            }
+            f.exit_review = Some(review);
+            (String::new(), LeaseStep::Dates)
+        }
         Err(LeaseSaveError::Validation(AppError::Invalid(message), step))
             if f.property_id > 0 && f.id >= 0 =>
         {
@@ -250,7 +266,7 @@ pub async fn lease(State(pool): State<PgPool>, Form(f): Form<LeaseForm>) -> Resu
         Some((f, message, step as usize)),
     )
     .await?;
-    Ok((StatusCode::BAD_REQUEST, html).into_response())
+    Ok((status, html).into_response())
 }
 
 async fn save_lease(
@@ -331,47 +347,7 @@ async fn save_lease(
         "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address)
  SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,'') WHERE $12::bigint=0 RETURNING id"
     } else {
-        sqlx::query("SELECT id FROM leases WHERE id=$1 FOR UPDATE")
-            .bind(f.id)
-            .fetch_one(&mut *tx)
-            .await?;
-        // Lock before inspecting allocations, so a concurrent credit either
-        // prevents retirement or sees an inactive due after the lock is released.
-        let affected: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM rent_dues WHERE lease_id=$1 AND cancelled_at IS NULL
-             AND (period_start<$2 OR period_end>$3) ORDER BY id FOR UPDATE",
-        )
-        .bind(f.id)
-        .bind(start)
-        .bind(end)
-        .fetch_all(&mut *tx)
-        .await?;
-        if !affected.is_empty() {
-            if f.retire_unpaid != Some(true) {
-                return Err(LeaseSaveError::Validation(
-                    AppError::Invalid(
-                        "Ces dates excluent une échéance existante. Confirmez le retrait des échéances sans versement.",
-                    ),
-                    LeaseStep::Dates,
-                ));
-            }
-            let retired = sqlx::query(
-                "UPDATE rent_dues d SET cancelled_at=now() WHERE id=ANY($1)
-                AND NOT EXISTS(SELECT FROM allocated_payments WHERE due_id=d.id)
-                AND NOT EXISTS(SELECT FROM receipts WHERE due_id=d.id)",
-            )
-            .bind(&affected)
-            .execute(&mut *tx)
-            .await?;
-            if retired.rows_affected() != affected.len() as u64 {
-                return Err(LeaseSaveError::Validation(
-                    AppError::Invalid(
-                        "Une échéance concernée comporte un versement ou une quittance. Vérifiez les paiements avant de modifier les dates.",
-                    ),
-                    LeaseStep::Dates,
-                ));
-            }
-        }
+        termination::adjust(&mut tx, f, start, end).await?;
         "UPDATE leases SET tenant_name=$2,tenant_email=$3,kind=$4,start_on=$5,end_on=$6,rent_cents=$7,charges_cents=$8,charge_type=$9,due_day=$10,deposit_cents=$11,tenant_postal_address=coalesce($13,tenant_postal_address)
  WHERE property_id=$1 AND id=$12 RETURNING id"
     };
@@ -541,7 +517,7 @@ impl Page {
             charge_type: edit.charge_type.clone(),
             due_day: edit.due_day.clone(),
             deposit: edit.deposit.clone(),
-            retire_unpaid: None,
+            ..Default::default()
         }
     }
 

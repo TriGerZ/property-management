@@ -111,6 +111,40 @@
       "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F33463",
       "status": "not-implemented",
       "evidence": []
+    },
+    {
+      "id": "LEGAL-LEASE-003",
+      "requirement": "For an ordinary residential lease ending within an already scheduled full month, prorate both rent and charges by the inclusive days owed over actual calendar days. Preserve the charge method and require confirmation before replacing an unpaid due.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F1168",
+      "status": "tested",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/web/termination.rs",
+          "anchor": "fn final_month_prorates_rent_and_charges_by_actual_calendar_days()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/termination.rs",
+          "anchor": "fn only_a_current_explicit_review_can_replace_an_unpaid_month()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "charge_type='provisions' AND rent_cents=45000 AND charges_cents=3000"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "Forfait de charges"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "Solde à vérifier : 396,00 €"
+        }
+      ],
+      "application_policy": "The operator confirms the last day owed. Rounding each component to the nearest cent with ties upwards is a product choice. The exit review preserves provisions or flat charges as recorded. It does not validate the lease regime, calculate notice or perform annual reconciliation. See https://www.service-public.gouv.fr/particuliers/vosdroits/F947."
     }
   ]
 }

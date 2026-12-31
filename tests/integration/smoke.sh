@@ -388,11 +388,20 @@ post 303 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-04-30"
 post 303 /partial "lease_id=$lid&start=2024-01-01&end=2024-01-14&due_on=2024-01-01&rent=420&charges=40&charge_type=flat"
 apr=$(sql "SELECT id FROM rent_dues WHERE lease_id=$lid AND period_start='2024-04-01'")
 edit="id=$lid&$terms&start_on=2024-01-01&end_on=2024-04-15"
-post 400 /leases "$edit"
-post 303 /leases "$edit&retire_unpaid=true"
+post 200 /leases "$edit"
+grep -Fq '15 jours sur 30' "$tmp/response"
+grep -Fq 'Forfait de charges' "$tmp/response"
+exit_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$exit_key" ]]
+confirm="$edit&retire_unpaid=true&exit_key=$exit_key&final_deadline=2024-04-01&final_charges=5000"
+post 400 /leases "$confirm&final_rent=1"
+[[ $(sql "SELECT end_on FROM leases WHERE id=$lid") == 2024-04-30 ]]
+[[ $(sql "SELECT expected FROM rent_ledger WHERE id=$apr") == 100000 ]]
+post 303 /leases "$confirm&final_rent=45000"
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$lid AND period_start='2024-04-01' AND period_end='2024-04-15' AND rent_cents=45000 AND charges_cents=5000 AND charge_type='flat' AND cancelled_at IS NULL") == 1 ]]
 get 404 "/rent/$apr"
 post 404 /payments "due_id=$apr&external_reference=RETIRED&amount=1&received_on=2024-04-01"
-post 303 /partial "lease_id=$lid&start=2024-04-01&end=2024-04-15&due_on=2024-04-01&rent=450&charges=50&charge_type=flat"
+post 400 /partial "lease_id=$lid&start=2024-04-01&end=2024-04-15&due_on=2024-04-01&rent=450&charges=50&charge_type=flat"
 src=$(sql "SELECT id FROM rent_dues WHERE lease_id=$lid AND period_start='2024-02-01'")
 dst=$(sql "SELECT id FROM rent_dues WHERE lease_id=$lid AND period_start='2024-03-01'")
 credit="due_id=$src&external_reference=FIX-001&amount=1040&received_on=2024-02-03"
@@ -461,3 +470,52 @@ post 303 "/rent/$personal/identity" "$identity"
 post 400 "/rent/$personal/identity" "$identity"
 post 303 "/payment-receipts/$credit_id" ''
 [[ $(sql "SELECT tenant_name_at_issue FROM payment_receipts WHERE payment_id=$credit_id") == 'Historical tenant' ]]
+
+# An issued period is immutable even when a lease closure is requested.
+get 200 "/receipts/$src"
+cp "$tmp/response" "$tmp/pre-exit.pdf"
+post 400 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-02-15"
+grep -Fq "href=\"/rent/$src\"" "$tmp/response"
+assert_absent 'name="exit_key"' "$tmp/response"
+get 200 "/receipts/$src"
+cmp "$tmp/pre-exit.pdf" "$tmp/response"
+[[ $(sql "SELECT end_on FROM leases WHERE id=$lid") == 2024-04-15 ]]
+
+# Open-ended tenancy, already scheduled beyond the exit month. Review must
+# leave all records in place until the exact snapshot is confirmed.
+post 303 /properties 'id=0&label=Exit&address=Test&kind=Studio&rooms=1&surface=30&ownership=personal'
+exit_prop=$(sql "SELECT id FROM properties WHERE label='Exit'")
+exit_terms="property_id=$exit_prop&tenant_name=Exit+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=5&deposit=900&rent=930&charges=62&start_on=2024-11-01"
+post 303 /leases "id=0&$exit_terms&end_on="
+exit_lease=$(sql "SELECT id FROM leases WHERE property_id=$exit_prop")
+exit_edit="id=$exit_lease&$exit_terms&end_on=2024-12-15"
+post 200 /leases "$exit_edit"
+grep -Fq '15 jours sur 31' "$tmp/response"
+grep -Fq 'Provision pour charges' "$tmp/response"
+exit_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$exit_key" ]]
+[[ $(sql "SELECT end_on IS NULL FROM leases WHERE id=$exit_lease") == t ]]
+confirm_exit="$exit_edit&retire_unpaid=true&exit_key=$exit_key&final_deadline=2024-12-05&final_rent=45000&final_charges=3000"
+race "SELECT id FROM properties WHERE id=$exit_prop FOR UPDATE" /leases "$confirm_exit" /leases "$confirm_exit"
+expect_race_pair '303,400'
+post 400 /leases "$confirm_exit"
+get 200 "/properties/$exit_prop/rent"
+[[ $(sql "SELECT count(*) FROM rent_ledger WHERE property_id=$exit_prop") == 2 ]]
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$exit_lease AND period_start='2024-12-01' AND period_end='2024-12-15' AND charge_type='provisions' AND rent_cents=45000 AND charges_cents=3000 AND cancelled_at IS NULL") == 1 ]]
+[[ $(sql "SELECT count(*) FROM pending_periods WHERE lease_id=$exit_lease") == 0 ]]
+next_terms="${exit_terms%&start_on=*}&end_on=2024-12-31"
+post 400 /leases "id=0&$next_terms&start_on=2024-12-15"
+post 303 /leases "id=0&$next_terms&start_on=2024-12-16"
+
+# A newly committed credit must invalidate a previously reviewed exit.
+nov=$(sql "SELECT id FROM rent_ledger WHERE property_id=$exit_prop AND period_start='2024-11-01'")
+edit_nov="id=$exit_lease&$exit_terms&end_on=2024-11-15"
+post 200 /leases "$edit_nov"
+nov_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+post 303 /payments "due_id=$nov&external_reference=EXIT-CREDIT&amount=100&received_on=2024-11-05"
+post 400 /leases "$edit_nov&retire_unpaid=true&exit_key=$nov_key&final_deadline=2024-11-05&final_rent=46500&final_charges=3100"
+grep -Fq 'Vérifier et régulariser les versements' "$tmp/response"
+grep -Fq 'Solde à vérifier : 396,00 €' "$tmp/response"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$nov") == 10000 ]]
+[[ $(sql "SELECT end_on FROM leases WHERE id=$exit_lease") == 2024-12-15 ]]
+echo 'Atomic lease termination, proration, adjacent tenancy, retries and protected history passed.'

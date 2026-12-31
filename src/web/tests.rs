@@ -679,7 +679,7 @@ fn example_lease_form() -> LeaseForm {
         charge_type: "provisions".into(),
         due_day: "5".into(),
         deposit: "900".into(),
-        retire_unpaid: None,
+        ..Default::default()
     }
 }
 

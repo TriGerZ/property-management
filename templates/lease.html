@@ -1,4 +1,7 @@
 {% let l=self.lease_input() %}
+{% if let Some(review) = l.exit_review %}
+{% include "termination.html" %}
+{% else %}
 {% let selected=self.selected_window(l) %}
 <h2>{% if l.id==0 %}Nouveau bail{% else %}Modifier le bail{% endif %}</h2>
 <form id="wizard" class="panel form-panel" method="post" action="/leases" data-initial-step="{{ self.lease_step() }}">
@@ -29,7 +32,7 @@
 {% if availability.is_empty() %}<p>Aucune période disponible. Vérifiez les dates des locations existantes.</p>{% endif %}
 <div class="fields"><label>Début du bail<input type="date" name="start_on" value="{{ l.start_on }}" aria-describedby="lease-date-help" required></label>
 <label>Fin du bail<input type="date" name="end_on" value="{{ l.end_on }}" aria-describedby="lease-date-help"></label></div>
-{% if l.id>0 %}<label><input type="checkbox" name="retire_unpaid" value="true"> Retirer les échéances sans versement qui dépassent les nouvelles dates. Les périodes incomplètes seront à confirmer dans Loyers.</label>
+{% if l.id>0 %}<p>Pour une fin de bail en cours de mois, indiquez le dernier jour dû, préavis compris. Vous pourrez vérifier le prorata avant de remplacer une échéance existante.</p>
 <p>Les coordonnées modifiées s’appliqueront aux nouvelles échéances. Les échéances existantes conservent leurs coordonnées.</p>{% endif %}
 <p>Pour tout mois incomplet, précisez ensuite les montants dans Loyers.</p></section>
 <section><h3>3 / 3 · Conditions financières</h3>
@@ -45,3 +48,4 @@
 <div class="actions"><a class="btn" href="/properties/{{ property.id }}/leases">Annuler</a><button type="button" class="btn" hidden>Retour</button>
 <button type="button" class="btn primary" hidden>Continuer</button><button type="submit" class="btn primary">Enregistrer le bail</button></div>
 </form>
+{% endif %}

@@ -1,0 +1,60 @@
+<section class="panel form-panel" id="exit-review">
+{% if review.blocked %}
+  <h2>Régularisation nécessaire</h2>
+  <p class="callout warning" role="alert">Bail inchangé. Une échéance concernée comporte un versement ou un document archivé.</p>
+  {% if let Some(r) = review.replacement %}
+  <h3>Décompte à vérifier au {{ r.end.format("%d/%m/%Y") }} inclus</h3>
+  <p>{{ r.days }} jours sur {{ r.month_days }} · Loyer {{ self.display_money(r.rent) }} € · Charges {{ self.display_money(r.charges) }} € · Versements {{ self.display_money(r.original.paid) }} €</p>
+  {% let balance = r.rent+r.charges-r.original.paid %}
+  <p>{% if balance<0 %}Excédent à vérifier : {{ self.display_money(-balance) }} €{% else %}Solde à vérifier : {{ self.display_money(balance) }} €{% endif %}. Aucun mouvement bancaire ni ajustement n’a été enregistré.</p>
+  {% endif %}
+  <p>Ouvrez chaque échéance signalée. Si la saisie est erronée, utilisez « Corriger le versement », puis reprenez la modification du bail. N’annulez pas un versement réellement reçu pour libérer le logement.</p>
+  <p>En présence d’un reçu ou d’une quittance, conservez le PDF et les justificatifs. Faites établir un décompte rectificatif séparé avant toute régularisation. L’application ne modifie pas les documents émis.</p>
+{% else %}
+  <h2>Confirmer la modification des échéances</h2>
+  {% if l.exit_key.is_some() %}<p role="alert" class="callout warning">La confirmation n’est plus valable. Vérifiez les données actualisées.</p>{% endif %}
+  <p>Le bail de {{ l.tenant_name }} et les échéances restent inchangés jusqu’à votre confirmation.</p>
+{% endif %}
+  <h3>Échéances concernées</h3>
+  <ul>
+  {% for d in review.periods %}
+    <li>{{ d.period_start.format("%d/%m/%Y") }} – {{ d.period_end.format("%d/%m/%Y") }} · {{ self.display_money(d.rent_cents) }} € de loyer et {{ self.display_money(d.charges_cents) }} € de charges
+    {% if d.protected() %} · {{ self.display_money(d.paid) }} € reçus<br><a class="btn" href="/rent/{{ d.id }}">{% if d.archived %}Consulter les documents et versements{% else %}Vérifier et régulariser les versements{% endif %}</a>
+    {% else if !review.blocked %} · Retrait de l’échéance initiale{% endif %}</li>
+  {% endfor %}
+  </ul>
+  {% if !review.blocked %}
+  <form method="post" action="/leases">
+    <input type="hidden" name="property_id" value="{{ l.property_id }}">
+    <input type="hidden" name="id" value="{{ l.id }}">
+    <input type="hidden" name="tenant_name" value="{{ l.tenant_name }}">
+    <input type="hidden" name="tenant_email" value="{{ l.tenant_email }}">
+    {% if let Some(address) = l.tenant_postal_address %}<input type="hidden" name="tenant_postal_address" value="{{ address }}">{% endif %}
+    <input type="hidden" name="kind" value="{{ l.kind }}">
+    <input type="hidden" name="start_on" value="{{ l.start_on }}">
+    <input type="hidden" name="end_on" value="{{ l.end_on }}">
+    <input type="hidden" name="rent" value="{{ l.rent }}">
+    <input type="hidden" name="charges" value="{{ l.charges }}">
+    <input type="hidden" name="charge_type" value="{{ l.charge_type }}">
+    <input type="hidden" name="due_day" value="{{ l.due_day }}">
+    <input type="hidden" name="deposit" value="{{ l.deposit }}">
+    <input type="hidden" name="exit_key" value="{{ review.key }}">
+    {% if let Some(r) = review.replacement %}
+    <h3>Dernière échéance du {{ r.original.period_start.format("%d/%m/%Y") }} au {{ r.end.format("%d/%m/%Y") }} inclus</h3>
+    <p>{{ r.days }} jours sur {{ r.month_days }}. Chaque montant est arrondi au centime le plus proche.</p>
+    <dl class="data-list">
+      <div><dt>Loyer hors charges</dt><dd>{{ self.display_money(r.rent) }} €</dd></div>
+      <div><dt>{% if r.original.charge_type.as_deref()==Some("flat") %}Forfait de charges{% else if r.original.charge_type.as_deref()==Some("provisions") %}Provision pour charges{% else %}Charges (mode non historisé){% endif %}</dt><dd>{{ self.display_money(r.charges) }} €</dd></div>
+      <div><dt>Total à régler</dt><dd>{{ self.display_money(r.rent+r.charges) }} €</dd></div>
+    </dl>
+    {% if r.original.charge_type.as_deref()==Some("provisions") %}<p>Les provisions restent à régulariser lors du décompte annuel.</p>{% else if r.original.charge_type.as_deref()==Some("flat") %}<p>Le forfait ne donne pas lieu à une régularisation annuelle.</p>{% endif %}
+    <input type="hidden" name="final_rent" value="{{ r.rent }}">
+    <input type="hidden" name="final_charges" value="{{ r.charges }}">
+    <label>Date d’exigibilité du dernier loyer<input name="final_deadline" type="date" required value="{{ r.original.due_on }}"></label>
+    {% endif %}
+    <p>Vérifiez le dernier jour dû au regard du préavis et d’une éventuelle relocation. La remise des clés seule ne fixe pas nécessairement cette date.</p>
+    <button class="btn primary" name="retire_unpaid" value="true" type="submit">Confirmer les montants et enregistrer le bail</button>
+  </form>
+  {% endif %}
+  <a class="btn" href="/properties/{{ l.property_id }}/lease?edit={{ l.id }}">Retour au bail sans enregistrer</a>
+</section>
