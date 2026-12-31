@@ -22,7 +22,7 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Activate pinned Rust toolchain
@@ -34,7 +34,7 @@ jobs:
           cargo --version
           echo "version=$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
       - name: Cache Cargo dependencies and build outputs
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -43,6 +43,51 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+      - name: Lint workflows, shell scripts and JavaScript
+        run: |
+          archive=actionlint_1.7.12_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$archive" \
+            --output "$RUNNER_TEMP/$archive"
+          (
+            cd "$RUNNER_TEMP"
+            echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check
+            tar -xzf "$archive" actionlint
+          )
+          "$RUNNER_TEMP/actionlint"
+          shellcheck scripts/*.sh
+          node --check static/app.js
+      - name: Check Docker and local Rust versions match
+        run: |
+          python3 - <<'PY'
+          import re
+          import tomllib
+          from pathlib import Path
+
+          toolchain = tomllib.loads(Path("rust-toolchain.toml").read_text())
+          expected = toolchain["toolchain"]["channel"]
+          versions = re.findall(
+              r"^FROM[ \t]+rust:(\d+\.\d+\.\d+)(?=[-@\s]|$)",
+              Path("Dockerfile").read_text(),
+              re.MULTILINE,
+          )
+          if versions != [expected]:
+              actual = ", ".join(versions) or "no pinned Rust version"
+              raise SystemExit(f"Dockerfile has {actual}, expected Rust {expected} from rust-toolchain.toml")
+          PY
+      - name: Audit Rust dependencies
+        run: |
+          version=0.22.3
+          package="cargo-deny-$version-x86_64-unknown-linux-musl"
+          curl --fail --silent --show-error --location \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$package.tar.gz" \
+            --output "$RUNNER_TEMP/$package.tar.gz"
+          (
+            cd "$RUNNER_TEMP"
+            echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $package.tar.gz" | sha256sum --check
+            tar -xzf "$package.tar.gz" "$package/cargo-deny"
+          )
+          "$RUNNER_TEMP/$package/cargo-deny" --locked check advisories licenses sources
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
@@ -72,7 +117,7 @@ jobs:
           --health-retries 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Migration upgrade test
@@ -82,9 +127,9 @@ jobs:
           docker cp migrations "$DB_CONTAINER:/tmp/migrations"
           docker exec -i -w /tmp "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 < scripts/test-upgrade.sql
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and load the application image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_RECORD_UPLOAD: 'false'
         with:
