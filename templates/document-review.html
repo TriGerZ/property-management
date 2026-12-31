@@ -39,6 +39,12 @@
 <p class="muted">Confirmez uniquement un document rectificatif effectivement établi et accessible via cette référence. Son éventuelle remise au locataire reste distincte et doit être justifiée séparément.</p>
 <button class="btn primary" type="submit">Enregistrer le justificatif de rectification</button>
 </form>
+<form action="{{ self.path() }}" method="post">
+<input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="kind" value="rectification_cancelled">
+<p>Si la rectification a été signalée par erreur, vous pouvez l’abandonner après vérification. Cela rétablit le suivi précédent sans effacer le signalement ni inventer de justificatif.</p>
+<label>Motif de l’abandon après vérification<input name="reason" required maxlength="200" value="{{ self.retained("rectification_cancelled", "reason", "") }}"></label>
+<button class="btn" type="submit">Abandonner la rectification signalée</button>
+</form>
 {% else %}
 <form action="{{ self.path() }}" method="post">
 <input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="kind" value="rectification_open">
@@ -82,7 +88,7 @@
 <section class="panel"><h2>Historique des corrections</h2>
 {% for event in events %}
 <article class="document-row"><div>
-<h3>{% if event.kind=="delivery" %}Déclaration de remise de l’original corrigée{% else if event.kind=="rectification_delivery" %}Remise du rectificatif · déclaration{% else if event.kind=="rectification_open" %}Rectification signalée{% else %}Justificatif de rectification enregistré{% endif %}</h3>
+<h3>{% if event.kind=="delivery" %}Déclaration de remise de l’original corrigée{% else if event.kind=="rectification_delivery" %}Remise du rectificatif · déclaration{% else if event.kind=="rectification_open" %}Rectification signalée{% else if event.kind=="rectification_cancelled" %}Rectification abandonnée après vérification{% else %}Justificatif de rectification enregistré{% endif %}</h3>
 <p>Enregistré le {{ event.recorded_on.format("%d/%m/%Y") }} · Motif : {{ event.reason }}</p>
 {% if event.kind=="delivery" || event.kind=="rectification_delivery" %}<p>Avant : {{ event.old_delivery() }}</p><p>Après : {{ event.new_delivery() }}</p>{% else if let Some(day)=event.evidence_on %}<p>Document rectificatif daté du {{ day.format("%d/%m/%Y") }} · Référence : {{ event.evidence_reference.as_deref().unwrap_or_default() }}</p>{% if event.pdf_archived %}<a class="btn" href="/documents/rectification/{{ event.id }}/pdf">Télécharger ce PDF rectificatif archivé</a>{% else %}<p>PDF non archivé dans l’application</p>{% endif %}{% endif %}
 </div></article>

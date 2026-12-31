@@ -1066,6 +1066,17 @@ post 400 /rent/1/request "consent=no&channel=paper&delivered_on=$today&signed=ye
 get 200 '/?month=2020-01'
 grep -Fq 'Quittance à remettre · Appartement test' "$tmp/response"
 full_revision=$(document_revision "$full_review")
+post 303 "$full_review" "revision=$full_revision&kind=rectification_open&reason=Signalement+erroné"
+get 200 '/?month=2020-01'
+assert_absent 'Quittance à remettre · Appartement test' "$tmp/response"
+full_revision=$(document_revision "$full_review")
+post 400 "$full_review" "revision=$full_revision&kind=rectification_cancelled&reason="
+post 303 "$full_review" "revision=$full_revision&kind=rectification_cancelled&reason=Original+vérifié"
+post 400 "$full_review" "revision=$full_revision&kind=rectification_cancelled&reason=Replay"
+get 200 '/?month=2020-01'
+grep -Fq 'Quittance à remettre · Appartement test' "$tmp/response"
+assert_absent 'Document à rectifier · Appartement test' "$tmp/response"
+full_revision=$(document_revision "$full_review")
 post 303 "$full_review" "revision=$full_revision&kind=delivery&reason=Remise+réelle&consent=no&channel=paper&delivered_on=$today&signed=yes"
 [[ $(sql "SELECT count(*) FROM document_review_events WHERE receipt_due_id=1 AND kind='delivery'") == 2 ]]
 get 200 '/?month=2020-01'
@@ -1121,12 +1132,20 @@ upload_status() {
 }
 [[ $(upload_status "$tmp/not-a-pdf" "$full_revision" yes) == 400 ]]
 [[ $(upload_status "$tmp/receipt.pdf" "$full_revision" no) == 400 ]]
+[[ $(request -sS -o "$tmp/response" -w '%{http_code}' -H 'Origin: https://untrusted.example' -H 'Content-Type: application/pdf' --data-binary "@$tmp/receipt.pdf" "$base$upload_path?revision=$full_revision&verified=yes") == 403 ]]
+[[ $(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -H 'Content-Type: text/plain' --data-binary "@$tmp/receipt.pdf" "$base$upload_path?revision=$full_revision&verified=yes") == 400 ]]
+[[ $(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -H 'Content-Type: application/pdf' --data-binary "@$tmp/receipt.pdf" "$base$partial_review/$correction_id/pdf?revision=$full_revision&verified=yes") == 400 ]]
+head -c 2097153 /dev/zero > "$tmp/oversized.pdf"
+[[ $(upload_status "$tmp/oversized.pdf" "$full_revision" yes) == 413 ]]
 # Add a trailing newline to get distinct valid fixture bytes.
 { cat "$tmp/receipt.pdf"; printf '\n'; } > "$tmp/rectified.pdf"
 [[ $(upload_status "$tmp/rectified.pdf" "$full_revision" yes) == 303 ]]
 [[ $(upload_status "$tmp/receipt.pdf" "$full_revision" yes) == 400 ]]
-request -fsS "$base/documents/rectification/$correction_id/pdf" -o "$tmp/rectified-download.pdf"
+request -fsS "$base/documents/rectification/$correction_id/pdf" -D "$tmp/rectified-headers" -o "$tmp/rectified-download.pdf"
 cmp "$tmp/rectified.pdf" "$tmp/rectified-download.pdf"
+grep -Fiq 'content-type: application/pdf' "$tmp/rectified-headers"
+grep -Fiq "content-disposition: attachment; filename=rectificatif-$correction_id.pdf" "$tmp/rectified-headers"
+grep -Fiq 'x-content-type-options: nosniff' "$tmp/rectified-headers"
 get 200 "$full_review"
 grep -Fq 'PDF rectificatif archivé séparément' "$tmp/response"
 get 200 '/?month=2020-01'
@@ -1142,7 +1161,18 @@ grep -Fq 'Original · rectification extérieure déclarée' "$tmp/response"
 get 200 '/?month=2020-01'
 assert_absent 'Document à rectifier · Appartement test' "$tmp/response"
 assert_absent 'Rectificatif à remettre · Appartement test' "$tmp/response"
-[[ $(sql 'SELECT count(*) FROM document_review_events WHERE receipt_due_id=1') == 7 ]]
+# Abandoning a mistaken second flag restores the already archived and delivered rectificatif.
+full_revision=$(document_revision "$full_review")
+post 303 "$full_review" "revision=$full_revision&kind=rectification_open&reason=Signalement+ultérieur"
+full_revision=$(document_revision "$full_review")
+post 303 "$full_review" "revision=$full_revision&kind=rectification_cancelled&reason=Rectificatif+précédent+correct"
+get 200 "$full_review"
+grep -Fq 'PDF rectificatif archivé séparément' "$tmp/response"
+grep -Fq 'Rectification abandonnée après vérification' "$tmp/response"
+get 200 '/?month=2020-01'
+assert_absent 'Document à rectifier · Appartement test' "$tmp/response"
+assert_absent 'Rectificatif à remettre · Appartement test' "$tmp/response"
+[[ $(sql 'SELECT count(*) FROM document_review_events WHERE receipt_due_id=1') == 11 ]]
 [[ $(sql 'SELECT count(*) FROM document_rectification_pdfs') == 1 ]]
 [[ $(sql 'SELECT count(*) FROM receipts WHERE due_id=1') == 1 ]]
 [[ $(sql 'SELECT paid FROM rent_ledger WHERE id=1') == 100000 ]]

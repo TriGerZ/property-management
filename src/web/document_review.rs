@@ -77,20 +77,27 @@ pub(super) async fn states(pool: &PgPool) -> Result<Vec<ReviewState>> {
             coalesce(t.receipt_due_id,t.payment_receipt_id) AS id,
             p.label,d.tenant_name AS tenant,d.period_start,
             d.reconciliation_required OR d.cancelled_at IS NOT NULL AS blocked,
-            coalesce((SELECT kind FROM document_review_events e
-                WHERE (e.receipt_due_id=t.receipt_due_id OR e.payment_receipt_id=t.payment_receipt_id)
-                AND kind IN ('rectification_open','rectification_resolved') ORDER BY e.id DESC LIMIT 1),'') AS rectification,
-            EXISTS(SELECT FROM document_review_events r WHERE r.kind='rectification_resolved'
-                AND (r.receipt_due_id=t.receipt_due_id OR r.payment_receipt_id=t.payment_receipt_id)
-                AND r.id=(SELECT max(e.id) FROM document_review_events e
-                    WHERE (e.receipt_due_id=t.receipt_due_id OR e.payment_receipt_id=t.payment_receipt_id)
-                    AND e.kind IN ('rectification_open','rectification_resolved'))
+            coalesce(r.kind,'') AS rectification,
+            coalesce(r.kind='rectification_resolved'
                 AND NOT coalesce((SELECT h.new_delivered_on IS NOT NULL FROM document_review_events h
                     WHERE h.rectification_event_id=r.id ORDER BY h.id DESC LIMIT 1),false)
-                AND (t.payment_receipt_id IS NULL OR NOT EXISTS(SELECT FROM receipts WHERE due_id=d.id))) AS replacement_pending
+                AND (t.payment_receipt_id IS NULL OR NOT EXISTS(SELECT FROM receipts WHERE due_id=d.id)),false) AS replacement_pending
          FROM targets t LEFT JOIN allocated_payments a ON a.id=t.payment_receipt_id
          JOIN rent_dues d ON d.id=coalesce(t.receipt_due_id,a.due_id)
-         JOIN leases l ON l.id=d.lease_id JOIN properties p ON p.id=l.property_id",
+         JOIN leases l ON l.id=d.lease_id JOIN properties p ON p.id=l.property_id
+         LEFT JOIN LATERAL (
+           SELECT e.id,e.kind FROM document_review_events e
+           WHERE (e.receipt_due_id=t.receipt_due_id OR e.payment_receipt_id=t.payment_receipt_id)
+           AND e.kind IN ('rectification_open','rectification_resolved','rectification_cancelled')
+           ORDER BY e.id DESC LIMIT 1
+         ) last_review ON true
+         LEFT JOIN LATERAL (
+           SELECT e.id,e.kind FROM document_review_events e
+           WHERE (e.receipt_due_id=t.receipt_due_id OR e.payment_receipt_id=t.payment_receipt_id)
+           AND ((last_review.kind<>'rectification_cancelled' AND e.id=last_review.id)
+                OR (last_review.kind='rectification_cancelled' AND e.kind='rectification_resolved'))
+           ORDER BY e.id DESC LIMIT 1
+         ) r ON true",
     )
     .fetch_all(pool)
     .await?)
@@ -175,16 +182,22 @@ async fn events(db: &mut PgConnection, partial: bool, id: i64) -> Result<Vec<Eve
     .await?)
 }
 
+fn effective_rectification(events: &[Event]) -> Option<&Event> {
+    let latest = events.iter().find(|e| {
+        matches!(
+            e.kind.as_str(),
+            "rectification_open" | "rectification_resolved" | "rectification_cancelled"
+        )
+    })?;
+    if latest.kind == "rectification_cancelled" {
+        events.iter().find(|e| e.kind == "rectification_resolved")
+    } else {
+        Some(latest)
+    }
+}
+
 fn active_rectification(events: &[Event]) -> &str {
-    events
-        .iter()
-        .find(|e| {
-            matches!(
-                e.kind.as_str(),
-                "rectification_open" | "rectification_resolved"
-            )
-        })
-        .map_or("", |e| e.kind.as_str())
+    effective_rectification(events).map_or("", |e| e.kind.as_str())
 }
 
 fn revision(doc: &Document, events: &[Event]) -> String {
@@ -280,15 +293,7 @@ impl ReviewPage {
         )
     }
     fn current_rectification(&self) -> Option<&Event> {
-        self.events
-            .iter()
-            .find(|e| {
-                matches!(
-                    e.kind.as_str(),
-                    "rectification_open" | "rectification_resolved"
-                )
-            })
-            .filter(|e| e.kind == "rectification_resolved")
+        effective_rectification(&self.events).filter(|e| e.kind == "rectification_resolved")
     }
     fn corrected_handover(&self) -> Option<&Event> {
         let current = self.current_rectification()?;
@@ -460,6 +465,7 @@ fn validate_rectification(
 ) -> Result<Option<NaiveDate>> {
     match (kind, current) {
         ("rectification_open", "" | "rectification_resolved")
+        | ("rectification_cancelled", "rectification_open")
             if evidence_on.is_empty() && reference.trim().is_empty() =>
         {
             Ok(None)
@@ -977,6 +983,31 @@ mod tests {
         assert!(!partial_kind("quittance").unwrap());
         assert!(partial_kind("recu").unwrap());
         assert!(partial_kind("unknown").is_err());
+    }
+
+    #[test]
+    fn cancelled_rectification_restores_previous_effective_evidence() {
+        let abandoned = event("rectification_cancelled", 3);
+        let opened = event("rectification_open", 2);
+        let history = vec![abandoned, opened];
+        assert!(effective_rectification(&history).is_none());
+        let mut f = form("rectification_cancelled");
+        assert!(f.rectification(&fixture(), &history).is_err());
+        let reopened = vec![event("rectification_open", 7), resolved()];
+        assert!(f.rectification(&fixture(), &reopened).unwrap().is_none());
+        f.evidence_reference = "Must not fabricate evidence".into();
+        assert!(f.rectification(&fixture(), &reopened).is_err());
+        let mut r = resolved();
+        r.pdf_archived = true;
+        let history = vec![
+            event("rectification_cancelled", 8),
+            event("rectification_open", 7),
+            r,
+        ];
+        assert_eq!(effective_rectification(&history).unwrap().id, 4);
+        let archive = page(fixture(), false, history);
+        assert!(archive.current_rectification().unwrap().pdf_archived);
+        assert!(archive.render().unwrap().contains("Rectification abandonnée après vérification"));
     }
 
     #[test]

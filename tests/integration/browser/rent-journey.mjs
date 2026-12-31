@@ -202,6 +202,13 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await page.getByLabel("Erreur à rectifier").fill("Nom à vérifier");
   await page.getByRole("button", { name: "Signaler une rectification nécessaire" }).click();
   await page.getByText(/Rectification à effectuer hors application/).waitFor();
+  await page.getByLabel("Motif de l’abandon après vérification").fill("Signalement fictif erroné");
+  await page.getByRole("button", { name: "Abandonner la rectification signalée" }).click();
+  await page.getByText("Rectification abandonnée après vérification", { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Rectification à effectuer hors application/).count(), 0);
+  await page.getByLabel("Erreur à rectifier").fill("Nom à vérifier");
+  await page.getByRole("button", { name: "Signaler une rectification nécessaire" }).click();
+  await page.getByText(/Rectification à effectuer hors application/).waitFor();
   await checkReflow(page, "external rectification form");
   await checkAccessibility(page, "320px external rectification");
   await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Accueil" }).click();
@@ -230,7 +237,8 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   assert.deepEqual(await pdfFrom(page, page.getByRole("link", { name: "Télécharger le PDF original" }), finalFilename), finalBytes);
   await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Documents" }).click();
   await page.getByText("Original · rectification extérieure déclarée", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("link", { name: "Télécharger la quittance", exact: true }).filter({ hasText: tenant }).count(), 0);
+  assert.equal(await page.locator(".document-row").filter({ hasText: tenant }).getByRole("link", { name: "Télécharger la quittance", exact: true }).count(), 0);
+  await page.locator(".document-row").filter({ hasText: tenant }).getByRole("link", { name: "Télécharger le PDF original", exact: true }).waitFor();
   console.log("320px keyboard, reflow and partial-to-final receipt journey with correction evidence passed");
 }
 

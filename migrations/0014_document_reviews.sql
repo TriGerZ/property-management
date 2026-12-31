@@ -4,7 +4,7 @@ CREATE TABLE document_review_events (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     receipt_due_id bigint REFERENCES receipts(due_id),
     payment_receipt_id bigint REFERENCES payment_receipts(payment_id),
-    kind text NOT NULL CHECK (kind IN ('delivery', 'rectification_open', 'rectification_resolved', 'rectification_delivery')),
+    kind text NOT NULL CHECK (kind IN ('delivery', 'rectification_open', 'rectification_resolved', 'rectification_cancelled', 'rectification_delivery')),
     rectification_event_id bigint REFERENCES document_review_events(id),
     reason text NOT NULL CHECK (length(trim(reason)) BETWEEN 1 AND 200),
     old_requested_on date,
