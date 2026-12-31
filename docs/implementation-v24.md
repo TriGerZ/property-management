@@ -10,7 +10,7 @@ The existing Rust/Axum/Askama/PostgreSQL application is the starting point. Do n
 
 The packaged MVP provides the dashboard, property and lease histories, rent tracking, immutable full and partial-payment receipts, and a document list. For these screens, the [shared stylesheet](../static/style.css) is the source of implemented design tokens and components; the [page shell](../templates/page.html) and [rent table](../templates/rent-table.html) show them in use. The V24 interaction and accessibility criteria below are the design reference, not a feature inventory.
 
-Use the [fictional demo](../README.md#try-02-with-fictional-data) to check actual behavior. Annual expense accounting, lease attachments and tracking document delivery are not shipped. For the limits of automated checks, see [compliance checks](compliance-checks.md).
+Use the [fictional demo](../README.md#try-02-with-fictional-data) to check actual behavior. Annual expense accounting and lease attachments are not shipped. The operator can record actual delivery of generated documents; the application does not send documents automatically. For the limits of automated checks, see [compliance checks](compliance-checks.md).
 
 ## Approved target slices (not a release checklist)
 

@@ -71,6 +71,11 @@ pub struct Profile {
     #[serde(default)]
     receipt_city: String,
 }
+impl Profile {
+    fn receipt_city_missing(&self) -> bool {
+        self.receipt_city.trim().is_empty()
+    }
+}
 pub async fn settings(State(pool): State<PgPool>, Form(f): Form<Profile>) -> Result<Redirect> {
     sqlx::query(
         "INSERT INTO landlord(name,address,email,phone,receipt_city) VALUES($1,$2,$3,$4,$5)
@@ -1015,7 +1020,7 @@ impl Page {
     fn all_actions_resolved(&self) -> bool {
         self.section.is_empty()
             && !self.properties.is_empty()
-            && !self.profile.name.is_empty()
+            && !self.issuer_setup_needed()
             && self.vacant == 0
             && self.unscheduled == 0
             && self.pending.is_empty()

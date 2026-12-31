@@ -35,10 +35,10 @@ Follow the [developer onboarding guide](docs/development.md) for installing the 
 Once configured:
 
 ```sh
-docker compose up --build -d
+docker compose up --build -d --wait --wait-timeout 90
 ```
 
-Open <http://localhost:8080>. The app binds only to localhost. Do not expose it on a LAN or the internet without authentication and TLS. Before entering real data, follow the [backup and recovery guide](docs/backup-restore.md). PostgreSQL uses a persistent Docker volume. `docker compose down` preserves the volume; do not use `down -v` on real data. Keep `.env` private and keep exports, backups and personal documents outside the checkout. Mac and Windows must use one running instance and one database; do not run two independent copies against the same portfolio or sync live PostgreSQL files through iCloud.
+Once Compose reports the application healthy, open <http://localhost:8080>. The app binds only to localhost. Do not expose it on a LAN or the internet without authentication and TLS. Before entering real data, follow the [backup and recovery guide](docs/backup-restore.md). PostgreSQL uses a persistent Docker volume. `docker compose down` preserves the volume; do not use `down -v` on real data. Keep `.env` private and keep exports, backups and personal documents outside the checkout. Mac and Windows must use one running instance and one database; do not run two independent copies against the same portfolio or sync live PostgreSQL files through iCloud.
 
 ## MVP 0.2
 

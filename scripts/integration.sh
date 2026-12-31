@@ -44,7 +44,8 @@ run_suite() (
     done
     "${stack[@]}" exec -T -w /tmp test-db sh /opt/pm/as-owner.sh psql -h 127.0.0.1 -v ON_ERROR_STOP=1 < tests/integration/upgrade.sql
   fi
-  "${stack[@]}" up -d --no-build app
+  "${stack[@]}" up -d --wait --wait-timeout 90 --no-build app
+  test "$(docker inspect --format '{{.State.Health.Status}}' "$("${stack[@]}" ps -q app)")" = healthy
   export TEST_BASE_URL
   TEST_BASE_URL="http://$("${stack[@]}" port app 8080)"
   [[ "$TEST_BASE_URL" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
@@ -74,7 +75,7 @@ fi
 if [[ "$suite" == browser || "$suite" == all ]]; then
   if [[ ${GITHUB_ACTIONS:-} != true ]]; then
     npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
-    (cd tests/integration/browser && npx --no-install playwright install chromium)
+    (cd tests/integration/browser && npx --no-install playwright install --only-shell chromium webkit)
   fi
   run_suite browser
   bash tests/integration/demo-lifecycle.sh

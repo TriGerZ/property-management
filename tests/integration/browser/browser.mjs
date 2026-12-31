@@ -1,6 +1,6 @@
 // Run against its own empty disposable packaged integration database.
 import assert from "node:assert/strict";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
 import { checkNarrowRentJourney, checkPartialProposalJourney } from "./rent-journey.mjs";
 import { checkFormRecovery } from "./form-recovery.mjs";
@@ -485,6 +485,138 @@ async function exerciseHistoricalTracking(browser) {
   } finally { await ctx.close(); }
 }
 
+
+async function exerciseIssuerSetup(browser) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+  const page = await context.newPage();
+  const propertyLabel = "SCI fictive contrôle émetteur";
+  const profile = { name: "Bailleur fictif navigateur", address: "2 rue Fictive", email: "", phone: "", receipt_city: "Ville Fictive" };
+  const post = async (path, form, status = 303) => {
+    const response = await page.request.post(new URL(path, base).href, {
+      form, headers: { Origin: base.origin }, maxRedirects: 0,
+    });
+    assert.equal(response.status(), status, path);
+    return response;
+  };
+  try {
+    await page.goto(base.href);
+    const monthUrl = new URL(await page.locator('.metrics .metric').first().getAttribute("href"), base);
+    const month = monthUrl.searchParams.get("month");
+    assert.match(month, /^\d{4}-\d{2}$/);
+    const propertyResponse = await post("/properties", {
+      id: "0", label: propertyLabel, address: "42 rue Fictive", kind: "Studio",
+      surface: "30", rooms: "1", ownership: "sci", use_profile: "false",
+      landlord_name: "SCI fictive", landlord_address: "43 rue Fictive",
+    });
+    const match = /^\/properties\/(\d+)\/overview$/.exec(propertyResponse.headers().location);
+    assert(match);
+    await post("/leases", {
+      id: "0", property_id: match[1], tenant_name: "Locataire fictif contrôle émetteur",
+      tenant_email: "", kind: "empty", start_on: month + "-01", end_on: "",
+      rent: "100", charges: "0", charge_type: "provisions", due_day: "1", deposit: "0",
+    });
+    await page.goto(new URL('/properties/' + match[1] + '/rent?month=' + month, base).href);
+    const detailHref = await page.getByRole("link", { name: "Détail des paiements" }).last().getAttribute("href");
+    await page.goto(new URL(detailHref, base).href);
+    const due = /^\/rent\/(\d+)$/.exec(new URL(page.url()).pathname);
+    assert(due);
+    const paymentDate = await page.locator("#payment-form [name=received_on]").getAttribute("max");
+    // A due starting before today requires explicit historical party review,
+    // even when it belongs to the current month. The fixture confirms the SCI
+    // snapshot rather than relying on current personal landlord details.
+    if (await page.locator("#identity-review").count()) {
+      await post("/rent/" + due[1] + "/identity", {
+        ownership: "sci", tenant_name: "Locataire fictif contrôle émetteur",
+        tenant_address: "42 rue Fictive", rental_address: "42 rue Fictive",
+        owner_name: "SCI fictive", owner_address: "43 rue Fictive",
+      });
+      await page.goto(new URL('/rent/' + due[1], base).href);
+    }
+    assert.equal(await page.locator("#identity-review").count(), 0);
+    const snapshot = page.locator("details.panel").filter({ hasText: "Coordonnées conservées pour cette échéance" });
+    assert.match(await snapshot.textContent(), /SCI fictive.*43 rue Fictive/);
+    await post("/payments", {
+      due_id: due[1], amount: "40", received_on: paymentDate, external_reference: "ISSUER-SCI-1",
+    });
+    await post("/settings", { ...profile, address: "", receipt_city: "" });
+    await page.goto(new URL('/rent/' + due[1], base).href);
+    const payment = page.locator(".movement-row").filter({ hasText: "ISSUER-SCI-1" });
+    const paymentId = (await payment.getAttribute("id")).replace("payment-", "");
+    await payment.getByRole("link", { name: "Renseigner la ville d’établissement" }).waitFor();
+    assert.equal(await payment.locator('form[action^="/payment-receipts/"]').count(), 0);
+    await post("/payment-receipts/" + paymentId, {}, 400);
+    await page.goto(base.href);
+    const tasks = page.locator(".tasks");
+    assert.equal(await tasks.locator('a[href="/settings#receipt-city"]').count(), 1);
+    assert.equal(await tasks.locator(".task-row").filter({ hasText: propertyLabel }).getByText("Générer le reçu", { exact: true }).count(), 0);
+    // Only the issue city matters for the SCI's already confirmed snapshot;
+    // a missing current personal address must neither block nor rewrite it.
+    await post("/settings", { ...profile, address: "" });
+    await page.goto(new URL('/rent/' + due[1], base).href);
+    await payment.getByRole("button", { name: "Générer le reçu" }).waitFor();
+    await post("/payment-receipts/" + paymentId, {});
+    await post("/payments", {
+      due_id: due[1], amount: "60", received_on: paymentDate, external_reference: "ISSUER-SCI-2",
+    });
+    await post("/settings", { ...profile, address: "", receipt_city: "" });
+    await page.goto(new URL('/rent/' + due[1], base).href);
+    const issue = page.locator("#receipt-action");
+    assert.equal(await issue.locator('form[action^="/receipts/"]').count(), 0);
+    await issue.getByRole("link", { name: "Renseigner la ville d’établissement" }).waitFor();
+    await post("/receipts/" + due[1], {}, 400);
+    await issue.getByRole("link", { name: "Renseigner la ville d’établissement" }).click();
+    await page.locator("#receipt-city").waitFor();
+    await page.locator("#receipt-city").fill(profile.receipt_city);
+    const settingsSaved = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/settings");
+    await page.locator('form[action="/settings"] button[type="submit"]').click();
+    assert.equal((await settingsSaved).status(), 303);
+    await page.goto(new URL('/rent/' + due[1], base).href);
+    await issue.getByRole("button", { name: "Générer la quittance" }).waitFor();
+    await post("/receipts/" + due[1], {});
+    await post("/settings", { ...profile, address: "", receipt_city: "" });
+    await page.goto(new URL('/rent/' + due[1], base).href);
+    await issue.getByRole("link", { name: "Télécharger la quittance" }).waitFor();
+    const archived = await page.request.get(new URL('/receipts/' + due[1], base).href);
+    assert.equal(archived.status(), 200);
+    assert.equal((await archived.body()).subarray(0, 5).toString(), "%PDF-");
+    await checkAccessibility(page, "mobile archived receipt with incomplete current profile");
+    console.log("Issuer setup journey passed: SCI snapshot, city repair and archived PDF");
+  } finally {
+    await post("/settings", profile);
+    await context.close();
+  }
+}
+
+async function exerciseWebKitSmoke() {
+  const safariEngine = await webkit.launch();
+  try {
+    const page = await safariEngine.newPage({
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(base.href);
+    await page.getByRole("heading", { name: "Tableau de bord" }).waitFor();
+    await page.getByRole("navigation", { name: "Navigation principale" })
+      .getByRole("link", { name: "Loyers", exact: true }).click();
+    await page.getByRole("heading", { name: "Loyers", exact: true }).waitFor();
+    const detail = page.getByRole("link", { name: "Détail des paiements" }).filter({ visible: true }).first();
+    await detail.click();
+    await page.getByRole("heading", { name: "Détail des paiements", exact: true }).waitFor();
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+        "Mobile WebKit payment detail must not overflow");
+    }
+    await page.getByRole("link", { name: "Retour aux loyers" }).click();
+    await page.getByRole("heading", { name: "Loyers", exact: true }).waitFor();
+    assert.deepEqual(errors, [], "WebKit navigation must not throw script errors");
+    console.log("Mobile WebKit navigation smoke passed (390/320 px)");
+  } finally {
+    await safariEngine.close();
+  }
+}
+
 const browser = await chromium.launch();
 try {
   await exerciseWizard(browser, "bureau", { width: 1280, height: 900 }, false);
@@ -494,6 +626,9 @@ try {
   await exerciseHistoricalTracking(browser);
   await checkContextualForms(browser, base, checkAccessibility);
   await checkPartialProposalJourney(browser, base, await createProperty("Prorata fictif"), checkAccessibility);
+  await exerciseIssuerSetup(browser);
 } finally {
   await browser.close();
 }
+
+await exerciseWebKitSmoke();

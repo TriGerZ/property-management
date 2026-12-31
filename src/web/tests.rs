@@ -93,6 +93,8 @@ fn example_page() -> Page {
         section: String::new(),
         profile: Profile {
             name: "Example landlord".into(),
+            address: "Example landlord address".into(),
+            receipt_city: "Example city".into(),
             ..Profile::default()
         },
         properties: vec![Property {
@@ -1844,6 +1846,56 @@ fn global_tasks_distinguish_held_periods_and_actual_document_delivery() {
             .any(|a| a.href.starts_with("/rent/51") || a.href.starts_with("/rent/52"))
     );
     assert!(!actions.iter().any(|a| a.href == "/rent/50#payment-form"));
+}
+
+#[test]
+fn incomplete_issue_city_blocks_only_new_document_generation() {
+    let mut page = example_page();
+    let mut paid = page.dues[0].clone();
+    paid.paid = paid.expected;
+    page.tasks = vec![paid.clone()];
+    page.dues = vec![paid.clone()];
+    page.partial_receipt_tasks[0].due_id = 99;
+    page.profile.receipt_city.clear();
+    let actions = page.action_items();
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| a.href == "/settings#receipt-city")
+            .count(),
+        1
+    );
+    assert!(!actions.iter().any(|a| a.label.starts_with("Générer")));
+    assert!(!page.all_actions_resolved());
+    assert!(page.render().unwrap().contains("/settings#receipt-city"));
+
+    page.browse.identity_pending.insert(paid.id);
+    assert!(
+        page.action_items()
+            .iter()
+            .any(|a| a.href == "/rent/12#identity-review")
+    );
+    page.browse.identity_pending.clear();
+    page.section = "due".into();
+    let html = page.render().unwrap();
+    assert!(!html.contains("action=\"/receipts/12\""));
+    assert!(!html.contains("action=\"/payment-receipts/7\""));
+    assert!(html.contains("href=\"/settings#receipt-city\""));
+
+    page.profile.receipt_city = "Example city".into();
+    page.profile.address.clear();
+    page.dues[0].paid = paid.expected;
+    // The historical snapshot (including SCI or an explicitly recorded
+    // personal owner) is independent of the current personal profile.
+    assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
+
+    page.profile.receipt_city.clear();
+    page.dues[0].issued = true;
+    page.payments[0].receipt_issued = true;
+    let issued = page.render().unwrap();
+    assert!(issued.contains("href=\"/receipts/12\""));
+    assert!(issued.contains("href=\"/payment-receipts/7\""));
+    assert!(issued.contains("action=\"/rent/12/request\""));
 }
 
 #[test]
