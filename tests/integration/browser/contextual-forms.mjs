@@ -78,6 +78,16 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
       assert.equal((await leaseSaved).status(), 303);
       await page.waitForURL(new URL("/properties/" + id + "/leases", base).href);
+      // A completed SCI lease is reviewed only after the property's
+      // current ownership was changed to individual. That context must
+      // never select an historical lessor type without a declaration.
+      await page.goto(new URL("/properties/" + id + "/edit", base).href);
+      await field("ownership").selectOption("personal");
+      await field("use_profile").selectOption("true");
+      const ownershipSaved = post(page, "/properties");
+      await property.getByRole("button", { name: "Enregistrer le bien" }).click();
+      assert.equal((await ownershipSaved).status(), 303);
+      await page.goto(new URL("/properties/" + id + "/leases", base).href);
       await page.getByRole("link", { name: "Obligations du bail" }).click();
       const reviewUrl = page.url();
       const review = page.locator("#lease-review-questions");
@@ -86,6 +96,7 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       assert.equal(await page.locator(".review-section[open]").count(), 0);
       assert.match(await page.locator(".review-context").textContent(), /1500|1.?500/);
       assert.equal(await answer("received").inputValue(), "", "actual deposit receipt must not be inferred");
+      assert.equal(await answer("lessor").inputValue(), "", "historical lessor type must not be inferred");
       await review.locator("summary").filter({ hasText: "Diagnostics" }).click();
       await answer("built").fill("2000");
       assert.equal(await answer("lead_issued").isVisible(), false);
@@ -109,6 +120,7 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       await review.getByRole("button", { name: "Enregistrer le contrôle" }).click();
       assert.equal((await reviewSaved).status(), 303);
       await page.waitForURL(reviewUrl);
+      assert.equal(await answer("lessor").inputValue(), "", "an unrelated save must not declare the lessor type");
       await review.locator("summary").filter({ hasText: "Diagnostics" }).click();
       assert.equal(await answer("gas").inputValue(), "no");
       await answer("gas").selectOption("yes");

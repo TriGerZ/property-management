@@ -188,7 +188,7 @@ async fn contract(db: &mut sqlx::PgConnection, id: i64) -> Result<Contract> {
 pub async fn review(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Html<String>> {
     let mut db = pool.acquire().await?;
     let lease = contract(&mut db, id).await?;
-    let mut facts: Facts = sqlx::query_as::<_, (String, String)>(
+    let facts: Facts = sqlx::query_as::<_, (String, String)>(
         "SELECT key,value FROM lease_reviews, jsonb_each_text(facts) WHERE id=$1",
     )
     .bind(lease.revision)
@@ -196,11 +196,6 @@ pub async fn review(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<H
     .await?
     .into_iter()
     .collect();
-    // Direct ownership identifies an individual lessor. SCI family status and
-    // all actual evidence/delivery facts still require explicit declaration.
-    if lease.revision == 0 && lease.property_ownership == "personal" {
-        facts.entry("lessor".into()).or_insert_with(|| "family".into());
-    }
     Ok(Html(build(lease, &facts)?.render()?))
 }
 
@@ -309,8 +304,8 @@ struct Group {
 }
 
 impl Group {
-    fn attention_count(&self) -> usize {
-        self.notes.len() + self.pending + self.priority.len()
+    fn indication_count(&self) -> usize {
+        self.notes.len()
     }
 }
 
@@ -363,8 +358,12 @@ impl Field {
             "risks_issued" | "risks_until" => "risks",
             "noise_issued" | "noise_until" => "noise",
             "proof_NoticeInformation" => "notice",
-            "proof_ExitInspectionAndKeys" | "proof_ExitInventory" | "proof_ForwardingAddress"
-            | "keys" | "same" | "deductions" => "leaving",
+            "proof_ExitInspectionAndKeys"
+            | "proof_ExitInventory"
+            | "proof_ForwardingAddress"
+            | "keys"
+            | "same"
+            | "deductions" => "leaving",
             "proof_DeductionProof" => "deductions",
             "days" | "notified" | "access" => "repair",
             _ => "",

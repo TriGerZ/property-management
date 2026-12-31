@@ -181,10 +181,12 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     await lease.getByRole("link", { name: "Obligations du bail" }).click();
     await page.getByRole("heading", { name: "Obligations du bail" }).waitFor();
     await page.locator("summary").filter({ hasText: "Travaux, accès" }).click();
+    await page.locator('[name="repair"]').selectOption("major");
     await page.locator('[name="days"]').fill("22");
     await page.locator('[name="access"]').selectOption("no");
     await checkAccessibility(page, name + " landlord obligations");
     await page.getByRole("button", { name: "Enregistrer le contrôle" }).click();
+    await page.locator("summary").filter({ hasText: "Travaux, accès" }).click();
     await page.getByText(/Plus de 21 jours/).waitFor();
     await page.reload();
     assert.equal(await page.locator('[name="days"]').inputValue(), "22");

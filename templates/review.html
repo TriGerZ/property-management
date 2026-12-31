@@ -16,6 +16,7 @@
 <h2 id="lease-context-heading">Données déjà renseignées</h2>
 <dl class="data-list">
 <div><dt>Type de bail</dt><dd>{% if lease.kind=="empty" %}Location nue{% else %}Location meublée{% endif %}</dd></div>
+<div><dt>Détention actuelle du bien</dt><dd>{% if lease.property_ownership=="personal" %}En propre{% else %}SCI{% endif %}</dd></div>
 <div><dt>Signature</dt><dd>{{ self.signature_label() }}</dd></div>
 <div><dt>DPE à la signature</dt><dd>{% if let Some(grade)=lease.energy_class %}{{ grade }}{% else %}À vérifier{% endif %}</dd></div>
 <div><dt>Loyer hors charges</dt><dd>{{ self.rent_label() }}</dd></div>
@@ -39,11 +40,11 @@
 <section class="panel"><h2>{{ group.title }}</h2>{% for note in group.notes %}<p>{{ note }}</p>{% endfor %}</section>
 {% else %}
 <details class="panel review-section" id="review-group-{{ loop.index }}" name="review-sections">
-<summary><span>{{ group.title }}</span><span class="badge {% if !group.priority.is_empty() %}danger{% else if group.attention_count()>0 %}warning{% else %}neutral{% endif %}">{% if group.attention_count()>0 %}{{ group.attention_count() }} point(s) à examiner{% else %}Détails{% endif %}</span></summary>
+<summary><span>{{ group.title }}</span><span class="badge {% if !group.priority.is_empty() %}danger{% else if group.pending>0 %}warning{% else %}neutral{% endif %}">{% if !group.priority.is_empty() %}Prioritaire{% else if group.pending>0 %}{{ group.pending }} réponse(s) à vérifier{% else if group.indication_count()>0 %}{{ group.indication_count() }} indication(s){% else %}Détails{% endif %}</span></summary>
 {% if !group.priority.is_empty() %}<ul class="review-notes">{% for note in group.priority %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
 {% if !group.notes.is_empty() %}<ul class="review-notes">{% for note in group.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
 {% if group.pending>0 %}<p class="callout warning">{{ group.pending }} élément(s) à renseigner ou vérifier ci-dessous.</p>{% endif %}
-{% if loop.first && lease.revision==0 && lease.property_ownership=="personal" %}<p class="muted small">Le type de bailleur est proposé à partir de la détention en propre du bien. Vérifiez-le.</p>{% endif %}
+{% if loop.first %}<p class="muted small">Confirmez le type de bailleur lors de ce bail. La détention actuelle du bien ne permet pas de déduire le régime à la signature.</p>{% endif %}
 <div class="fields">{% for field in group.fields %}
 <label {% if !field.condition().is_empty() %}data-review-condition="{{ field.condition() }}"{% endif %}>{{ field.label }}
 {% if field.kind=="select" %}<select name="{{ field.name }}"><option value="">À vérifier</option>
