@@ -340,6 +340,15 @@ async function exerciseListNavigation(browser) {
   try {
     await post("/leases", { id: "0", property_id: property, tenant_name: "Locataire fictif navigation", tenant_email: "",
       kind: "empty", start_on: "2024-01-01", end_on: "2024-12-31", tracking_mode: "start", rent: "100", charges: "20", charge_type: "provisions", due_day: "5", deposit: "100" });
+    await page.goto(new URL("/", base).href);
+    const more = page.locator(".tasks details.task-overflow");
+    assert.equal(await page.locator(".tasks .task-row").filter({ visible: true }).count(), 3);
+    assert.match(await more.locator("summary").textContent(), /prioritaire/);
+    await more.locator("summary").focus();
+    await more.locator("summary").press("Enter");
+    assert.equal(await more.evaluate(element => element.open), true);
+    assert(await page.locator(".tasks .task-row").filter({ visible: true }).count() > 3);
+    await checkAccessibility(page, "320px expanded dashboard actions");
     await page.goto(new URL("/rent", base).href);
     assert.notEqual(await page.locator('[name="month"]').inputValue(), "");
     await page.goto(new URL(`/rent?month=&property=${property}&filter=late`, base).href);

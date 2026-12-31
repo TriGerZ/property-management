@@ -1424,7 +1424,10 @@ fn lists_bound_results_preserve_filter_context_and_encode_search() {
     page.browse.property_id = 1;
     page.browse.pagination = window;
     let html = page.render().unwrap();
-    assert_eq!(page.page_url(3), "/rent?month=&filter=late&property=1&page=3");
+    assert_eq!(
+        page.page_url(3),
+        "/rent?month=&filter=late&property=1&page=3"
+    );
     assert!(html.contains("page=3") && html.contains("Suivant"));
     assert!(html.contains("Tout l’historique"));
     assert_eq!(
