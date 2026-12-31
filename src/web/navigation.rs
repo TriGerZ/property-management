@@ -189,12 +189,22 @@ impl Task {
 }
 
 impl Page {
-    pub(super) fn document_reviewed(&self, partial: bool, id: impl std::borrow::Borrow<i64>) -> bool {
-        self.browse.document_reviews.iter().any(|r| r.partial==partial && r.id==*id.borrow())
+    pub(super) fn document_reviewed(
+        &self,
+        partial: bool,
+        id: impl std::borrow::Borrow<i64>,
+    ) -> bool {
+        self.browse
+            .document_reviews
+            .iter()
+            .any(|r| r.partial == partial && r.id == *id.borrow())
     }
 
     pub(super) fn rectification(&self, partial: bool, id: impl std::borrow::Borrow<i64>) -> &str {
-        self.browse.document_reviews.iter().find(|r| r.partial==partial && r.id==*id.borrow())
+        self.browse
+            .document_reviews
+            .iter()
+            .find(|r| r.partial == partial && r.id == *id.borrow())
             .map_or("", |r| r.rectification.as_str())
     }
 
@@ -486,11 +496,31 @@ impl Page {
             actions.push(Task::new(
                 1,
                 document.period_start,
-                format!("{} · {}", if document.replacement_pending { "Rectificatif à remettre" } else { "Document à rectifier" }, document.label),
-                format!("{} · {} · {}", document.tenant,
-                    if document.partial { "Reçu" } else { "Quittance" }, document.period_start.format("%m/%Y")),
+                format!(
+                    "{} · {}",
+                    if document.replacement_pending {
+                        "Rectificatif à remettre"
+                    } else {
+                        "Document à rectifier"
+                    },
+                    document.label
+                ),
+                format!(
+                    "{} · {} · {}",
+                    document.tenant,
+                    if document.partial {
+                        "Reçu"
+                    } else {
+                        "Quittance"
+                    },
+                    document.period_start.format("%m/%Y")
+                ),
                 super::document_review::path(document.partial, document.id),
-                if document.replacement_pending {"Suivre la remise du rectificatif"} else {"Suivre la rectification"},
+                if document.replacement_pending {
+                    "Suivre la remise du rectificatif"
+                } else {
+                    "Suivre la rectification"
+                },
                 "▤",
             ));
         }

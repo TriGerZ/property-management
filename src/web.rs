@@ -1481,10 +1481,18 @@ async fn render_impl(
         vec![]
     };
     // A rectification has its own action; the original is not a new delivery task.
-    tasks.retain(|d| !d.issued || d.reconciliation_required || !document_reviews.iter().any(|r|
-        !r.partial && r.id==d.id && !r.rectification.is_empty()));
-    partial_receipt_tasks.retain(|p| !document_reviews.iter().any(|r|
-        r.partial && r.id==p.payment_id && !r.rectification.is_empty()));
+    tasks.retain(|d| {
+        !d.issued
+            || d.reconciliation_required
+            || !document_reviews
+                .iter()
+                .any(|r| !r.partial && r.id == d.id && !r.rectification.is_empty())
+    });
+    partial_receipt_tasks.retain(|p| {
+        !document_reviews
+            .iter()
+            .any(|r| r.partial && r.id == p.payment_id && !r.rectification.is_empty())
+    });
     let browse = Browse {
         property_id: if id.is_some() { 0 } else { selected_property },
         search,
