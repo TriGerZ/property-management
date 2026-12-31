@@ -15,7 +15,7 @@
 </form>
 {% endif %}
 <p>Aucune nouvelle opération ne peut être enregistrée sur ce décompte initial.</p><a class="btn" href="/properties/{{ d.property_id }}/leases">Consulter les locations</a></section>
-{% endif %}{% include "history.html" %}
+{% endif %}{% include "history.html" %}{% include "due-amendments.html" %}
 {% if !d.charge_type_known && !d.issued %}<p class="callout warning">Mode des charges non historisé. Les nouveaux documents indiqueront simplement « Charges », sans supposer de forfait ni de provisions. Les documents déjà archivés restent inchangés.</p>{% endif %}
 <section class="panel" id="payment-history"><h2>Versements enregistrés</h2><p class="muted small">Un reçu de paiement partiel atteste uniquement le versement concerné. Le PDF généré est archivé, sans téléchargement ni envoi automatique. Signez-le avant transmission.</p>
 {% for tx in payments %}<div class="movement-row" id="payment-{{ tx.payment_id }}"><div><strong>{{ tx.received_on.format("%d/%m/%Y") }}</strong><small>{{ tx.external_reference }}</small></div><strong>{{ self.display_money(tx.amount_cents) }} €</strong>

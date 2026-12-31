@@ -18,6 +18,7 @@ pub mod audit_history;
 mod availability;
 pub mod compliance;
 pub mod delivery;
+pub mod due_amendments;
 mod dues;
 mod forms;
 mod http;

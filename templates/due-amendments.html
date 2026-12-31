@@ -1,0 +1,58 @@
+{% if let Some(a)=review.amendments.current %}
+{% if !d.reconciliation_required && !d.issued %}
+{% if a.can_terms() %}
+{% let retained=draft.due_amendment(d.id, a.version.as_str(), "terms") %}
+<details class="panel form-panel" id="amend-terms" {% if retained %}open{% endif %}>
+<summary>Rectifier une échéance</summary>
+<p>Corrigez uniquement les montants réellement dus pour cette période. La modification ne change ni les dates de location ni les autres échéances. L’ancienne saisie et le motif seront conservés.</p>
+<form action="/rent/{{ d.id }}/amendment" method="post">
+<input type="hidden" name="kind" value="terms"><input type="hidden" name="version" value="{{ a.version }}">
+<div class="fields">
+<label>Loyer hors charges (€)<input name="rent" inputmode="decimal" required value="{{ draft.retained("rent", self.money(a.rent_cents), retained) }}"></label>
+<label>Charges (€)<input name="charges" inputmode="decimal" required value="{{ draft.retained("charges", self.money(a.charges_cents), retained) }}"></label>
+</div>
+<label>Mode des charges<select name="charge_type">
+{% if a.charge_type.is_empty() %}<option value="" {% if draft.retained("charge_type", a.charge_type.as_str(), retained)=="" %}selected{% endif %}>Mode historique non renseigné</option>{% endif %}
+<option value="provisions" {% if draft.retained("charge_type", a.charge_type.as_str(), retained)=="provisions" %}selected{% endif %}>Provisions</option>
+<option value="flat" {% if draft.retained("charge_type", a.charge_type.as_str(), retained)=="flat" %}selected{% endif %}>Forfait</option>
+</select></label>
+<label>Date d’exigibilité<input name="due_on" type="date" required value="{{ draft.retained("due_on", a.due_on, retained) }}"></label>
+<label>Motif de la rectification<input name="reason" required maxlength="200" value="{{ draft.retained("reason", "", retained) }}"></label>
+<button type="submit" class="btn primary">Enregistrer la rectification</button>
+</form>
+</details>
+{% else %}<p class="muted small">Les montants et la date d’exigibilité sont protégés par un versement ou un reçu. Vérifiez le rapprochement et les justificatifs.</p>{% endif %}
+{% if a.can_identity() %}
+{% let retained=draft.due_amendment(d.id, a.version.as_str(), "identity") %}
+<details class="panel form-panel" id="amend-identity" {% if retained %}open{% endif %}>
+<summary>Rectifier les coordonnées confirmées</summary>
+<p>Vérifiez les pièces de cette location. L’ancienne saisie sera conservée. Cette rectification ne modifie pas le bail ni le profil du bailleur.</p>
+{% if a.credit_history %}<p class="callout">Un versement est rattaché à cette échéance dans son historique. Seuls le nom et l’adresse postale des locataires peuvent être rectifiés ; le logement et le bailleur restent inchangés.</p>{% endif %}
+<form action="/rent/{{ d.id }}/amendment" method="post">
+<input type="hidden" name="kind" value="identity"><input type="hidden" name="version" value="{{ a.version }}">
+<label>Locataires<input name="tenant_name" required maxlength="200" value="{{ draft.retained("tenant_name", a.tenant_name.as_str(), retained) }}"></label>
+<label>Adresse postale des locataires<input name="tenant_address" required maxlength="200" value="{{ draft.retained("tenant_address", a.tenant_address.as_str(), retained) }}"></label>
+{% if a.credit_history %}
+<dl class="data-list"><div><dt>Logement loué</dt><dd>{{ a.rental_address }}</dd></div><div><dt>Bailleur</dt><dd>{{ a.owner_name }} · {{ a.owner_address }} · {% if a.ownership=="sci" %}SCI{% else %}En propre{% endif %}</dd></div></dl>
+<input type="hidden" name="rental_address" value="{{ a.rental_address }}"><input type="hidden" name="ownership" value="{{ a.ownership }}">
+<input type="hidden" name="owner_name" value="{{ a.owner_name }}"><input type="hidden" name="owner_address" value="{{ a.owner_address }}">
+{% else %}
+<label>Logement loué<input name="rental_address" required maxlength="200" value="{{ draft.retained("rental_address", a.rental_address.as_str(), retained) }}"></label>
+<label>Détention<select name="ownership" required><option value="personal" {% if draft.retained("ownership", a.ownership.as_str(), retained)=="personal" %}selected{% endif %}>En propre</option><option value="sci" {% if draft.retained("ownership", a.ownership.as_str(), retained)=="sci" %}selected{% endif %}>SCI</option></select></label>
+<label>Bailleur<input name="owner_name" required maxlength="200" value="{{ draft.retained("owner_name", a.owner_name.as_str(), retained) }}"></label>
+<label>Adresse du bailleur<input name="owner_address" required maxlength="200" value="{{ draft.retained("owner_address", a.owner_address.as_str(), retained) }}"></label>
+{% endif %}
+<label>Motif de la rectification<input name="reason" required maxlength="200" value="{{ draft.retained("reason", "", retained) }}"></label>
+<button type="submit" class="btn primary">Enregistrer les coordonnées</button>
+</form>
+</details>
+{% endif %}
+{% endif %}
+{% endif %}
+{% if !review.amendments.audit.is_empty() %}
+<section class="panel" id="due-amendments">
+<h2>Historique des rectifications de l’échéance</h2>
+{% for c in review.amendments.audit %}<article class="pending-period"><h3>{% if c.kind=="terms" %}Montants et date{% else %}Coordonnées{% endif %} · {{ c.changed_on.format("%d/%m/%Y") }}</h3>
+<p>Motif : {{ c.reason }}</p><dl class="data-list"><div><dt>Avant</dt><dd>{{ c.before() }}</dd></div><div><dt>Après</dt><dd>{{ c.after() }}</dd></div></dl></article>{% endfor %}
+</section>
+{% endif %}

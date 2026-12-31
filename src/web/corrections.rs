@@ -49,6 +49,7 @@ pub(super) struct Review {
     pub(super) changes: Vec<Change>,
     pub(super) targets: Vec<Target>,
     pub(super) refunded_payments: Vec<i64>,
+    pub(super) amendments: super::due_amendments::Amendments,
 }
 impl Review {
     pub(super) fn has_refund(&self, payment: impl std::borrow::Borrow<i64>) -> bool {
@@ -110,6 +111,7 @@ pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
         changes,
         targets,
         refunded_payments,
+        amendments: super::due_amendments::review(pool, id).await?,
     })
 }
 
