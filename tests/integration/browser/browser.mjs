@@ -183,6 +183,16 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     assert.equal(await input("rent").inputValue(), "901,10");
     assert.equal(await input("charges").inputValue(), "90,95");
     assert.equal(await input("end_on").inputValue(), "2024-05-31");
+    const editUrl = page.url();
+    async function requestExit() {
+      await page.goto(editUrl);
+      await next.click();
+      await input("end_on").fill("2024-05-15");
+      await next.click();
+      await next.click();
+      await save.click();
+      await page.locator("#exit-review").waitFor();
+    }
     // Editing excludes the lease itself. Creation for the same property excludes its occupied days.
     assert.equal(await input("start_on").getAttribute("max"), "");
     await page.goto(new URL(`/properties/${property}/lease`, base).href);
@@ -274,6 +284,32 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     if (isMobile) {
       await checkNarrowRentJourney(page, base, propertyLabel, tenant, checkAccessibility);
       assert.deepEqual(errors, [], "Rent and receipt pages must not throw browser errors");
+    }
+    await requestExit();
+    const exit = page.locator("#exit-review");
+    await checkAccessibility(page, name + " termination review");
+    if (isMobile) {
+      await exit.getByRole("heading", { name: "Régularisation nécessaire" }).waitFor();
+      assert.equal(await exit.getByRole("button").count(), 0);
+      assert((await exit.textContent()).includes("Excédent à vérifier"));
+      await exit.getByRole("link", { name: "Consulter les documents et versements" }).click();
+      await page.getByRole("heading", { name: "Quittance générée" }).waitFor();
+    } else {
+      assert.match(await exit.textContent(), /15 jours sur 31/);
+      await exit.getByRole("link", { name: "Retour au bail sans enregistrer" }).click();
+      assert.equal(await input("end_on").inputValue(), "2024-05-31");
+      await requestExit();
+      await exit.getByLabel("Date d’exigibilité").fill("2024-05-04");
+      await exit.getByRole("button", { name: "Confirmer les montants et enregistrer le bail" }).click();
+      await page.waitForURL(destination);
+      await page.goto(new URL(`/properties/${property}/rent?month=2024-05`, base).href);
+      const rows = page.locator(".rent-table tbody tr");
+      assert.equal(await rows.count(), 1);
+      assert((await rows.textContent()).includes("01/05/2024 – 15/05/2024"));
+      assert((await rows.textContent()).includes("04/05/2024"));
+      await page.goto(new URL(`/properties/${property}/lease`, base).href);
+      const window = page.locator("option[data-min='2024-05-16']");
+      assert.equal(await window.getAttribute("data-max"), "2024-05-31");
     }
     console.log(`Browser wizard passed: ${name} (${viewport.width}×${viewport.height})`);
   } finally {

@@ -1,4 +1,7 @@
 {% let l=self.lease_input() %}
+{% if let Some(review) = l.exit_review %}
+{% include "termination.html" %}
+{% else %}
 {% let selected=self.selected_window(l) %}
 <h2>{% if l.id==0 %}Nouveau bail{% else %}Modifier le bail{% endif %}</h2>
 <form id="wizard" class="panel form-panel" method="post" action="/leases" data-initial-step="{{ self.lease_step() }}">
@@ -29,6 +32,8 @@
 {% if availability.is_empty() %}<p>Aucune période disponible. Vérifiez les dates des locations existantes.</p>{% endif %}
 <div class="fields"><label>Début du bail<input type="date" name="start_on" value="{{ l.start_on }}" aria-describedby="lease-date-help" required></label>
 <label>Fin du bail<input type="date" name="end_on" value="{{ l.end_on }}" aria-describedby="lease-date-help"></label></div>
+{% if l.id>0 %}<p>Pour une fin de bail en cours de mois, indiquez le dernier jour dû, préavis compris. Vous pourrez vérifier le prorata avant de remplacer une échéance existante.</p>
+<p>Les coordonnées modifiées s’appliqueront aux nouvelles échéances. Les échéances existantes conservent leurs coordonnées.</p>{% endif %}
 <p>Pour tout mois incomplet, précisez ensuite les montants dans Loyers.</p></section>
 <section><h3>3 / 3 · Conditions financières</h3>
 <div class="fields">
@@ -37,9 +42,10 @@
 <label>Mode de charges<select required name="charge_type"><option value="">Choisir</option><option value="provisions" {% if l.charge_type=="provisions" %}selected{% endif %}>Provisions</option><option value="flat" {% if l.charge_type=="flat" %}selected{% endif %}>Forfait</option></select></label>
 <div class="fields"><label>Jour d’échéance<input name="due_day" type="number" min="1" max="31" required value="{{ l.due_day }}"></label>
 <label>Dépôt de garantie (€)<input name="deposit" inputmode="decimal" required value="{{ l.deposit }}"></label></div>
-<p>Si le jour dépasse la durée du mois, le dernier jour s’applique. Les échéances existantes restent inchangées.</p>
+<p>Si le jour dépasse la durée du mois, le dernier jour s’applique. Les montants des échéances conservées restent inchangés.</p>
 <h3 id="monthly-total" hidden>Total mensuel · <output></output></h3></section>
 <section hidden><h3>Vérifier le bail</h3><div id="review"></div></section>
 <div class="actions"><a class="btn" href="/properties/{{ property.id }}/leases">Annuler</a><button type="button" class="btn" hidden>Retour</button>
 <button type="button" class="btn primary" hidden>Continuer</button><button type="submit" class="btn primary">Enregistrer le bail</button></div>
 </form>
+{% endif %}

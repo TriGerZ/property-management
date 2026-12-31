@@ -1,0 +1,303 @@
+//! Changes to an allocation never rewrite the source bank entry.
+use super::{
+    AppError, Form, FromRow, NaiveDate, Path, PgPool, Redirect, Result, State, cents, lock_due,
+    required,
+};
+use serde::Deserialize;
+
+#[derive(Default, FromRow, Deserialize)]
+pub struct Identity {
+    #[serde(skip)]
+    pub(super) identity_confirmed: bool,
+    pub(super) tenant_name: String,
+    pub(super) tenant_address: String,
+    pub(super) rental_address: String,
+    pub(super) ownership: String,
+    pub(super) owner_name: String,
+    pub(super) owner_address: String,
+}
+
+#[derive(FromRow)]
+pub(super) struct Change {
+    pub(super) external_reference: String,
+    pub(super) previous_amount: i64,
+    pub(super) kind: String,
+    pub(super) reason: String,
+    pub(super) from_due: i64,
+    pub(super) due_id: i64,
+    pub(super) amount_cents: i64,
+    pub(super) received_on: NaiveDate,
+    pub(super) changed_on: NaiveDate,
+}
+
+#[derive(FromRow)]
+pub(super) struct Target {
+    pub(super) id: i64,
+    pub(super) label: String,
+    pub(super) tenant_name: String,
+    pub(super) period_start: NaiveDate,
+    pub(super) period_end: NaiveDate,
+}
+
+#[derive(Default)]
+pub(super) struct Review {
+    pub(super) draft: Option<Identity>,
+    pub(super) confirmed: Option<Identity>,
+    pub(super) changes: Vec<Change>,
+    pub(super) targets: Vec<Target>,
+}
+
+// The same owner restriction applies to the picker and to direct submissions.
+const TARGETS: &str = "SELECT l.id,l.label,l.tenant_name,l.period_start,l.period_end
+    FROM rent_dues s JOIN rent_dues t ON s.ownership=t.ownership AND s.owner_name=t.owner_name
+    AND s.owner_address=t.owner_address JOIN rent_ledger l ON l.id=t.id
+    WHERE s.id=$1 AND s.id<>t.id AND s.identity_confirmed AND t.identity_confirmed AND NOT l.issued
+    AND ($2::bigint IS NULL OR t.id=$2) ORDER BY l.period_start DESC,l.id";
+
+pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
+    let Some(id) = id else {
+        return Ok(Review::default());
+    };
+    let identity: Identity = sqlx::query_as(
+        "SELECT identity_confirmed,tenant_name,tenant_address,rental_address,ownership,
+                coalesce(owner_name,'') owner_name,coalesce(owner_address,'') owner_address
+         FROM rent_dues WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    let (draft, confirmed) = if identity.identity_confirmed {
+        (None, Some(identity))
+    } else {
+        (Some(identity), None)
+    };
+    let changes = sqlx::query_as(
+        "SELECT p.external_reference,c.*,c.recorded_at::date changed_on,
+            coalesce((SELECT amount_cents FROM payment_changes a
+                WHERE a.payment_id=c.payment_id AND a.id<c.id ORDER BY a.id DESC LIMIT 1),
+                p.amount_cents) previous_amount
+        FROM payment_changes c JOIN payments p ON p.id=c.payment_id
+        WHERE c.from_due=$1 OR c.due_id=$1 ORDER BY c.id DESC",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    let targets = sqlx::query_as(TARGETS)
+        .bind(id)
+        .bind(None::<i64>)
+        .fetch_all(pool)
+        .await?;
+    Ok(Review {
+        draft,
+        confirmed,
+        changes,
+        targets,
+    })
+}
+
+pub async fn confirm_identity(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+    Form(f): Form<Identity>,
+) -> Result<Redirect> {
+    if !matches!(f.ownership.as_str(), "personal" | "sci") {
+        return Err(AppError::Invalid("Vérifiez la détention du bien."));
+    }
+    let mut tx = pool.begin().await?;
+    if lock_due(&mut tx, id).await? {
+        return Err(AppError::Invalid("Quittance déjà émise."));
+    }
+    sqlx::query("UPDATE rent_dues SET tenant_name=$2,tenant_address=$3,rental_address=$4,
+        owner_name=$5,owner_address=$6,ownership=$7,identity_confirmed=true WHERE id=$1 AND NOT identity_confirmed
+        AND NOT EXISTS(SELECT FROM payment_receipt_ledger WHERE due_id=$1 AND receipt_issued AND tenant_name<>$2)
+        RETURNING id")
+        .bind(id)
+        .bind(required(&f.tenant_name)?)
+        .bind(required(&f.tenant_address)?)
+        .bind(required(&f.rental_address)?)
+        .bind(required(&f.owner_name)?)
+        .bind(required(&f.owner_address)?)
+        .bind(f.ownership)
+        .fetch_optional(&mut *tx).await?.ok_or(AppError::Invalid("Coordonnées déjà confirmées ou incompatibles avec un reçu existant."))?;
+    tx.commit().await?;
+    Ok(Redirect::to(&format!("/rent/{id}")))
+}
+
+// Caller holds the due lock. A same-day credit with a higher ID sorts after
+// the archived prefix. This also protects receipts predating paid_at_issue.
+pub(super) async fn protect_history(
+    db: &mut sqlx::PgConnection,
+    due: i64,
+    date: NaiveDate,
+    id: i64,
+) -> Result<()> {
+    let protected: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM payment_receipt_ledger
+        WHERE due_id=$1 AND receipt_issued AND (received_on,payment_id)>=($2,$3))",
+    )
+    .bind(due)
+    .bind(date)
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    if protected {
+        return Err(AppError::Invalid(
+            "Cette opération modifierait un reçu déjà émis. Vérifiez la chronologie des versements.",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct Correction {
+    due_id: i64,
+    revision: i64,
+    kind: String,
+    reason: String,
+    target: Option<i64>,
+    amount: Option<String>,
+    received_on: Option<NaiveDate>,
+}
+
+impl Correction {
+    fn allocation(
+        &self,
+        old: i64,
+        date: NaiveDate,
+        today: NaiveDate,
+        surplus: i64,
+    ) -> Result<(i64, NaiveDate)> {
+        let input = || cents(self.amount.as_deref().unwrap_or_default());
+        match self.kind.as_str() {
+            "reverse" => Ok((0, date)),
+            "transfer" => Ok((old, date)),
+            "correct" => {
+                let amount = input()?;
+                let received = self
+                    .received_on
+                    .filter(|d| *d <= today)
+                    .ok_or(AppError::Invalid("Date de réception invalide."))?;
+                if amount == 0 || (amount, received) == (old, date) {
+                    return Err(AppError::Invalid(
+                        "Vérifiez la date et le montant corrigés.",
+                    ));
+                }
+                Ok((amount, received))
+            }
+            "refund" => {
+                let refund = input()?;
+                if refund == 0 || refund > old || refund > surplus {
+                    return Err(AppError::Invalid(
+                        "Remboursement supérieur au versement ou au trop-perçu, ou montant nul.",
+                    ));
+                }
+                Ok((old - refund, date))
+            }
+            _ => Err(AppError::Invalid("Correction inconnue.")),
+        }
+    }
+}
+
+pub async fn correct_payment(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+    Form(f): Form<Correction>,
+) -> Result<Redirect> {
+    let reason = required(&f.reason)?;
+    let source = f.due_id;
+    let target = if f.kind == "transfer" {
+        f.target
+            .filter(|t| *t != source)
+            .ok_or(AppError::Invalid("Choisissez une autre échéance."))?
+    } else {
+        source
+    };
+    let mut tx = pool.begin().await?;
+    // Always take both locks in the same order, then re-read the revision.
+    let mut ids = vec![source, target];
+    ids.sort_unstable();
+    ids.dedup();
+    for due in ids {
+        if lock_due(&mut tx, due).await? {
+            return Err(AppError::Invalid("Quittance déjà émise."));
+        }
+    }
+    let (old, date, today, surplus): (i64, NaiveDate, NaiveDate, i64) = sqlx::query_as(
+        "SELECT amount_cents,received_on,current_date,l.paid-l.expected
+         FROM allocated_payments p JOIN rent_ledger l ON l.id=p.due_id
+         WHERE p.id=$1 AND p.due_id=$2 AND revision=$3",
+    )
+    .bind(id)
+    .bind(source)
+    .bind(f.revision)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::Invalid(
+        "Versement déjà modifié. Actualisez la page.",
+    ))?;
+    protect_history(&mut tx, source, date, id).await?;
+    if target != source
+        && sqlx::query(TARGETS)
+            .bind(source)
+            .bind(target)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+    {
+        return Err(AppError::Invalid(
+            "Vérifiez le bailleur et l’échéance de destination.",
+        ));
+    }
+    let (amount, received) = f.allocation(old, date, today, surplus)?;
+    protect_history(&mut tx, target, received, id).await?;
+    sqlx::query("INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason)
+        VALUES($1,$2,$3,$4,$5,$6,$7)").bind(id).bind(source).bind(target).bind(amount).bind(received)
+        .bind(f.kind).bind(reason).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Redirect::to(&format!("/rent/{target}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrections_preserve_bank_dates_and_bound_refunds_to_the_actual_excess() {
+        let day = NaiveDate::from_ymd_opt(2024, 4, 9).unwrap();
+        let today = day.succ_opt().unwrap();
+        let mut f = Correction {
+            kind: "refund".into(),
+            amount: None,
+            received_on: None,
+            due_id: 1,
+            target: None,
+            revision: 0,
+            reason: "Test".into(),
+        };
+        for amount in ["0", "-1", "1.001", "1,01"] {
+            f.amount = Some(amount.into());
+            assert!(f.allocation(200, day, today, 100).is_err());
+        }
+        f.amount = Some("1".into());
+        assert!(f.allocation(99, day, today, 200).is_err());
+        assert!(f.allocation(200, day, today, -1).is_err());
+        assert_eq!(f.allocation(200, day, today, 100).unwrap(), (100, day));
+        assert_eq!(f.allocation(100, day, today, 100).unwrap(), (0, day));
+        f.kind = "correct".into();
+        assert!(f.allocation(200, day, today, 0).is_err());
+        f.received_on = today.succ_opt();
+        assert!(f.allocation(200, day, today, 0).is_err());
+        f.received_on = Some(day);
+        assert!(f.allocation(100, day, today, 0).is_err());
+        f.received_on = Some(today);
+        assert_eq!(f.allocation(200, day, today, 0).unwrap(), (100, today));
+        f.amount = Some("0".into());
+        assert!(f.allocation(100, day, today, 0).is_err());
+        f.kind = "transfer".into();
+        assert_eq!(f.allocation(200, day, today, 0).unwrap(), (200, day));
+        f.kind = "reverse".into();
+        assert_eq!(f.allocation(200, day, today, 0).unwrap(), (0, day));
+        f.kind = "unknown".into();
+        assert!(f.allocation(100, day, today, 0).is_err());
+    }
+}

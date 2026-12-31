@@ -1,0 +1,299 @@
+//! Review the exact periods under the lease lock before changing the schedule.
+use super::{AppError, LeaseForm, LeaseSaveError, LeaseStep, check_due};
+use chrono::{Datelike, NaiveDate};
+use sqlx::{FromRow, PgConnection};
+
+#[derive(Clone, Debug, FromRow)]
+pub(super) struct Period {
+    pub id: i64,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub due_on: NaiveDate,
+    pub rent_cents: i64,
+    pub charges_cents: i64,
+    pub charge_type: Option<String>,
+    pub paid: i64,
+    pub archived: bool,
+}
+
+impl Period {
+    pub(super) fn protected(&self) -> bool {
+        self.paid > 0 || self.archived
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Review {
+    pub periods: Vec<Period>,
+    pub key: String,
+    pub blocked: bool,
+    pub replacement: Option<Replacement>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Replacement {
+    pub original: Period,
+    pub end: NaiveDate,
+    pub days: u32,
+    pub month_days: u32,
+    pub rent: i64,
+    pub charges: i64,
+}
+
+// Round each component to the nearest cent, ties upwards. Use a wide
+// intermediate so even a legacy bigint amount can be multiplied safely.
+fn prorate(amount: i64, days: u32, month_days: u32) -> i64 {
+    ((i128::from(amount) * i128::from(days) + i128::from(month_days / 2)) / i128::from(month_days))
+        as i64
+}
+
+fn invalid(message: &'static str) -> LeaseSaveError {
+    LeaseSaveError::Validation(AppError::Invalid(message), LeaseStep::Dates)
+}
+
+impl Review {
+    fn new(
+        periods: Vec<Period>,
+        start: NaiveDate,
+        end: Option<NaiveDate>,
+        version: &str,
+    ) -> Result<Self, LeaseSaveError> {
+        let blocked = periods.iter().any(Period::protected);
+        let mut key = format!(
+            "{version}-{start}-{}",
+            end.map_or(String::new(), |v| v.to_string())
+        );
+        let mut replacement = None;
+        for d in &periods {
+            key.push_str(&format!("-{}", d.id));
+            if let Some(last) = end
+                && d.period_start <= last
+                && last < d.period_end
+            {
+                if d.period_start.day() != 1
+                    || d.period_end.succ_opt().map(|v| v.day()) != Some(1)
+                    || d.period_start.with_day(1) != d.period_end.with_day(1)
+                    || d.period_start < start
+                    || replacement.is_some()
+                {
+                    if blocked {
+                        // An irregular protected period still needs its document links.
+                        continue;
+                    }
+                    return Err(invalid(
+                        "Cette période n’est pas un mois civil complet. Vérifiez le décompte et régularisez-la séparément avant de modifier les dates.",
+                    ));
+                }
+                let days = last.day();
+                let month_days = d.period_end.day();
+                let rent = prorate(d.rent_cents, days, month_days);
+                let charges = prorate(d.charges_cents, days, month_days);
+                check_due(rent, charges).map_err(|_| invalid("Montant du prorata à vérifier."))?;
+                replacement = Some(Replacement {
+                    original: d.clone(),
+                    end: last,
+                    days,
+                    month_days,
+                    rent,
+                    charges,
+                });
+            }
+        }
+        Ok(Self {
+            periods,
+            key,
+            blocked,
+            replacement,
+        })
+    }
+
+    fn confirmed(&self, f: &LeaseForm) -> bool {
+        !self.blocked
+            && f.retire_unpaid == Some(true)
+            && f.exit_key.as_ref() == Some(&self.key)
+            && self.replacement.as_ref().is_none_or(|r| {
+                f.final_rent == Some(r.rent)
+                    && f.final_charges == Some(r.charges)
+                    && f.final_deadline.is_some()
+            })
+    }
+}
+
+pub(super) async fn adjust(
+    db: &mut PgConnection,
+    f: &LeaseForm,
+    start: NaiveDate,
+    end: Option<NaiveDate>,
+) -> Result<(), LeaseSaveError> {
+    let version: String = sqlx::query_scalar(
+        "SELECT xmin::text FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
+    )
+    .bind(f.id)
+    .bind(f.property_id)
+    .fetch_one(&mut *db)
+    .await?;
+    // Inspect allocations in a fresh statement after any concurrent writers finish.
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM rent_dues WHERE lease_id=$1 AND cancelled_at IS NULL
+        AND (period_start<$2 OR period_end>$3) ORDER BY id FOR UPDATE",
+    )
+    .bind(f.id)
+    .bind(start)
+    .bind(end)
+    .fetch_all(&mut *db)
+    .await?;
+    if ids.is_empty() {
+        if f.exit_key.is_some() {
+            return Err(invalid(
+                "Échéances déjà modifiées. Rechargez le bail avant toute nouvelle modification.",
+            ));
+        }
+        return Ok(());
+    }
+    let periods = sqlx::query_as(
+        "SELECT d.*,l.paid,l.issued OR EXISTS(
+             SELECT FROM payment_receipt_ledger WHERE due_id=d.id AND receipt_issued
+         ) AS archived
+         FROM rent_dues d JOIN rent_ledger l ON l.id=d.id
+         WHERE d.id=ANY($1) ORDER BY d.period_start,d.id",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *db)
+    .await?;
+    let review = Review::new(periods, start, end, &version)?;
+    if !review.confirmed(f) {
+        return Err(LeaseSaveError::Review(Box::new(review)));
+    }
+    sqlx::query("UPDATE rent_dues SET cancelled_at=now() WHERE id=ANY($1)")
+        .bind(&ids)
+        .execute(&mut *db)
+        .await?;
+    if let Some(r) = review.replacement {
+        let new_id: i64 = sqlx::query_scalar(
+            "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
+             VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+        )
+        .bind(f.id)
+        .bind(r.original.period_start)
+        .bind(r.end)
+        .bind(f.final_deadline)
+        .bind(r.rent)
+        .bind(r.charges)
+        .bind(&r.original.charge_type)
+        .fetch_one(&mut *db)
+        .await?;
+        // The insert trigger snapshots today's parties. Carry forward the
+        // original identities and legacy review state before committing.
+        sqlx::query(
+            "UPDATE rent_dues n SET tenant_name=o.tenant_name,tenant_address=o.tenant_address,
+            rental_address=o.rental_address,ownership=o.ownership,owner_name=o.owner_name,
+            owner_address=o.owner_address,identity_confirmed=o.identity_confirmed
+            FROM rent_dues o WHERE n.id=$1 AND o.id=$2",
+        )
+        .bind(new_id)
+        .bind(r.original.id)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn month(year: i32, month: u32, last: u32) -> Period {
+        let start = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
+        Period {
+            id: 42,
+            period_start: start,
+            period_end: start.with_day(last).unwrap(),
+            due_on: start,
+            rent_cents: 93000,
+            charges_cents: 6200,
+            charge_type: Some("provisions".into()),
+            paid: 0,
+            archived: false,
+        }
+    }
+
+    #[test]
+    fn final_month_prorates_rent_and_charges_by_actual_calendar_days() {
+        for (year, m, last, days, rent, charges) in [
+            (2026, 12, 31, 15, 45000, 3000),
+            (2024, 2, 29, 15, 48103, 3207),
+            (2025, 2, 28, 1, 3321, 221),
+            (2025, 4, 30, 15, 46500, 3100),
+        ] {
+            let d = month(year, m, last);
+            let plan = Review::new(
+                vec![d.clone()],
+                d.period_start,
+                d.period_start.with_day(days),
+                "1",
+            )
+            .unwrap();
+            let r = plan.replacement.unwrap();
+            assert_eq!((r.days, r.month_days), (days, last));
+            assert_eq!((r.rent, r.charges), (rent, charges));
+            assert_eq!(r.original.charge_type.as_deref(), Some("provisions"));
+        }
+        assert_eq!(prorate(1, 15, 30), 1);
+        assert_eq!(prorate(i64::MAX, 31, 31), i64::MAX);
+    }
+
+    #[test]
+    fn only_a_current_explicit_review_can_replace_an_unpaid_month() {
+        let d = month(2026, 12, 31);
+        let end = d.period_start.with_day(15);
+        let plan = Review::new(vec![d.clone()], d.period_start, end, "3").unwrap();
+        let mut f = LeaseForm {
+            exit_key: Some(plan.key.clone()),
+            final_rent: Some(45000),
+            final_charges: Some(3000),
+            final_deadline: Some(d.due_on),
+            ..Default::default()
+        };
+        assert!(!plan.confirmed(&f));
+        f.retire_unpaid = Some(true);
+        assert!(plan.confirmed(&f));
+        assert!(
+            !Review::new(vec![d.clone()], d.period_start, end, "4")
+                .unwrap()
+                .confirmed(&f)
+        );
+        let future = month(2027, 1, 31);
+        let plan2 = Review::new(vec![d.clone(), future], d.period_start, end, "3").unwrap();
+        assert!(!plan2.confirmed(&f));
+        f.final_charges = Some(0);
+        assert!(!plan.confirmed(&f));
+        f.final_charges = Some(3000);
+        f.final_deadline = None;
+        assert!(!plan.confirmed(&f));
+        for archived in [true, false] {
+            let protected = Period {
+                paid: if archived { 0 } else { 2000 },
+                archived,
+                ..d.clone()
+            };
+            let blocked = Review::new(vec![protected], d.period_start, end, "3").unwrap();
+            assert!(blocked.blocked);
+            assert_eq!(blocked.replacement.as_ref().unwrap().rent, 45000);
+            assert!(!blocked.confirmed(&f));
+        }
+    }
+
+    #[test]
+    fn no_automatic_proration_of_irregular_or_zero_value_intervals() {
+        let mut d = month(2026, 12, 31);
+        let start = d.period_start;
+        d.period_start = start.with_day(2).unwrap();
+        assert!(Review::new(vec![d.clone()], start, start.with_day(15), "1").is_err());
+        d.period_start = start;
+        d.rent_cents = 1;
+        d.charges_cents = 0;
+        assert!(Review::new(vec![d.clone()], start, Some(start), "1").is_err());
+        let plan = Review::new(vec![d], start.pred_opt().unwrap(), start.pred_opt(), "1").unwrap();
+        assert!(plan.replacement.is_none());
+    }
+}
