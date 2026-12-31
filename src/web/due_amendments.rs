@@ -23,6 +23,7 @@ pub(super) struct Snapshot {
     pub(super) active_credit: bool,
     pub(super) credit_history: bool,
     protected: bool,
+    has_amendments: bool,
 }
 
 // Check both the current allocation and historical links. Even a reversed or
@@ -38,10 +39,23 @@ const SNAPSHOT: &str = "SELECT concat(d.xmin::text,':',coalesce((SELECT max(id) 
        WHERE c.from_due=d.id OR c.due_id=d.id)) credit_history,
     (d.cancelled_at IS NOT NULL OR d.reconciliation_required
      OR EXISTS(SELECT FROM receipts r WHERE r.due_id=d.id)
-     OR EXISTS(SELECT FROM payment_receipt_ledger l WHERE l.due_id=d.id AND l.receipt_issued)) protected
+     OR EXISTS(SELECT FROM payment_receipt_ledger l WHERE l.due_id=d.id AND l.receipt_issued)) protected,
+    EXISTS(SELECT FROM due_snapshot_changes h WHERE h.due_id=d.id) has_amendments
     FROM rent_dues d WHERE d.id=$1";
 
 impl Snapshot {
+    pub(super) fn identity(&self) -> super::corrections::Identity {
+        super::corrections::Identity {
+            identity_confirmed: self.identity_confirmed,
+            tenant_name: self.tenant_name.clone(),
+            tenant_address: self.tenant_address.clone(),
+            rental_address: self.rental_address.clone(),
+            ownership: self.ownership.clone(),
+            owner_name: self.owner_name.clone(),
+            owner_address: self.owner_address.clone(),
+        }
+    }
+
     pub(super) fn can_terms(&self) -> bool {
         !self.protected && !self.active_credit
     }
@@ -139,6 +153,36 @@ pub(super) async fn audits(
 pub(super) struct Amendments {
     pub(super) current: Option<Snapshot>,
     pub(super) audit: Vec<Audit>,
+}
+
+impl Amendments {
+    pub(super) fn version(&self) -> &str {
+        self.current.as_ref().map_or("", |s| s.version.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+pub struct IssuanceVersion {
+    version: Option<String>,
+}
+
+impl IssuanceVersion {
+    fn matches(&self, s: &Snapshot) -> bool {
+        match self.version.as_deref() {
+            Some(version) => version == s.version,
+            None => !s.has_amendments,
+        }
+    }
+
+    pub(super) async fn verify(&self, db: &mut PgConnection, id: i64) -> Result<()> {
+        let s: Snapshot = sqlx::query_as(SNAPSHOT).bind(id).fetch_one(db).await?;
+        if !self.matches(&s) {
+            return Err(AppError::Invalid(
+                "Les données de l’échéance ont changé. Vérifiez le décompte et les coordonnées puis relancez la génération.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(super) async fn review(pool: &PgPool, id: i64) -> Result<Amendments> {
@@ -260,16 +304,16 @@ async fn amend_locked(db: &mut PgConnection, id: i64, form: &Amendment) -> Resul
     let reason = required(&form.reason)?;
     // The original and changed snapshots are captured by the same SQL statement.
     // The materialized read sees the pre-update row, the RETURNING row the result.
-    let prefix = "WITH original AS MATERIALIZED (SELECT to_jsonb(d) snapshot FROM rent_dues d WHERE d.id=$1),
-        changed AS (UPDATE rent_dues SET ";
-    let suffix = " WHERE id=$1 RETURNING *) INSERT INTO due_snapshot_changes(due_id,kind,reason,before_state,after_state)
-        SELECT $1,$2,$3,original.snapshot,to_jsonb(changed) FROM original,changed";
     match form.kind.as_str() {
         "terms" => {
             let (rent, charges, date, mode) = form.terms(&before)?;
-            let sql =
-                format!("{prefix}rent_cents=$4,charges_cents=$5,due_on=$6,charge_type=$7{suffix}");
-            sqlx::query(&sql)
+            sqlx::query(
+                "WITH original AS MATERIALIZED (SELECT to_jsonb(d) snapshot FROM rent_dues d WHERE d.id=$1),
+                 changed AS (UPDATE rent_dues SET rent_cents=$4,charges_cents=$5,due_on=$6,charge_type=$7
+                     WHERE id=$1 RETURNING *)
+                 INSERT INTO due_snapshot_changes(due_id,kind,reason,before_state,after_state)
+                 SELECT $1,$2,$3,original.snapshot,to_jsonb(changed) FROM original,changed",
+            )
                 .bind(id)
                 .bind(&form.kind)
                 .bind(reason)
@@ -282,10 +326,13 @@ async fn amend_locked(db: &mut PgConnection, id: i64, form: &Amendment) -> Resul
         }
         "identity" => {
             let [tenant, postal, rental, ownership, owner, address] = form.parties(&before)?;
-            let sql = format!(
-                "{prefix}tenant_name=$4,tenant_address=$5,rental_address=$6,ownership=$7,owner_name=$8,owner_address=$9{suffix}"
-            );
-            sqlx::query(&sql)
+            sqlx::query(
+                "WITH original AS MATERIALIZED (SELECT to_jsonb(d) snapshot FROM rent_dues d WHERE d.id=$1),
+                 changed AS (UPDATE rent_dues SET tenant_name=$4,tenant_address=$5,rental_address=$6,
+                     ownership=$7,owner_name=$8,owner_address=$9 WHERE id=$1 RETURNING *)
+                 INSERT INTO due_snapshot_changes(due_id,kind,reason,before_state,after_state)
+                 SELECT $1,$2,$3,original.snapshot,to_jsonb(changed) FROM original,changed",
+            )
                 .bind(id)
                 .bind(&form.kind)
                 .bind(reason)
@@ -335,6 +382,7 @@ mod tests {
             active_credit: false,
             credit_history: false,
             protected: false,
+            has_amendments: false,
         }
     }
 
@@ -381,6 +429,62 @@ mod tests {
         s.charge_type.clear();
         assert!(f.terms(&s).unwrap().3.is_none());
     }
+    #[test]
+    fn issuance_requires_current_version_of_amended_due() {
+        let mut s = snapshot();
+        let missing = IssuanceVersion { version: None };
+        let observed = IssuanceVersion {
+            version: Some(s.version.clone()),
+        };
+        assert!(missing.matches(&s));
+        assert!(observed.matches(&s));
+        s.has_amendments = true;
+        s.version = "11".into();
+        assert!(!missing.matches(&s));
+        assert!(!observed.matches(&s));
+        let current = IssuanceVersion {
+            version: Some(s.version.clone()),
+        };
+        assert!(current.matches(&s));
+        assert_eq!(s.identity().tenant_name, s.tenant_name);
+        let amendments = Amendments {
+            current: Some(s),
+            audit: vec![],
+        };
+        assert_eq!(amendments.version(), "11");
+        assert_eq!(Amendments::default().version(), "");
+    }
+
+    #[test]
+    fn audit_formats_both_versions_and_keeps_unknown_modes_explicit() {
+        let day = "2025-01-05".parse().unwrap();
+        let mut a = Audit {
+            due_id: 1,
+            kind: "terms".into(),
+            reason: "Fact checked".into(),
+            changed_on: day,
+            old_rent: 90000,
+            new_rent: 85000,
+            old_charges: 10000,
+            new_charges: 12500,
+            old_date: day,
+            new_date: "2025-01-06".parse().unwrap(),
+            old_mode: "".into(),
+            new_mode: "flat".into(),
+            old_parties: "Original".into(),
+            new_parties: "Corrected".into(),
+        };
+        assert!(a.before().contains("Mode non renseigné"));
+        assert!(a.before().contains("05/01/2025"));
+        assert!(a.after().contains("Forfait"));
+        assert!(a.after().contains("06/01/2025"));
+        a.new_mode = "provisions".into();
+        assert!(a.after().contains("Provisions"));
+        a.kind = "identity".into();
+        assert_eq!(a.before(), "Original");
+        assert_eq!(a.after(), "Corrected");
+    }
+
     #[test]
     fn confirmed_identity_never_moves_the_owner_of_historic_credits() {
         let mut s = snapshot();

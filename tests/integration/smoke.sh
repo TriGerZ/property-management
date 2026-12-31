@@ -87,6 +87,10 @@ get() {
     exit 1
   fi
 }
+due_version() {
+  sql "SELECT concat(d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) FROM rent_dues d WHERE d.id=$1"
+}
+
 wait_for_sql() {
   local expected="$1" query="$2"
   for _ in $(seq 1 100); do
@@ -762,6 +766,8 @@ protected_http_operations() {
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/payment-receipts/$nov_payment" ''
   grep -Fq 'Décompte initial protégé' "$tmp/response"
+  post 400 "/rent/$nov/amendment" "kind=terms&version=stale&reason=Protected&rent=1&charges=0&due_on=2024-11-05&charge_type=provisions"
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/rent/$nov/identity" 'ownership=personal&tenant_name=Example&tenant_address=Test&rental_address=Flat&owner_name=Owner&owner_address=Office'
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=reverse&reason=Invalid"
@@ -953,6 +959,10 @@ audit_move_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDI
 audit_refund_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-REFUND'")
 post 303 "/payments/$audit_refund_payment/corrections" "due_id=$audit_src&revision=0&kind=refund&amount=50&refund_on=2024-01-03&reason=Real+refund"
 post 303 "/payments/$audit_move_payment/corrections" "due_id=$audit_src&revision=0&kind=transfer&target=$audit_target&reason=Wrong+due"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$audit_src") == 0 ]]
+audit_amend_version=$(due_version "$audit_src")
+post 400 "/rent/$audit_src/amendment" "kind=identity&version=$audit_amend_version&reason=Protected+history&ownership=sci&tenant_name=Archive+audit&tenant_address=Audit+history+address&rental_address=Audit+history+address&owner_name=New+profile&owner_address=Changed+address"
+[[ $(sql "SELECT count(*) FROM due_snapshot_changes WHERE due_id=$audit_src") == 0 ]]
 post 303 /payments "due_id=$audit_reverse&external_reference=AUDIT-REVERSE&amount=20&received_on=2024-03-01"
 audit_reverse_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-REVERSE'")
 post 303 "/payments/$audit_reverse_payment/corrections" "due_id=$audit_reverse&revision=0&kind=reverse&reason=Erroneous+entry"
@@ -1060,9 +1070,6 @@ amend_parties='ownership=personal&tenant_name=Tenant+fictitious&tenant_address=T
 for due in "$amend_jan" "$amend_feb"; do
   post 303 "/rent/$due/identity" "$amend_parties"
 done
-due_version() {
-  sql "SELECT concat(d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) FROM rent_dues d WHERE d.id=$1"
-}
 amend_version=$(due_version "$amend_jan")
 get 200 "/rent/$amend_jan"
 grep -Fq 'Rectifier une échéance' "$tmp/response"
@@ -1083,7 +1090,7 @@ amend_version=$(due_version "$amend_jan")
 post 303 "/rent/$amend_jan/amendment" "kind=identity&version=$amend_version&reason=Correct+tenant&${amend_parties/Tenant+fictitious/Corrected+tenant}"
 [[ $(sql "SELECT (before_state->>'tenant_name')||'|'||(after_state->>'tenant_name') FROM due_snapshot_changes WHERE due_id=$amend_jan AND kind='identity'") == 'Tenant fictitious|Corrected tenant' ]]
 get 200 "/rent/$amend_jan"
-grep -Fq 'Historique des rectifications de l’échéance' "$tmp/response"
+grep -Fq "Historique des rectifications de l’échéance" "$tmp/response"
 grep -Fq 'Verified charge error' "$tmp/response"
 grep -Fq 'Correct tenant' "$tmp/response"
 amend_version=$(due_version "$amend_jan")
@@ -1099,6 +1106,12 @@ post 400 "/rent/$amend_jan/amendment" "kind=identity&version=$amend_version&reas
 post 303 "/rent/$amend_jan/amendment" "kind=identity&version=$amend_version&reason=Correct+spelling&${amend_parties/Tenant+fictitious/Final+tenant}"
 post 303 /payments "due_id=$amend_jan&external_reference=AMEND-PARTIAL&amount=50&received_on=2024-01-06"
 amend_partial=$(sql "SELECT id FROM payments WHERE external_reference='AMEND-PARTIAL'")
+amend_version=$(due_version "$amend_jan")
+post 303 "/rent/$amend_jan/amendment" "kind=identity&version=$amend_version&reason=Last+tenant+typo&${amend_parties/Tenant+fictitious/Final+tenant+spelling}"
+post 400 "/payment-receipts/$amend_partial?version=$amend_version" ''
+post 400 "/payment-receipts/$amend_partial" ''
+amend_version=$(due_version "$amend_jan")
+post 303 "/payment-receipts/$amend_partial?version=$amend_version" ''
 post 303 "/payment-receipts/$amend_partial" ''
 request -fsS "$base/payment-receipts/$amend_partial" > "$tmp/amend-partial.pdf"
 amend_version=$(due_version "$amend_jan")
@@ -1107,6 +1120,12 @@ post 400 "/rent/$amend_jan/amendment" "$amend_values&version=$amend_version&reas
 request -fsS "$base/payment-receipts/$amend_partial" > "$tmp/amend-partial-repeat.pdf"
 cmp "$tmp/amend-partial.pdf" "$tmp/amend-partial-repeat.pdf"
 post 303 /payments "due_id=$amend_feb&external_reference=AMEND-FULL&amount=110&received_on=2024-02-05"
+amend_version=$(due_version "$amend_feb")
+post 303 "/rent/$amend_feb/amendment" "kind=identity&version=$amend_version&reason=Last+tenant+typo&${amend_parties/Tenant+fictitious/Corrected+February+tenant}"
+post 400 "/receipts/$amend_feb?version=$amend_version" ''
+post 400 "/receipts/$amend_feb" ''
+amend_version=$(due_version "$amend_feb")
+post 303 "/receipts/$amend_feb?version=$amend_version" ''
 post 303 "/receipts/$amend_feb" ''
 request -fsS "$base/receipts/$amend_feb" > "$tmp/amend-full.pdf"
 amend_version=$(due_version "$amend_feb")

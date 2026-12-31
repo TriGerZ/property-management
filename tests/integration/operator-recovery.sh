@@ -76,6 +76,12 @@ stack=(docker compose -p "$recovered" -f compose.yml)
 "${stack[@]}" up -d --wait db
 "${op[@]}" inventory "$recovered" > "$sandbox/after"
 cmp "$2" "$sandbox/after"
+target=$("${stack[@]}" ps -q db)
+docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE due_snapshot_changes RENAME TO missing_due_snapshot_changes'
+if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-amendments" 2>&1; then
+  echo 'Missing due amendment inventory table accepted.' >&2; exit 1
+fi
+docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE missing_due_snapshot_changes RENAME TO due_snapshot_changes'
 archive2=$("${op[@]}" save "$recovered")
 [[ "$archive" != "$archive2" && -s "$archive2" ]]
 "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/unchanged"

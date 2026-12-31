@@ -68,14 +68,8 @@ pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
     let Some(id) = id else {
         return Ok(Review::default());
     };
-    let identity: Identity = sqlx::query_as(
-        "SELECT identity_confirmed,tenant_name,tenant_address,rental_address,ownership,
-                coalesce(owner_name,'') owner_name,coalesce(owner_address,'') owner_address
-         FROM rent_dues WHERE id=$1",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await?;
+    let amendments = super::due_amendments::review(pool, id).await?;
+    let identity = amendments.current.as_ref().ok_or(AppError::Missing)?.identity();
     let (draft, confirmed) = if identity.identity_confirmed {
         (None, Some(identity))
     } else {
@@ -111,7 +105,7 @@ pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
         changes,
         targets,
         refunded_payments,
-        amendments: super::due_amendments::review(pool, id).await?,
+        amendments,
     })
 }
 

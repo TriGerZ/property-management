@@ -1735,9 +1735,14 @@ impl ReceiptData {
     }
 }
 
-pub async fn issue_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Redirect> {
+pub async fn issue_receipt(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+    Query(issuance): Query<due_amendments::IssuanceVersion>,
+) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
     if !lock_due(&mut tx, id).await? {
+        issuance.verify(&mut tx, id).await?;
         let d = receipt_data(&mut tx, id).await?;
         let last_payment = d.full_payment_date()?;
         let now: NaiveDate = sqlx::query_scalar("SELECT current_date")
@@ -1782,6 +1787,7 @@ struct PartialCredit {
 pub async fn issue_payment_receipt(
     State(pool): State<PgPool>,
     Path(id): Path<i64>,
+    Query(issuance): Query<due_amendments::IssuanceVersion>,
 ) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
     let due_id: i64 = sqlx::query_scalar("SELECT due_id FROM allocated_payments WHERE id=$1")
@@ -1800,6 +1806,7 @@ pub async fn issue_payment_receipt(
     .fetch_one(&mut *tx)
     .await?;
     if !p.receipt_issued {
+        issuance.verify(&mut tx, due_id).await?;
         if final_issued || !p.receipt_eligible {
             return Err(AppError::Invalid(
                 "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",
