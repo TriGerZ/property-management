@@ -60,7 +60,7 @@ BEGIN
 
     -- Other incomplete historical periods have explicitly agreed, prorated test
     -- amounts. The first period of Les Érables remains pending for the demo.
-    INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents)
+    INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
     SELECT m.lease_id,m.period_start,m.period_end,greatest(m.due_on,m.period_start),
         CASE WHEN partial THEN
             round(m.rent_cents::numeric*(m.period_end-m.period_start+1)/
@@ -69,7 +69,7 @@ BEGIN
         CASE WHEN partial THEN
             round(m.charges_cents::numeric*(m.period_end-m.period_start+1)/
                 extract(day FROM date_trunc('month',m.period_start)+interval '1 month - 1 day'))::bigint
-            ELSE m.charges_cents END
+            ELSE m.charges_cents END,l.charge_type
     FROM pending_periods m JOIN leases l ON l.id=m.lease_id
     WHERE NOT (m.partial AND l.bank_reference='DEMO-ERABLES');
 

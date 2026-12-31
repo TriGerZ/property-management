@@ -1,0 +1,1251 @@
+use super::*;
+#[test]
+fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
+    let day = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+    let later = day.succ_opt().unwrap();
+    let mut due = Due {
+        id: 1,
+        property_id: 1,
+        label: String::new(),
+        tenant_name: String::new(),
+        period_start: day,
+        period_end: day,
+        due_on: day,
+        expected: 1000,
+        paid: 600,
+        last_payment: Some(day),
+        issued: false,
+        charge_type_known: true,
+    };
+    assert_eq!(due.balance(), 400);
+    assert!(!due.late(&day));
+    assert!(due.late(&later));
+    due.paid = 1000;
+    due.last_payment = Some(later);
+    assert!(!due.late(&later));
+    assert_eq!(due.status(&later), "Payé en retard");
+}
+
+fn example_page() -> Page {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    let period = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let due = Due {
+        id: 12,
+        property_id: 1,
+        label: "Example property".into(),
+        tenant_name: "Example tenant".into(),
+        period_start: period,
+        period_end: NaiveDate::from_ymd_opt(2026, 12, 31).unwrap(),
+        due_on: period,
+        expected: 94_000,
+        paid: 40_000,
+        last_payment: Some(period),
+        issued: false,
+        charge_type_known: true,
+    };
+    let older = Due {
+        id: 13,
+        label: "Older outstanding property".into(),
+        period_start: month_date("2026-11").unwrap(),
+        period_end: NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        due_on: month_date("2026-11").unwrap(),
+        last_payment: month_date("2026-11"),
+        ..due.clone()
+    };
+    let credit = Payment {
+        payment_id: 7,
+        due_id: 12,
+        label: "Example property".into(),
+        tenant_name: "Example tenant".into(),
+        period_start: period,
+        received_on: period,
+        external_reference: "EXAMPLE-001".into(),
+        amount_cents: 40_000,
+        receipt_eligible: true,
+        receipt_issued: false,
+        final_receipt_issued: false,
+    };
+    Page {
+        section: String::new(),
+        profile: Profile {
+            name: "Example landlord".into(),
+            ..Profile::default()
+        },
+        properties: vec![Property {
+            id: 1,
+            label: "Example property".into(),
+            address: "Example property address".into(),
+            occupied: true,
+            tenant_name: "Example tenant".into(),
+            current_amount: 94_000,
+            ..Property::default()
+        }],
+        property: Property::default(),
+        leases: vec![],
+        edit: Lease::default(),
+        dues: vec![due.clone()],
+        tasks: vec![older, due],
+        payments: vec![credit.clone()],
+        partial_receipts: vec![],
+        partial_receipt_tasks: vec![credit],
+        pending: vec![],
+        today,
+        expected: 94_000,
+        received: 40_000,
+        remaining: 54_000,
+        occupied: 1,
+        vacant: 0,
+        property_count: 1,
+        unscheduled: 0,
+        saved: false,
+        demo: true,
+        month: "2026-12".into(),
+        month_label: "Décembre 2026".into(),
+        month_filter: String::new(),
+        previous_month: "2026-11".into(),
+        next_month: "2027-01".into(),
+        filter: "all".into(),
+    }
+}
+
+#[test]
+fn dashboard_prioritizes_global_actions_and_period_filters() {
+    let page = example_page();
+    let dashboard = page.render().unwrap();
+    assert!(
+        dashboard.find("id=\"tasks-heading\"").unwrap()
+            < dashboard.find("id=\"month-heading\"").unwrap()
+    );
+    assert!(dashboard.contains("/rent/13#payment-form"));
+    assert!(dashboard.contains("/rent/12#payment-7"));
+    assert!(dashboard.contains("Reçu à générer"));
+    assert!(dashboard.contains("/rent?month=2026-12&amp;filter=received"));
+    assert!(dashboard.contains("/properties?filter=occupied"));
+    assert!(dashboard.contains("Enregistrer un paiement"));
+    assert!(dashboard.contains("Partiel en retard"));
+    assert!(dashboard.contains("Non disponible"));
+    assert!(!dashboard.contains("href=\"/finances\""));
+    assert!(dashboard.contains("id=\"due-12\""));
+    assert_eq!(
+        page.display_money(123_456_789),
+        "1\u{202f}234\u{202f}567,89"
+    );
+}
+
+#[test]
+fn due_detail_separates_payment_and_receipt_actions() {
+    let mut page = example_page();
+    page.section = "due".into();
+    let partial = page.render().unwrap();
+    assert!(partial.contains("action=\"/payments\""));
+    assert!(!partial.contains("action=\"/receipts/12\""));
+    assert!(partial.contains("action=\"/payment-receipts/7\""));
+    page.payments[0].receipt_issued = true;
+    let with_receipt = page.render().unwrap();
+    assert!(with_receipt.contains("href=\"/payment-receipts/7\""));
+    assert!(!with_receipt.contains("action=\"/payment-receipts/7\""));
+    page.dues[0].paid = page.dues[0].expected;
+    let settled = page.render().unwrap();
+    assert!(settled.contains("action=\"/receipts/12\""));
+    assert!(!settled.contains("action=\"/payments\""));
+    page.dues[0].issued = true;
+    page.payments[0].final_receipt_issued = true;
+    let issued = page.render().unwrap();
+    assert!(issued.contains("href=\"/receipts/12\""));
+    assert!(issued.contains("Envoi non suivi"));
+    assert!(issued.contains("Remplacé par la quittance"));
+    assert!(issued.contains("href=\"/payment-receipts/7\""));
+    assert!(!issued.contains("action=\"/receipts/12\""));
+}
+
+#[test]
+fn money_parser_accepts_exact_decimal_and_rejects_malformed_or_excessive_amounts() {
+    for (input, expected) in [
+        ("0", 0),
+        (" 12,3 ", 1_230),
+        ("850,99", 85_099),
+        ("45.1", 4_510),
+        ("0004.05", 405),
+        ("1000000000.00", 100_000_000_000),
+    ] {
+        assert_eq!(cents(input).unwrap(), expected, "{input}");
+    }
+    for input in [
+        "",
+        " ",
+        "12,345",
+        "2.999",
+        "-5",
+        "1e5",
+        "1.2.3",
+        ",50",
+        "+2",
+        "1 000",
+        "1,2.3",
+        "1000000000.01",
+        "9223372036854775807",
+        "9223372036854775808",
+        "１２",
+    ] {
+        assert!(cents(input).is_err(), "{input}");
+    }
+}
+
+#[test]
+fn required_fields_trim_and_count_unicode_characters() {
+    assert_eq!(required("  Éloïse  ").unwrap(), "Éloïse");
+    assert!(required(" \n\t ").is_err());
+    assert!(required(&"é".repeat(200)).is_ok());
+    assert!(required(&"é".repeat(201)).is_err());
+}
+
+#[test]
+fn a_rent_due_requires_a_positive_total() {
+    assert!(check_due(0, 0).is_err());
+    assert!(check_due(-1, 200).is_err());
+    assert!(check_due(200, -1).is_err());
+    assert!(check_due(i64::MAX, 1).is_err());
+    assert!(check_due(1, 0).is_ok());
+    assert!(check_due(0, 1).is_ok());
+    assert!(check_due(70_000, 10_000).is_ok());
+}
+
+#[test]
+fn calendar_navigation_accepts_only_valid_months_and_crosses_years() {
+    assert_eq!(
+        adjacent_month(month_date("2026-12").unwrap(), 1),
+        month_date("2027-01").unwrap()
+    );
+    assert_eq!(
+        adjacent_month(month_date("2026-12").unwrap(), -1),
+        month_date("2026-11").unwrap()
+    );
+    assert_eq!(
+        adjacent_month(month_date("2027-01").unwrap(), -1),
+        month_date("2026-12").unwrap()
+    );
+    assert_eq!(
+        adjacent_month(month_date("2024-02").unwrap(), 1),
+        month_date("2024-03").unwrap()
+    );
+    for input in [
+        "",
+        "2026",
+        "2026-1",
+        "2026-00",
+        "2026-13",
+        "2026-12-01",
+        "abcd-12",
+    ] {
+        assert!(month_date(input).is_none(), "{input}");
+    }
+}
+
+#[test]
+fn due_status_tone_and_global_actions_cover_all_payment_states() {
+    let base = example_page().dues[0].clone();
+    let deadline = base.due_on;
+    let previous = deadline.pred_opt().unwrap();
+    let next = deadline.succ_opt().unwrap();
+    let total = base.expected;
+    // paid amount, last credit, current date, issued, label, colour, action required.
+    let cases = [
+        (0, None, previous, false, "À venir", "neutral", false),
+        (0, None, deadline, false, "À payer", "neutral", false),
+        (0, None, next, false, "En retard", "danger", true),
+        (
+            500,
+            Some(previous),
+            deadline,
+            false,
+            "Partiel",
+            "warning",
+            false,
+        ),
+        (
+            500,
+            Some(previous),
+            next,
+            false,
+            "Partiel en retard",
+            "warning",
+            true,
+        ),
+        (total, Some(deadline), next, false, "Payé", "success", true),
+        (
+            total,
+            Some(next),
+            next,
+            false,
+            "Payé en retard",
+            "success",
+            true,
+        ),
+        (total, Some(deadline), next, true, "Payé", "success", false),
+        (
+            total + 1,
+            Some(deadline),
+            next,
+            false,
+            "Trop-perçu",
+            "warning",
+            true,
+        ),
+    ];
+    for (paid, last_payment, today, issued, status, tone, needs_action) in cases {
+        let due = Due {
+            paid,
+            last_payment,
+            issued,
+            ..base.clone()
+        };
+        assert_eq!(due.status(&today), status);
+        assert_eq!(due.tone(&today), tone, "{status}");
+        assert_eq!(due.needs_action(&today), needs_action, "{status}");
+        assert_eq!(due.balance(), total - paid, "{status}");
+    }
+}
+
+#[test]
+fn rent_filters_distinguish_partial_overpaid_and_upcoming_payments() {
+    let base = example_page().dues[0].clone();
+    let deadline = base.due_on;
+    let next = deadline.succ_opt().unwrap();
+    let previous = deadline.pred_opt().unwrap();
+    let filters = [
+        "received",
+        "outstanding",
+        "paid",
+        "late",
+        "partial",
+        "overpaid",
+        "upcoming",
+    ];
+    let cases: [(i64, NaiveDate, &[&str]); 7] = [
+        (0, previous, &["outstanding", "upcoming"]),
+        (0, deadline, &["outstanding"]),
+        (0, next, &["outstanding", "late"]),
+        (100, deadline, &["received", "outstanding", "partial"]),
+        (100, next, &["received", "outstanding", "late", "partial"]),
+        (base.expected, next, &["received", "paid"]),
+        (base.expected + 1, next, &["received", "overpaid"]),
+    ];
+    for (paid, today, expected) in cases {
+        let due = Due {
+            paid,
+            ..base.clone()
+        };
+        for filter in filters {
+            assert_eq!(
+                due.matches_filter(filter, &today),
+                expected.contains(&filter),
+                "{paid}, {today}, {filter}"
+            );
+        }
+        assert!(due.matches_filter("all", &today));
+    }
+}
+
+#[test]
+fn amounts_for_inputs_and_display_are_consistent() {
+    let page = example_page();
+    for (value, input, display) in [
+        (0, "0,00", "0,00"),
+        (9, "0,09", "0,09"),
+        (123_456, "1234,56", "1\u{202f}234,56"),
+        (-123_456, "−1234,56", "−1\u{202f}234,56"),
+    ] {
+        assert_eq!(page.money(value), input);
+        assert_eq!(page.display_money(value), display);
+        if value >= 0 {
+            assert_eq!(cents(input).unwrap(), value);
+        }
+    }
+    assert_eq!(page.date_label("2024-02-29"), "29/02/2024");
+    assert_eq!(page.date_label(""), "");
+}
+
+#[test]
+fn navigation_and_filters_remain_scoped_to_the_property() {
+    let mut page = example_page();
+    page.section = "due".into();
+    assert_eq!(page.nav(), "rent");
+    assert_eq!(page.rent_path(), "/rent");
+    page.section = "properties/new".into();
+    assert_eq!(page.nav(), "properties");
+    page.property.id = 42;
+    page.section = "rent".into();
+    page.filter = "partial".into();
+    let html = page.render().unwrap();
+    assert_eq!(page.nav(), "properties");
+    assert_eq!(page.rent_path(), "/properties/42/rent");
+    assert!(html.contains("action=\"/properties/42/rent\""));
+    assert!(html.contains("value=\"partial\" selected"));
+    assert!(html.contains("href=\"/properties/42/rent\""));
+    page.section = "documents".into();
+    page.dues.clear();
+    let html = page.render().unwrap();
+    assert!(html.contains("Aucune quittance émise"));
+    assert!(html.contains("Aucun reçu de paiement partiel généré"));
+    assert!(html.contains("href=\"/properties/42/rent\""));
+}
+
+#[test]
+fn archived_documents_show_distinct_downloads_and_truthful_delivery_status() {
+    let mut page = example_page();
+    page.section = "documents".into();
+    page.dues[0].issued = true;
+    page.dues[0].paid = page.dues[0].expected;
+    page.partial_receipts = page.payments.clone();
+    page.partial_receipts[0].receipt_issued = true;
+    page.partial_receipts[0].final_receipt_issued = true;
+    let html = page.render().unwrap();
+    assert!(html.contains("href=\"/receipts/12\""));
+    assert!(html.contains("href=\"/payment-receipts/7\""));
+    assert!(html.contains("Remplacé par la quittance"));
+    assert!(html.contains("Envoi non suivi"));
+    assert!(!html.contains("action=\"/receipts/12\""));
+    assert!(!html.contains("action=\"/payment-receipts/7\""));
+}
+
+#[test]
+fn overpayment_requires_reconciliation_and_never_issues_a_receipt() {
+    let mut page = example_page();
+    page.section = "due".into();
+    page.dues[0].paid = page.dues[0].expected + 10_000;
+    page.payments.clear();
+    let html = page.render().unwrap();
+    assert!(html.contains("Rapprochement nécessaire"));
+    assert!(html.contains("Trop-perçu"));
+    assert!(!html.contains("action=\"/receipts/12\""));
+    assert!(!html.contains("action=\"/payments\""));
+}
+
+#[test]
+fn new_property_requires_landlord_setup_and_user_text_is_escaped() {
+    let mut page = example_page();
+    page.section = "properties/new".into();
+    page.profile.name.clear();
+    let html = page.render().unwrap();
+    assert!(html.contains("Configurer le bailleur"));
+    assert!(!html.contains("action=\"/properties\""));
+    page.profile.name = "Example landlord".into();
+    assert!(page.render().unwrap().contains("action=\"/properties\""));
+    page.section = "properties".into();
+    page.properties[0].label = "<script>alert(1)</script>".into();
+    let html = page.render().unwrap();
+    assert!(html.contains("&#60;script&#62;alert(1)&#60;/script&#62;"));
+    assert!(!html.contains("<script>alert(1)</script>"));
+}
+
+#[test]
+fn lease_editor_preserves_existing_terms_and_decimal_inputs() {
+    let mut page = example_page();
+    page.property.id = 42;
+    page.section = "lease".into();
+    page.edit = Lease {
+        id: 8,
+        tenant_name: "Example tenant".into(),
+        tenant_postal_address: "Example address".into(),
+        kind: "furnished".into(),
+        start_on: "2026-12-01".into(),
+        rent_cents: 90_000,
+        charges_cents: 8_050,
+        charge_type: "flat".into(),
+        due_day: "31".into(),
+        deposit: "900,00".into(),
+        ..Lease::default()
+    };
+    let html = page.render().unwrap();
+    assert!(html.contains("action=\"/leases\""));
+    assert!(html.contains("name=\"property_id\" value=\"42\""));
+    assert!(html.contains("name=\"id\" value=\"8\""));
+    assert!(html.contains("value=\"furnished\" selected"));
+    assert!(html.contains("value=\"flat\" selected"));
+    assert!(html.contains("value=\"900,00\""));
+    assert!(html.contains("value=\"80,50\""));
+    assert!(
+        html.contains("name=\"tenant_postal_address\" maxlength=\"200\" value=\"Example address\"")
+    );
+}
+
+#[tokio::test]
+async fn pdf_download_preserves_bytes_and_attachment_headers() {
+    let pdf = b"%PDF-1.7\nfictional\n%%EOF".to_vec();
+    for name in ["quittance", "recu-paiement"] {
+        let response = pdf_download(pdf.clone(), name, 12).unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/pdf");
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            format!("attachment; filename={name}-12.pdf")
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), pdf.as_slice());
+    }
+    assert!(pdf_download(pdf, "invalid\nname", 1).is_err());
+}
+
+#[tokio::test]
+async fn web_errors_preserve_status_and_do_not_leak_database_details() {
+    let cases = [
+        (
+            AppError::Invalid("Champ invalide"),
+            StatusCode::BAD_REQUEST,
+            "Champ invalide",
+        ),
+        (
+            AppError::Missing,
+            StatusCode::NOT_FOUND,
+            "Élément introuvable",
+        ),
+        (
+            AppError::DuplicatePaymentReference,
+            StatusCode::CONFLICT,
+            "Cette référence de paiement existe déjà",
+        ),
+        (
+            AppError::Database(sqlx::Error::Protocol("secret connection details".into())),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Erreur interne",
+        ),
+        (
+            AppError::Database(sqlx::Error::RowNotFound),
+            StatusCode::NOT_FOUND,
+            "Élément introuvable",
+        ),
+        (
+            AppError::Database(sqlx::Error::PoolClosed),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Service temporairement indisponible",
+        ),
+        (
+            AppError::Database(sqlx::Error::Io(std::io::Error::other(
+                "secret connection details",
+            ))),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Service temporairement indisponible",
+        ),
+    ];
+    for (error, status, message) in cases {
+        let response = error.into_response();
+        assert_eq!(response.status(), status);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.contains(message));
+        assert!(!body.contains("secret connection details"));
+    }
+}
+
+#[tokio::test]
+async fn local_middleware_rejects_external_hosts_and_cross_origin_writes() {
+    use axum::http::Method;
+    use tower::ServiceExt;
+    let app = crate::router(closed_pool().await);
+    let cases = [
+        (Method::GET, Some("localhost:8080"), None, StatusCode::OK),
+        (Method::HEAD, Some("127.0.0.1:8082"), None, StatusCode::OK),
+        (Method::GET, None, None, StatusCode::FORBIDDEN),
+        (
+            Method::GET,
+            Some("localhost.example.com"),
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::POST,
+            Some("localhost:8080"),
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::POST,
+            Some("localhost:8080"),
+            Some("https://example.com"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::POST,
+            Some("localhost:8080"),
+            Some("http://localhost:8081"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::POST,
+            Some("localhost:8080"),
+            Some("http://localhost:8080"),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            Method::DELETE,
+            Some("127.0.0.1:8082"),
+            Some("http://127.0.0.1:8082"),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+    ];
+    for (method, host, origin, expected) in cases {
+        let mut request = Request::builder().method(method.clone()).uri("/livez");
+        if let Some(host) = host {
+            request = request.header(header::HOST, host);
+        }
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            expected,
+            "{method}, {host:?}, {origin:?}"
+        );
+        if expected != StatusCode::FORBIDDEN {
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+            let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap();
+            assert!(policy.contains("frame-ancestors 'none'"));
+            assert!(policy.contains("form-action 'self'"));
+        }
+    }
+}
+
+// A closed, lazy pool cannot contact PostgreSQL. Validation must fail before any DB access.
+async fn closed_pool() -> PgPool {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgresql://test:test@127.0.0.1:1/test")
+        .unwrap();
+    pool.close().await;
+    pool
+}
+
+fn example_lease_form() -> LeaseForm {
+    LeaseForm {
+        id: 0,
+        property_id: 1,
+        tenant_name: "Example tenant".into(),
+        tenant_email: String::new(),
+        tenant_postal_address: None,
+        kind: "empty".into(),
+        start_on: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        end_on: String::new(),
+        rent: "900".into(),
+        charges: "40".into(),
+        charge_type: "provisions".into(),
+        due_day: 5,
+        deposit: "900".into(),
+    }
+}
+
+#[tokio::test]
+async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
+    let pool = closed_pool().await;
+    let forms = [
+        LeaseForm {
+            rent: "-1".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            rent: "0".into(),
+            charges: "0".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            tenant_name: " ".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            deposit: "1.999".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            end_on: "2026-02-30".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            end_on: "2026-11-30".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            due_day: 0,
+            ..example_lease_form()
+        },
+        LeaseForm {
+            due_day: 32,
+            ..example_lease_form()
+        },
+        LeaseForm {
+            kind: "invalid".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            charge_type: "invalid".into(),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            property_id: 0,
+            ..example_lease_form()
+        },
+        LeaseForm {
+            tenant_postal_address: Some("é".repeat(201)),
+            ..example_lease_form()
+        },
+        LeaseForm {
+            tenant_email: "\0".into(),
+            ..example_lease_form()
+        },
+    ];
+    for form in forms {
+        assert!(matches!(
+            lease(State(pool.clone()), Form(form)).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn invalid_profile_and_property_landlord_fail_before_database_access() {
+    let pool = closed_pool().await;
+    assert!(matches!(
+        settings(State(pool.clone()), Form(Profile::default())).await,
+        Err(AppError::Invalid(_))
+    ));
+    let property_form = || PropertyForm {
+        id: 0,
+        label: "Example property".into(),
+        address: "Example address".into(),
+        kind: "Apartment".into(),
+        surface: "40".into(),
+        rooms: "2".into(),
+        ownership: "sci".into(),
+        use_profile: Some(false),
+        landlord_name: Some("Example company".into()),
+        landlord_address: Some("Example company address".into()),
+    };
+    for form in [
+        PropertyForm {
+            landlord_address: None,
+            ..property_form()
+        },
+        PropertyForm {
+            ownership: "unknown".into(),
+            ..property_form()
+        },
+        PropertyForm {
+            surface: "-1".into(),
+            ..property_form()
+        },
+        PropertyForm {
+            rooms: "0".into(),
+            ..property_form()
+        },
+        PropertyForm {
+            landlord_address: Some("A".repeat(201)),
+            ..property_form()
+        },
+    ] {
+        assert!(matches!(
+            property(State(pool.clone()), Form(form)).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        settings(
+            State(pool),
+            Form(Profile {
+                name: "Example landlord".into(),
+                receipt_city: "é".repeat(101),
+                ..Profile::default()
+            })
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn invalid_payment_amount_and_reference_fail_before_database_access() {
+    let pool = closed_pool().await;
+    let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    for (amount, reference) in [
+        ("0", "valid"),
+        ("-1", "valid"),
+        ("42", " "),
+        ("1.999", "valid"),
+    ] {
+        let form = PaymentForm {
+            due_id: 1,
+            external_reference: reference.into(),
+            received_on: day,
+            amount: amount.into(),
+        };
+        assert!(matches!(
+            create_payment(State(pool.clone()), Form(form)).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    let partial_form = PartialForm {
+        lease_id: 1,
+        start: day,
+        end: day,
+        due_on: day,
+        rent: "0".into(),
+        charges: "0".into(),
+        charge_type: "flat".into(),
+    };
+    assert!(matches!(
+        partial(State(pool), Form(partial_form)).await,
+        Err(AppError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn unconfirmed_period_requires_an_explicit_valid_charge_mode_before_database_access() {
+    let pool = closed_pool().await;
+    let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    for invalid in ["", "unknown"] {
+        let form = PartialForm {
+            lease_id: 1,
+            start: day,
+            end: day,
+            due_on: day,
+            rent: "450".into(),
+            charges: "50".into(),
+            charge_type: invalid.into(),
+        };
+        assert!(matches!(
+            partial(State(pool.clone()), Form(form)).await,
+            Err(AppError::Invalid("Mode de charges invalide"))
+        ));
+    }
+    assert_eq!(valid_charge_type("flat").unwrap(), "flat");
+    assert_eq!(valid_charge_type("provisions").unwrap(), "provisions");
+}
+
+#[test]
+fn pending_period_form_has_no_implicit_charge_mode() {
+    let mut page = example_page();
+    page.section = "rent".into();
+    page.pending.push(Pending {
+        lease_id: 1,
+        label: "Example property".into(),
+        tenant_name: "Example tenant".into(),
+        period_start: page.today,
+        period_end: page.today,
+    });
+    let html = page.render().unwrap();
+    let (_, mode) = html
+        .split_once("<select name=\"charge_type\" required>")
+        .unwrap();
+    let (options, _) = mode.split_once("</select>").unwrap();
+    assert!(options.starts_with("<option value=\"\" selected disabled>"));
+    assert!(options.contains("<option value=\"provisions\">"));
+    assert!(options.contains("<option value=\"flat\">"));
+    assert_eq!(options.matches(" selected").count(), 1);
+}
+
+#[test]
+fn dashboard_summary_uses_selected_month_but_keeps_actions_from_all_periods() {
+    let base = example_page().dues[0].clone();
+    let month = base.period_start;
+    let today = month.with_day(20).unwrap();
+    let mut dues = vec![
+        Due {
+            id: 1,
+            expected: 100_000,
+            paid: 120_000,
+            ..base.clone()
+        },
+        Due {
+            id: 2,
+            period_start: month.with_day(15).unwrap(),
+            due_on: month.with_day(15).unwrap(),
+            expected: 50_000,
+            paid: 20_000,
+            last_payment: month.with_day(15),
+            ..base.clone()
+        },
+        Due {
+            id: 3,
+            expected: 70_000,
+            paid: 0,
+            period_start: adjacent_month(month, -1),
+            period_end: month.pred_opt().unwrap(),
+            due_on: adjacent_month(month, -1),
+            last_payment: None,
+            ..base
+        },
+    ];
+    let summary = summarize_dues(&mut dues, "", month, true, "all", &today);
+    assert_eq!(
+        (summary.expected, summary.received, summary.remaining),
+        (150_000, 140_000, 30_000)
+    );
+    assert_eq!(dues.iter().map(|d| d.id).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(
+        summary.tasks.iter().map(|d| d.id).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+}
+
+#[test]
+fn rent_history_filters_are_optional_and_composable() {
+    let page = example_page();
+    let mut dues = page.tasks.clone();
+    let month = page.dues[0].period_start;
+    let summary = summarize_dues(&mut dues, "rent", month, false, "partial", &page.today);
+    assert_eq!(dues.len(), 2);
+    assert!(summary.tasks.is_empty());
+    let summary = summarize_dues(&mut dues, "rent", month, true, "partial", &page.today);
+    assert_eq!(dues.len(), 1);
+    assert_eq!(dues[0].id, 12);
+    assert_eq!(summary.remaining, 54_000);
+    summarize_dues(&mut dues, "rent", month, true, "paid", &page.today);
+    assert!(dues.is_empty());
+}
+
+#[test]
+fn dashboard_does_not_claim_everything_is_resolved_when_actions_remain() {
+    let mut page = example_page();
+    page.tasks.clear();
+    page.partial_receipt_tasks.clear();
+    page.properties[0].occupied = true;
+    assert!(page.all_actions_resolved());
+    assert!(page.render().unwrap().contains("Tout est à jour"));
+
+    page.unscheduled = 1;
+    assert!(!page.all_actions_resolved());
+    assert!(!page.render().unwrap().contains("Tout est à jour"));
+    page.unscheduled = 0;
+    page.vacant = 1;
+    assert!(!page.all_actions_resolved());
+    page.vacant = 0;
+    page.pending.push(Pending {
+        lease_id: 1,
+        label: "Example property".into(),
+        tenant_name: "Example tenant".into(),
+        period_start: page.today,
+        period_end: page.today,
+    });
+    let dashboard = page.render().unwrap();
+    assert!(dashboard.contains("Périodes à confirmer"));
+    assert!(!dashboard.contains("Tout est à jour"));
+    page.pending.clear();
+    page.partial_receipt_tasks = page.payments.clone();
+    assert!(!page.all_actions_resolved());
+    page.partial_receipt_tasks.clear();
+    page.tasks = page.dues.clone();
+    assert!(!page.all_actions_resolved());
+    page.tasks.clear();
+    page.profile.name.clear();
+    assert!(!page.all_actions_resolved());
+    page.profile.name = "Example landlord".into();
+    page.properties.clear();
+    assert!(!page.all_actions_resolved());
+}
+
+fn example_receipt_data() -> ReceiptData {
+    let start = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    ReceiptData {
+        landlord_name: "Example landlord".into(),
+        landlord_address: "Example owner address".into(),
+        receipt_city: "Example city".into(),
+        tenant_name: "Example tenant".into(),
+        tenant_postal_address: "Example tenant address".into(),
+        address: "Example property address".into(),
+        period_start: start,
+        period_end: start.with_day(31).unwrap(),
+        last_payment: Some(start.with_day(5).unwrap()),
+        charge_type: "provisions".into(),
+        rent_cents: 90_000,
+        charges_cents: 10_000,
+        paid_cents: 100_000,
+        demo: true,
+    }
+}
+
+#[test]
+fn receipt_adapter_requires_exact_payment_and_known_payment_date() {
+    let mut data = example_receipt_data();
+    assert_eq!(
+        data.full_payment_date().unwrap(),
+        data.last_payment.unwrap()
+    );
+    for paid in [0, 99_999, 100_001] {
+        data.paid_cents = paid;
+        assert!(matches!(
+            data.full_payment_date(),
+            Err(AppError::Invalid(_))
+        ));
+    }
+    data.paid_cents = 100_000;
+    data.last_payment = None;
+    assert!(matches!(
+        data.full_payment_date(),
+        Err(AppError::Invalid(_))
+    ));
+}
+
+#[test]
+fn receipt_adapter_generates_both_document_types_and_reports_invalid_identity() {
+    let mut data = example_receipt_data();
+    let paid_on = data.full_payment_date().unwrap();
+    let issued_on = paid_on.succ_opt().unwrap();
+    let full = data.pdf(paid_on, issued_on, None).unwrap();
+    let partial = data
+        .pdf(
+            paid_on,
+            issued_on,
+            Some(receipt::PartialSettlement {
+                payment_cents: 20_000,
+                paid_to_date_cents: 60_000,
+            }),
+        )
+        .unwrap();
+    for pdf in [&full, &partial] {
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert_pdf_fields(
+            pdf,
+            &[
+                "Example landlord",
+                "Example owner address",
+                "Example tenant",
+                "Example tenant address",
+                "Example property address",
+                "Période : du 01/12/2026 au 31/12/2026",
+                "Provision pour charges : 100,00 €",
+                "Établi à Example city, le 06/12/2026",
+                "DÉMONSTRATION - DOCUMENT FICTIF",
+            ],
+        );
+    }
+    assert_pdf_fields(
+        &full,
+        &[
+            "QUITTANCE DE LOYER",
+            "Loyer hors charges : 900,00 €",
+            "Total reçu : 1000,00 €",
+            "Date du dernier paiement : 05/12/2026",
+        ],
+    );
+    assert_pdf_fields(
+        &partial,
+        &[
+            "REÇU DE PAIEMENT PARTIEL",
+            "Loyer hors charges dû : 900,00 €",
+            "Total attendu : 1000,00 €",
+            "Ce versement reçu : 200,00 €",
+            "Cumul reçu après ce versement : 600,00 €",
+            "Solde après ce versement : 400,00 €",
+            "Date du versement : 05/12/2026",
+        ],
+    );
+    data.landlord_address.clear();
+    assert!(matches!(
+        data.pdf(paid_on, issued_on, None),
+        Err(AppError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn malformed_property_routes_return_not_found_without_database_access() {
+    use std::collections::HashMap;
+    let pool = closed_pool().await;
+    for params in [
+        HashMap::new(),
+        HashMap::from([("id".into(), "not-a-number".into())]),
+        HashMap::from([("id".into(), "-1".into())]),
+        HashMap::from([
+            ("id".into(), "1".into()),
+            ("section".into(), "unknown".into()),
+        ]),
+    ] {
+        assert!(matches!(
+            detail(
+                State(pool.clone()),
+                Path(params),
+                Query(PageQuery::default())
+            )
+            .await,
+            Err(AppError::Missing)
+        ));
+    }
+}
+
+fn assert_pdf_fields(pdf: &[u8], fields: &[&str]) {
+    let content = String::from_utf8_lossy(pdf).to_ascii_lowercase();
+    for field in fields {
+        let hex = encoding_rs::WINDOWS_1252
+            .encode(field)
+            .0
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert!(
+            content.contains(&hex)
+                || content.contains(&format!("({})", field.to_ascii_lowercase())),
+            "missing printed field: {field}"
+        );
+    }
+}
+
+#[test]
+fn postgres_sqlstates_distinguish_invalid_conflict_unavailable_and_internal() {
+    for (code, status) in [
+        ("23505", StatusCode::CONFLICT),
+        ("23P01", StatusCode::CONFLICT),
+        ("23514", StatusCode::BAD_REQUEST),
+        ("23503", StatusCode::BAD_REQUEST),
+        ("22P02", StatusCode::BAD_REQUEST),
+        ("08006", StatusCode::SERVICE_UNAVAILABLE),
+        ("57P03", StatusCode::SERVICE_UNAVAILABLE),
+        ("42601", StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
+        assert_eq!(database_error_status(Some(code)), status, "{code}");
+    }
+    assert_eq!(
+        database_error_status(None),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+#[test]
+fn optional_property_measurements_accept_exact_bounds_and_reject_invalid_values() {
+    for (value, expected) in [
+        ("", ""),
+        ("35,25", "35.25"),
+        ("0.01", "0.01"),
+        ("9999999.99", "9999999.99"),
+    ] {
+        assert_eq!(valid_surface(value).unwrap(), expected);
+    }
+    for value in ["-1", "0", "0.001", "10000000", "abc", "1e2"] {
+        assert!(valid_surface(value).is_err(), "{value}");
+    }
+    for value in ["", "1", "2147483647"] {
+        assert_eq!(valid_rooms(value).unwrap(), value);
+    }
+    for value in ["0", "-2", "1.5", "2147483648", "abc"] {
+        assert!(valid_rooms(value).is_err(), "{value}");
+    }
+}
+
+#[tokio::test]
+async fn real_router_serves_assets_probes_and_rejects_bad_routes_and_forms() {
+    use tower::ServiceExt;
+    let app = crate::router(closed_pool().await);
+    for (path, status, content_type) in [
+        ("/livez", StatusCode::OK, "text/plain"),
+        ("/readyz", StatusCode::SERVICE_UNAVAILABLE, ""),
+        ("/style.css", StatusCode::OK, "text/css"),
+        ("/app.js", StatusCode::OK, "text/javascript"),
+        ("/identity-mark.svg", StatusCode::OK, "image/svg+xml"),
+        ("/unknown", StatusCode::NOT_FOUND, ""),
+        ("/properties/not-an-id", StatusCode::NOT_FOUND, ""),
+        ("/properties/1/unknown", StatusCode::NOT_FOUND, ""),
+        ("/rent/not-an-id", StatusCode::BAD_REQUEST, ""),
+        ("/payments", StatusCode::METHOD_NOT_ALLOWED, ""),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "localhost:8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{path}");
+        if !content_type.is_empty() {
+            assert!(
+                response.headers()[header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with(content_type),
+                "{path}"
+            );
+            assert!(
+                !axum::body::to_bytes(response.into_body(), 1_000_000)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+    for (path, fields, status) in [
+        (
+            "/settings",
+            "name=&address=&email=&phone=",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/settings",
+            "name=Example&address=&email=&phone=",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "/payments",
+            "due_id=1&amount=no&external_reference=TEST&received_on=2025-01-05",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/payments",
+            "due_id=1&received_on=invalid",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header(header::HOST, "localhost:8080")
+                    .header(header::ORIGIN, "http://localhost:8080")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(fields))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{path}: {fields}");
+    }
+}
+
+#[test]
+fn legacy_due_warns_only_before_issuing_new_document() {
+    let mut page = example_page();
+    page.section = "due".into();
+    assert!(
+        !page
+            .render()
+            .unwrap()
+            .contains("Mode des charges non historisé")
+    );
+    page.dues[0].charge_type_known = false;
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("Mode des charges non historisé")
+    );
+    page.dues[0].issued = true;
+    assert!(
+        !page
+            .render()
+            .unwrap()
+            .contains("Mode des charges non historisé")
+    );
+}

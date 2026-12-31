@@ -110,7 +110,7 @@ Back up the existing database before deploying. Startup applies the additive SQL
 
 ### Isolated demo
 
-Run `bash scripts/demo.sh` from the repository root. Open <http://127.0.0.1:8082> in a modern browser with JavaScript enabled for the lease wizard. The standalone Compose file has its own network, database service and PostgreSQL tmpfs. The seed checks the database name and skips a populated portfolio. It creates four fictional properties with a paid, partial, unpaid and vacant example. Use `docker compose -p portfolio-demo -f compose.demo.yml down` to remove the demo. Its data disappears when PostgreSQL stops.
+Run `bash scripts/demo.sh` from the repository root. Open <http://127.0.0.1:8082> in a modern browser with JavaScript enabled for the lease wizard. The standalone Compose file has its own network, database service and PostgreSQL tmpfs. The seed checks the database name and skips a populated portfolio. It creates six fictional properties, including historic leases, paid, partial, unpaid, overpaid and vacant examples. Use `docker compose -p portfolio-demo -f compose.demo.yml down` to remove the demo. Its data disappears when PostgreSQL stops.
 
 ### 5. Tests
 
@@ -122,7 +122,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --lib --bins
 ```
 
-Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
+Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The web unit tests in `src/web/tests.rs` exercise template rendering, status and filter rules, input validation, response headers, and middleware in memory. They do not start PostgreSQL or open a network listener. Run only these tests with `cargo test --locked --bin property-management web::tests`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
 
 To measure unit-test coverage locally without an external account:
 
@@ -133,7 +133,29 @@ cargo llvm-cov --locked --lib --bins
 
 GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. It does not impose a threshold until a baseline is established. The integration job tests the packaged application independently; its results are not included in the unit-test coverage percentage.
 
-Run `bash scripts/integration.sh` for the HTTP/PostgreSQL test. It builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, then removes the test stack. The regular app and demo can stay running. Windows developers can use Git Bash or WSL with Docker integration. CI first runs the migration upgrade test (`tests/integration/upgrade.sql`), then starts the exact built application image in an isolated PostgreSQL 18 service network, then supplies its disposable URL directly to `tests/integration/smoke.sh`, which writes fixed test rows and requires an empty database. Never point it at a live instance.
+Run the integration suite from the repository root. Docker Compose, Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS). Playwright may also require Chromium system libraries on Linux; install them with `npx playwright install-deps chromium` from the browser test directory if needed.
+
+```sh
+bash scripts/integration.sh
+# Run the real Chromium browser scenario too (requires Node.js 20+ and npm).
+WITH_BROWSER=1 bash scripts/integration.sh
+```
+
+The runner builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, generates a one-time test token, and removes only its disposable resources at exit. The regular app and demo can stay running. The app's test guard rejects missing or invalid tokens and databases other than the two dedicated fictional database names; the smoke test also requires an empty database before writing. Do not configure `INTEGRATION_TEST_TOKEN` on a regular installation. Never point any test directly at a live instance.
+
+The CI integration job runs the same packaged application against PostgreSQL 18, using isolated service networks. It checks the following independent risks, without mocks:
+
+| Scenario | Test scope |
+| --- | --- |
+| Migrations and legacy data | Versioned schema upgrades; preserve archived receipts |
+| HTTP workflows | Properties, leases, partial periods, payments, receipts, failed requests and filters |
+| Concurrent requests | Duplicate payment reference, overlapping leases and receipt issuance |
+| Receipt history | Correct charge type from the original due even after a lease edit |
+| Backup/restore | Dump and restore into a fresh isolated database; compare records and archived PDF bytes |
+| Real browser | Lease wizard in Chromium, including mobile viewport, validation, totals and persisted lease |
+| Fictional demo | Relaunch without loss of user edits or archived bytes |
+
+Browser tests are integration tests, not unit tests. Do not include them in the unit coverage percentage. The current application is loopback-only; the origin guard is not an authentication mechanism. Review [backup and recovery](backup-restore.md) before entering real data.
 
 The app's `/livez` and `/readyz` endpoints return status for process and DB readiness, respectively.
 
@@ -143,11 +165,13 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | --- | --- |
 | `src/rent.rs` | Domain model and settlement rules, pure Rust |
 | `src/web.rs` | HTTP handlers, SQLx queries and page rendering |
+| `src/web/tests.rs` | Web unit tests without a live database or server |
 | `src/receipt.rs` | French receipt PDF generation |
 | `src/main.rs` | Configuration, migrations, runtime and router |
+| `src/integration_guard.rs` | Token-protected disposable test verification |
 | `migrations/` | Versioned PostgreSQL schema |
 | `templates/`, `static/` | French user interface |
-| `tests/integration/smoke.sh` | End-to-end test against a fresh database |
+| `tests/integration/` | HTTP, SQL migration, concurrency, restoration and browser scenarios |
 | `.github/workflows/ci.yml` | Independent Rust quality and packaged integration jobs |
 | `rust-toolchain.toml` | Pinned compiler and development tools |
 | `compose*.yml` | Local runtime and development-only override |

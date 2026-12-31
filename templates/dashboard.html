@@ -1,6 +1,6 @@
 <header class="header"><div><h1>Tableau de bord</h1><p class="muted">La situation de votre parc immobilier.</p></div></header>
 <section class="panel tasks" aria-labelledby="tasks-heading"><div class="panel-head"><div><h2 id="tasks-heading">À traiter</h2><p class="muted">Toutes les périodes · actions connues</p></div></div>
-{% if clear %}<div class="empty compact"><strong>Tout est à jour</strong><p>Aucune action connue.</p></div>{% endif %}
+{% if self.all_actions_resolved() %}<div class="empty compact"><strong>Tout est à jour</strong><p>Aucune action connue.</p></div>{% endif %}
 {% if profile.name.is_empty() %}<div class="task-row"><span class="task-symbol" aria-hidden="true">!</span><div><strong>Configurer le bailleur</strong><small>Renseignez les coordonnées pour créer vos biens.</small></div><a class="btn primary" href="/settings">Configurer</a></div>
 {% else if properties.is_empty() %}<div class="task-row"><span class="task-symbol" aria-hidden="true">+</span><div><strong>Ajouter votre premier bien</strong><small>Créez un bien pour commencer.</small></div><a class="btn primary" href="/properties/new">Ajouter un bien</a></div>{% endif %}
 {% if !pending.is_empty() %}<div class="task-row"><span class="task-symbol" aria-hidden="true">!</span><div><strong>Périodes à confirmer</strong><small>{{ pending.len() }} mois incomplet(s) · montants à vérifier</small></div><a class="btn primary" href="/rent#pending">Vérifier</a></div>{% endif %}

@@ -2,51 +2,170 @@
 # Run against a fresh test database only, never on real data.
 set -euo pipefail
 base="${TEST_BASE_URL:?Set a disposable test URL}"
+token="${INTEGRATION_TEST_TOKEN:?Set the disposable stack integration token}"
+db_container="${TEST_DB_CONTAINER:?Set the disposable PostgreSQL container}"
+db_name="${TEST_DB_NAME:?Set the disposable database name}"
+db_user="${TEST_DB_USER:?Set the disposable database user}"
+[[ "$base" =~ ^http://(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$ ]] || { echo 'Refusing a non-loopback test URL.' >&2; exit 1; }
+[[ "$token" =~ ^[0-9a-f]{64}$ ]] || { echo 'A fresh 32-byte hexadecimal integration token is required.' >&2; exit 1; }
+case "$db_name:$db_user" in
+  property_management_test:property_management_test|portfolio_demo:postgres) ;;
+  *) echo 'Refusing an unrecognized test database/user.' >&2; exit 1 ;;
+esac
+
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+lock_name="integration-lock-$$-$RANDOM"
+lock_pid=''
+lock_fd=''
+request() {
+  curl --noproxy '*' --connect-timeout 5 --max-time 30 "$@"
+}
+sql() {
+  docker exec "$db_container" psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 -c "$1"
+}
+release_lock() {
+  if [[ -n "$lock_pid" ]]; then
+    printf 'ROLLBACK;\n\\q\n' >&"$lock_fd"
+    exec {lock_fd}>&-
+    wait "$lock_pid"
+    lock_pid=''
+  fi
+}
+cleanup() {
+  release_lock || true
+  wait || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+# Never mutate until the HTTP server and PostgreSQL independently confirm the
+# disposable test stack and its fresh state. The random token is never logged.
 for _ in $(seq 1 40); do
-  if curl -fsS "$base/readyz" >/dev/null 2>&1; then break; fi
+  if request -fsS "$base/readyz" >/dev/null 2>&1; then break; fi
   sleep 1
 done
-curl -fsS "$base/readyz" >/dev/null
+[[ $(request -fsS -H "X-Integration-Test-Token: $token" "$base/integration-check") == property-management:disposable-empty ]] || {
+  echo 'Refusing to run: the server did not confirm an empty disposable test database.' >&2
+  exit 1
+}
+[[ $(sql 'SELECT current_database()') == "$db_name" ]]
+[[ $(sql 'SELECT NOT (EXISTS (SELECT FROM landlord) OR EXISTS (SELECT FROM properties) OR EXISTS (SELECT FROM leases) OR EXISTS (SELECT FROM rent_dues) OR EXISTS (SELECT FROM payments) OR EXISTS (SELECT FROM receipts) OR EXISTS (SELECT FROM payment_receipts))') == t ]] || {
+  echo 'Refusing to run against a nonempty test database.' >&2
+  exit 1
+}
+[[ $(sql 'SELECT count(*) FROM pg_sequences WHERE schemaname=current_schema() AND last_value IS NOT NULL') == 0 ]] || {
+  echo 'Refusing to run against previously used identity sequences.' >&2
+  exit 1
+}
+[[ $(request -sS -o /dev/null -w '%{http_code}' "$base/integration-check") == 404 ]]
+[[ $(request -sS -o /dev/null -w '%{http_code}' -H 'X-Integration-Test-Token: invalid' "$base/integration-check") == 404 ]]
+
 post() {
   local expected="$1" route="$2" data="$3" actual
-  actual="$(curl -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$data" "$base$route")"
+  actual="$(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$data" "$base$route")"
   if [[ "$actual" != "$expected" ]]; then
     printf 'Expected %s, got %s for %s\n' "$expected" "$actual" "$route" >&2
     cat "$tmp/response" >&2
     exit 1
   fi
 }
+get() {
+  local expected="$1" route="$2" actual
+  actual="$(request -sS -o "$tmp/response" -w '%{http_code}' "$base$route")"
+  if [[ "$actual" != "$expected" ]]; then
+    printf 'Expected %s, got %s for %s\n' "$expected" "$actual" "$route" >&2
+    exit 1
+  fi
+}
+wait_for_sql() {
+  local expected="$1" query="$2"
+  for _ in $(seq 1 100); do
+    if [[ $(sql "$query") == "$expected" ]]; then return 0; fi
+    sleep 0.1
+  done
+  echo 'Timed out waiting for the intended database lock state.' >&2
+  return 1
+}
+# Hold a row lock from a separate session, then launch both real HTTP requests.
+# pg_stat_activity confirms both are queued before release, so these are not
+# merely two fast sequential requests or timing-based sleeps.
+start_lock() {
+  local statement="$1" fifo="$tmp/lock-input"
+  rm -f "$fifo"
+  mkfifo "$fifo"
+  docker exec -i -e PGAPPNAME="$lock_name" "$db_container" psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 <"$fifo" >"$tmp/lock-output" 2>&1 &
+  lock_pid=$!
+  exec {lock_fd}>"$fifo"
+  printf 'BEGIN;\n%s;\n' "$statement" >&"$lock_fd"
+  wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='$lock_name' AND state='idle in transaction' AND query LIKE 'SELECT id FROM % FOR UPDATE%'"
+}
+race() {
+  local lock="$1" first_route="$2" first_data="$3" second_route="$4" second_data="$5" first_pid second_pid
+  start_lock "$lock"
+  request -sS -o "$tmp/race-first-body" -w '%{http_code}' -H "Origin: $base" -d "$first_data" "$base$first_route" >"$tmp/race-first-status" &
+  first_pid=$!
+  request -sS -o "$tmp/race-second-body" -w '%{http_code}' -H "Origin: $base" -d "$second_data" "$base$second_route" >"$tmp/race-second-status" &
+  second_pid=$!
+  wait_for_sql 2 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+  release_lock
+  wait "$first_pid"
+  wait "$second_pid"
+  race_first=$(cat "$tmp/race-first-status")
+  race_second=$(cat "$tmp/race-second-status")
+}
+expect_race_pair() {
+  local expected="$1" actual
+  actual=$(printf '%s\n' "$race_first" "$race_second" | sort | paste -sd ',' -)
+  if [[ "$actual" != "$expected" ]]; then
+    printf 'Expected concurrent HTTP statuses %s; got %s.\n' "$expected" "$actual" >&2
+    return 1
+  fi
+}
+assert_absent() {
+  if grep -Fq "$1" "$2"; then
+    printf 'Unexpected occurrence of %s in %s\n' "$1" "$2" >&2
+    return 1
+  fi
+}
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
+[[ $(request -fsS -H "X-Integration-Test-Token: $token" "$base/integration-check") == property-management:disposable-ready ]]
 post 303 /properties 'id=0&label=Appartement+test&address=1+rue+Exemple&kind=Studio&rooms=1&surface=20&ownership=personal'
 lease='id=0&property_id=1&tenant_name=Locataire+test&tenant_email=&kind=empty&charge_type=flat&due_day=31&deposit=900&rent=900&charges=100'
-post 303 /leases "$lease&start_on=2024-01-15&end_on=2024-03-10"
+lease_period="$lease&start_on=2024-01-15&end_on=2024-03-10"
+race 'SELECT id FROM properties WHERE id=1 FOR UPDATE' /leases "$lease_period" /leases "$lease_period"
+expect_race_pair '303,400'
+[[ $(sql 'SELECT count(*) FROM leases WHERE property_id=1') == 1 ]]
 post 400 /leases "$lease&start_on=2024-02-01&end_on="
 for _ in 1 2; do
-  curl -fsS "$base/rent" > "$tmp/rent"
+  request -fsS "$base/rent" > "$tmp/rent"
   grep -q '29/02/2024' "$tmp/rent"
   [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/rent" | wc -l) -eq 1 ]]
   [[ $(grep -o 'action="/partial"' "$tmp/rent" | wc -l) -eq 2 ]]
 done
-partial='lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50'
+partial='lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50&charge_type=flat'
 post 303 /partial "$partial"
 post 400 /partial "$partial"
-post 303 /partial 'lease_id=1&start=2024-03-01&end=2024-03-10&due_on=2024-03-05&rent=300&charges=20'
-post 400 /partial 'lease_id=1&start=2024-02-01&end=2024-02-29&due_on=2024-02-01&rent=300&charges=20'
-post 303 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
+post 303 /partial 'lease_id=1&start=2024-03-01&end=2024-03-10&due_on=2024-03-05&rent=300&charges=20&charge_type=flat'
+post 400 /partial 'lease_id=1&start=2024-02-01&end=2024-02-29&due_on=2024-02-01&rent=300&charges=20&charge_type=flat'
+first_credit='due_id=1&external_reference=TEST-001&received_on=2025-01-05&amount=900'
+race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /payments "$first_credit" /payments "$first_credit"
+expect_race_pair '303,409'
+[[ $(sql "SELECT count(*) || ':' || sum(amount_cents) FROM payments WHERE due_id=1") == 1:90000 ]]
+[[ $(sql "SELECT count(*) FROM payments WHERE external_reference='TEST-001'") == 1 ]]
 post 400 /receipts/1 ''
-curl -fsS "$base/?month=2026-12" -o "$tmp/partial-dashboard.html"
+request -fsS "$base/?month=2026-12" -o "$tmp/partial-dashboard.html"
 grep -q 'Reçu à générer' "$tmp/partial-dashboard.html"
-curl -fsS "$base/rent/1" -o "$tmp/partial-detail.html"
+request -fsS "$base/rent/1" -o "$tmp/partial-detail.html"
 grep -q 'action="/payment-receipts/1"' "$tmp/partial-detail.html"
-post 303 /payment-receipts/1 ''
-curl -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt.pdf"
+race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /payment-receipts/1 '' /payment-receipts/1 ''
+expect_race_pair '303,303'
+[[ $(sql 'SELECT count(*) FROM payment_receipts WHERE payment_id=1') == 1 ]]
+request -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt.pdf"
 head -c 5 "$tmp/partial-receipt.pdf" | grep -q '^%PDF-'
 post 303 /payment-receipts/1 ''
-curl -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt-duplicate.pdf"
+request -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt-duplicate.pdf"
 cmp "$tmp/partial-receipt.pdf" "$tmp/partial-receipt-duplicate.pdf"
-curl -fsS "$base/" -o "$tmp/partial-dashboard-after.html"
+request -fsS "$base/" -o "$tmp/partial-dashboard-after.html"
 if grep -q 'Reçu à générer' "$tmp/partial-dashboard-after.html"; then
   echo 'Issued partial receipt remains actionable' >&2
   exit 1
@@ -55,7 +174,7 @@ post 409 /payments 'due_id=1&external_reference=TEST-001&received_on=2025-01-05&
 grep -q 'Cette référence de paiement existe déjà' "$tmp/response"
 post 303 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&amount=100'
 # A rejected duplicate can consume an identity value. Read the actual final credit id.
-curl -fsS "$base/rent/1" -o "$tmp/full-detail.html"
+request -fsS "$base/rent/1" -o "$tmp/full-detail.html"
 final_payment_id=$(grep -o 'id="payment-[0-9][0-9]*"' "$tmp/full-detail.html" | tail -n 1 | tr -cd '0-9')
 [[ -n "$final_payment_id" ]]
 post 400 "/payment-receipts/$final_payment_id" ''
@@ -63,16 +182,18 @@ post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=&phone
 post 400 /receipts/1 ''
 grep -q 'avant de générer la quittance' "$tmp/response"
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
-post 303 /receipts/1 ''
-curl -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
+race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /receipts/1 '' /receipts/1 ''
+expect_race_pair '303,303'
+[[ $(sql 'SELECT count(*) FROM receipts WHERE due_id=1') == 1 ]]
+request -fsS "$base/receipts/1" -o "$tmp/receipt.pdf"
 head -c 5 "$tmp/receipt.pdf" | grep -q '^%PDF-'
 post 303 /leases "id=1&property_id=1&tenant_name=Locataire+modifie&tenant_email=&kind=furnished&charge_type=provisions&due_day=1&deposit=900&rent=1000&charges=99&start_on=2024-01-15&end_on=2024-03-10"
 post 303 /settings "name=Autre+nom&address=3+rue+Fictive&receipt_city=Autre+ville&phone=&email="
 post 303 /receipts/1 ''
-curl -fsS "$base/receipts/1" -o "$tmp/receipt2.pdf"
+request -fsS "$base/receipts/1" -o "$tmp/receipt2.pdf"
 cmp "$tmp/receipt.pdf" "$tmp/receipt2.pdf"
 post 303 /payment-receipts/1 ''
-curl -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt-after-full.pdf"
+request -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt-after-full.pdf"
 cmp "$tmp/partial-receipt.pdf" "$tmp/partial-receipt-after-full.pdf"
 post 400 "/payment-receipts/$final_payment_id" ''
 post 404 /payment-receipts/999999 ''
@@ -80,8 +201,8 @@ post 404 /payment-receipts/999999 ''
 post 409 /payments 'due_id=1&external_reference=TEST-002&received_on=2025-01-06&amount=100'
 post 400 /payments 'due_id=1&external_reference=TEST-003&received_on=2025-01-07&amount=10'
 post 404 /dues 'lease_id=1&period_start=2025-01-10&period_end=2025-01-25&due_on=2025-01-15&rent=100&charges=0'
-[[ "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://untrusted.example' -d 'label=untrusted' "$base/properties")" == 403 ]]
-curl -fsS "$base/documents" -o "$tmp/documents.html"
+[[ "$(request -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://untrusted.example' -d 'label=untrusted' "$base/properties")" == 403 ]]
+request -fsS "$base/documents" -o "$tmp/documents.html"
 grep -q 'Appartement test' "$tmp/documents.html"
 grep -q 'Télécharger PDF' "$tmp/documents.html"
 # Archived document listing must identify the original printed recipient,
@@ -96,14 +217,14 @@ grep -q 'Reçus de paiement partiel' "$tmp/documents.html"
 grep -q 'Remplacé par la quittance' "$tmp/documents.html"
 grep -q '/payment-receipts/1' "$tmp/documents.html"
 # Navigation and real server-side filtering after the same persisted lifecycle.
-curl -fsS "$base/?month=2024-02" -o "$tmp/dashboard.html"
+request -fsS "$base/?month=2024-02" -o "$tmp/dashboard.html"
 grep -q 'Février 2024' "$tmp/dashboard.html"
 grep -q 'id="tasks-heading"' "$tmp/dashboard.html"
 grep -q '/rent?month=2024-02&amp;filter=received' "$tmp/dashboard.html"
-curl -fsS "$base/rent?month=2024-02&filter=paid" -o "$tmp/filtered.html"
+request -fsS "$base/rent?month=2024-02&filter=paid" -o "$tmp/filtered.html"
 [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/filtered.html" | wc -l) -eq 1 ]]
 grep -q 'Quittance PDF' "$tmp/filtered.html"
-curl -fsS "$base/rent/1" -o "$tmp/detail.html"
+request -fsS "$base/rent/1" -o "$tmp/detail.html"
 grep -q 'TEST-001' "$tmp/detail.html"
 grep -q 'TEST-002' "$tmp/detail.html"
 grep -q 'Envoi non suivi' "$tmp/detail.html"
@@ -111,10 +232,125 @@ if grep -q 'action="/payments"' "$tmp/detail.html"; then
   echo 'Payment form shown on a settled due' >&2
   exit 1
 fi
-curl -fsS "$base/properties?filter=vacant" -o "$tmp/properties.html"
+request -fsS "$base/properties?filter=vacant" -o "$tmp/properties.html"
 grep -q 'Appartement test' "$tmp/properties.html"
-curl -fsS "$base/properties/1/overview" -o "$tmp/property.html"
+request -fsS "$base/properties/1/overview" -o "$tmp/property.html"
 grep -q 'Appartement test' "$tmp/property.html"
-curl -fsS "$base/settings?saved" -o "$tmp/settings.html"
+request -fsS "$base/settings?saved" -o "$tmp/settings.html"
 grep -q 'Coordonnées enregistrées' "$tmp/settings.html"
-echo 'End-to-end flow passed: property, lease, rent due, payments, idempotent receipt, origin validation and navigation filters.'
+# Exercise isolation using a second populated property and newly created dues.
+post 303 /properties 'id=0&label=Cross-property+control&address=2+rue+Exemple&kind=Studio&rooms=1&surface=30&ownership=personal'
+other_id=$(sql "SELECT id FROM properties WHERE label='Cross-property control'")
+[[ "$other_id" =~ ^[1-9][0-9]*$ ]]
+other_lease="id=0&property_id=$other_id&tenant_name=Second+tenant&tenant_email=&kind=empty&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100&start_on=2024-01-01&end_on=2024-02-29"
+post 303 /leases "$other_lease"
+jan=$(sql "SELECT id FROM rent_ledger WHERE property_id=$other_id AND period_start='2024-01-01'")
+feb=$(sql "SELECT id FROM rent_ledger WHERE property_id=$other_id AND period_start='2024-02-01'")
+[[ "$jan" =~ ^[1-9][0-9]*$ && "$feb" =~ ^[1-9][0-9]*$ ]]
+post 303 /payments "due_id=$jan&external_reference=TEST-RACE-JAN-1&received_on=2024-01-05&amount=600"
+# Whether issuance or the last credit wins the lock, the accounting result
+# must settle exactly and any generated PDF must be tied to that full payment.
+race "SELECT id FROM rent_dues WHERE id=$jan FOR UPDATE" /payments "due_id=$jan&external_reference=TEST-RACE-JAN-2&received_on=2024-01-06&amount=400" "/receipts/$jan" ''
+[[ "$race_first" == 303 && ( "$race_second" == 303 || "$race_second" == 400 ) ]]
+[[ $(sql "SELECT count(*) || ':' || sum(amount_cents) FROM payments WHERE due_id=$jan") == 2:100000 ]]
+if [[ "$race_second" == 303 ]]; then
+  [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$jan") == 1 ]]
+else
+  [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$jan") == 0 ]]
+fi
+post 303 "/receipts/$jan" ''
+[[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$jan") == 1 ]]
+request -fsS "$base/receipts/$jan" -o "$tmp/jan.pdf"
+post 303 "/receipts/$jan" ''
+request -fsS "$base/receipts/$jan" -o "$tmp/jan-retry.pdf"
+cmp "$tmp/jan.pdf" "$tmp/jan-retry.pdf"
+
+# On a settled due, a racing excess payment cannot coexist with an issued
+# receipt. The first request may win either way, but only one can succeed.
+post 303 /payments "due_id=$feb&external_reference=TEST-RACE-FEB-1&received_on=2024-02-05&amount=1000"
+race "SELECT id FROM rent_dues WHERE id=$feb FOR UPDATE" "/receipts/$feb" '' /payments "due_id=$feb&external_reference=TEST-RACE-FEB-2&received_on=2024-02-06&amount=10"
+expect_race_pair '303,400'
+if [[ "$race_first" == 303 ]]; then
+  [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$feb") == 1 ]]
+  [[ $(sql "SELECT count(*) || ':' || sum(amount_cents) FROM payments WHERE due_id=$feb") == 1:100000 ]]
+  request -fsS "$base/receipts/$feb" -o "$tmp/feb.pdf"
+  post 303 "/receipts/$feb" ''
+  request -fsS "$base/receipts/$feb" -o "$tmp/feb-retry.pdf"
+  cmp "$tmp/feb.pdf" "$tmp/feb-retry.pdf"
+else
+  [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$feb") == 0 ]]
+  [[ $(sql "SELECT count(*) || ':' || sum(amount_cents) FROM payments WHERE due_id=$feb") == 2:101000 ]]
+  get 404 "/receipts/$feb"
+fi
+
+request -fsS "$base/properties/1/rent?month=2024-02" -o "$tmp/first-rent.html"
+grep -Fq 'id="due-1"' "$tmp/first-rent.html"
+assert_absent "id=\"due-$feb\"" "$tmp/first-rent.html"
+assert_absent 'Cross-property control' "$tmp/first-rent.html"
+request -fsS "$base/properties/$other_id/rent?month=2024-02" -o "$tmp/second-rent.html"
+grep -Fq "id=\"due-$feb\"" "$tmp/second-rent.html"
+assert_absent 'id="due-1"' "$tmp/second-rent.html"
+assert_absent 'Appartement test' "$tmp/second-rent.html"
+request -fsS "$base/properties/1/documents" -o "$tmp/first-documents.html"
+grep -Fq 'href="/receipts/1"' "$tmp/first-documents.html"
+grep -Fq 'href="/payment-receipts/1"' "$tmp/first-documents.html"
+assert_absent "href=\"/receipts/$jan\"" "$tmp/first-documents.html"
+request -fsS "$base/properties/$other_id/documents" -o "$tmp/second-documents.html"
+grep -Fq "href=\"/receipts/$jan\"" "$tmp/second-documents.html"
+assert_absent 'href="/receipts/1"' "$tmp/second-documents.html"
+assert_absent 'href="/payment-receipts/1"' "$tmp/second-documents.html"
+request -fsS "$base/properties/$other_id/leases" -o "$tmp/second-leases.html"
+grep -Fq 'Second tenant' "$tmp/second-leases.html"
+assert_absent 'Locataire modifie' "$tmp/second-leases.html"
+other_lease_id=$(sql "SELECT id FROM leases WHERE property_id=$other_id AND start_on='2024-01-01'")
+get 404 "/properties/1/lease?edit=$other_lease_id"
+this_month=$(sql "SELECT date_trunc('month',current_date)::date")
+post 303 /leases "id=0&property_id=$other_id&tenant_name=Current+tenant&tenant_email=&kind=empty&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100&start_on=$this_month&end_on="
+request -fsS "$base/properties?filter=occupied" -o "$tmp/occupied.html"
+grep -Fq 'Cross-property control' "$tmp/occupied.html"
+assert_absent 'Appartement test' "$tmp/occupied.html"
+request -fsS "$base/properties?filter=vacant" -o "$tmp/vacant.html"
+grep -Fq 'Appartement test' "$tmp/vacant.html"
+assert_absent 'Cross-property control' "$tmp/vacant.html"
+
+# Invalid requests and origin/host checks must not change any business rows.
+fingerprint() {
+  sql "SELECT md5(concat_ws('|',
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY singleton)::text FROM landlord t),
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY id)::text FROM properties t),
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY id)::text FROM leases t),
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY id)::text FROM rent_dues t),
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY id)::text FROM payments t),
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY due_id)::text FROM receipts t),
+    (SELECT jsonb_agg(to_jsonb(t) ORDER BY payment_id)::text FROM payment_receipts t)))"
+}
+before=$(fingerprint)
+future=$(sql 'SELECT current_date+1')
+post 400 /settings 'name=&address=Ignored&receipt_city=Ignored&phone=&email='
+post 400 /properties 'id=0&label=&address=Ignored&kind=Studio&rooms=1&surface=20&ownership=personal'
+post 400 /leases "$lease&start_on=2024-03-10&end_on=2024-03-01"
+post 400 /partial 'lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=0&charges=0&charge_type=flat'
+post 400 /payments "due_id=$jan&external_reference=TEST-FUTURE&received_on=$future&amount=20"
+post 400 /payments "due_id=$jan&external_reference=TEST-NEGATIVE&received_on=2024-01-05&amount=-20"
+post 404 /payments 'due_id=999999&external_reference=TEST-NOT-FOUND&received_on=2024-01-05&amount=20'
+post 404 /receipts/999999 ''
+get 404 /properties/999999/overview
+get 404 /properties/1/not-a-section
+get 404 /rent/999999
+get 404 /receipts/999999
+get 404 /payment-receipts/999999
+get 400 '/rent?month=2024-13'
+[[ $(request -sS -o /dev/null -w '%{http_code}' -H 'Host: untrusted.example' "$base/") == 403 ]]
+[[ $(request -sS -o /dev/null -w '%{http_code}' -d 'name=Ignored&address=Ignored&receipt_city=Ignored&phone=&email=' "$base/settings") == 403 ]]
+[[ $(request -sS -o /dev/null -w '%{http_code}' -H 'Origin: https://untrusted.example' -d 'name=Ignored&address=Ignored&receipt_city=Ignored&phone=&email=' "$base/settings") == 403 ]]
+[[ $(fingerprint) == "$before" ]]
+
+get 200 /livez
+get 200 /readyz
+request -fsS -D "$tmp/pdf-headers" "$base/receipts/1" -o "$tmp/original-pdf.pdf"
+cmp "$tmp/receipt.pdf" "$tmp/original-pdf.pdf"
+for header in 'content-type: application/pdf' 'content-disposition: attachment; filename=quittance-1.pdf' 'cache-control: no-store' 'x-content-type-options: nosniff' 'x-frame-options: DENY' 'content-security-policy:'; do
+  grep -Fiq "$header" "$tmp/pdf-headers"
+done
+[[ $(request -fsS -H "X-Integration-Test-Token: $token" "$base/integration-check") == property-management:disposable-ready ]]
+echo 'End-to-end flow passed: isolated data, concurrent writes, exact settlement, immutable PDFs, origin and host validation, scoped navigation, and rejected writes.'
