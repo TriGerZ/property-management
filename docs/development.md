@@ -122,7 +122,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
-Run `bash scripts/integration.sh` for the HTTP/PostgreSQL test. It builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, then removes the test stack. The regular app and demo can stay running. Windows developers can use Git Bash or WSL with Docker integration. CI starts the exact built application image in an isolated PostgreSQL 18 service network, then supplies its disposable URL directly to `scripts/smoke-test.sh`, which writes fixed test rows and requires an empty database. Never point it at a live instance.
+Run `bash scripts/integration.sh` for the HTTP/PostgreSQL test. It builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, then removes the test stack. The regular app and demo can stay running. Windows developers can use Git Bash or WSL with Docker integration. CI first runs the migration upgrade test (`scripts/test-upgrade.sql`), then starts the exact built application image in an isolated PostgreSQL 18 service network, then supplies its disposable URL directly to `scripts/smoke-test.sh`, which writes fixed test rows and requires an empty database. Never point it at a live instance.
 
 The app's `/livez` and `/readyz` endpoints return status for process and DB readiness, respectively.
 
