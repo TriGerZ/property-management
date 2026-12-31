@@ -98,7 +98,16 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
 
   // This lease covers exactly May 2024: €901.10 rent + €90.95 charges.
   const reference = "TEST-MOBILE-" + "REFERENCE".repeat(8);
-  await payment(page, "400,00", reference, "2024-05-05");
+  await payment(page, "420,00", reference, "2024-05-05");
+  await page.locator(".correction summary").click();
+  await checkReflow(page, "expanded correction controls");
+  await checkAccessibility(page, "payment correction");
+  const correction = page.locator(".correction form").filter({ hasText: "Montant corrigé" });
+  await correction.getByLabel("Montant corrigé").fill("400,00");
+  await correction.getByLabel("Motif et justificatif").fill("Vérification du relevé fictif");
+  await correction.getByRole("button", { name: "Enregistrer la correction" }).click();
+  await page.getByRole("heading", { name: "Historique des corrections" }).waitFor();
+  await page.getByText("400,00 €", { exact: true }).first().waitFor();
   const history = page.locator("#payment-history");
   await history.getByText("Reçu à générer", { exact: true }).waitFor();
   assert.equal(await page.locator("#receipt-action").count(), 0, "A partial payment is not a rent receipt");

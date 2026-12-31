@@ -16,7 +16,8 @@ INSERT INTO receipts(due_id,issued_on,pdf) VALUES(1,'2024-01-15','archived');
 -- Simulate an existing lease whose charge mode is now known, but may have changed.
 UPDATE leases SET charge_type='provisions';
 \i migrations/0006_due_charge_type.sql
-\i migrations/0007_lease_reviews.sql
+\i migrations/0007_ledger_history.sql
+\i migrations/0008_lease_reviews.sql
 DO $$
 BEGIN
  ASSERT NOT EXISTS (SELECT FROM pending_periods);
@@ -28,7 +29,9 @@ BEGIN
  ASSERT EXISTS (SELECT FROM properties WHERE NOT use_profile AND landlord_name='Owner' AND landlord_address='');
  ASSERT EXISTS (SELECT FROM leases WHERE tenant_postal_address='');
  UPDATE leases SET due_day=4;
- ASSERT (SELECT count(*) FROM pending_periods)=1;
+ ASSERT (SELECT count(*) FROM pending_periods)=2;
+ ASSERT EXISTS (SELECT FROM pending_periods WHERE period_start='2024-02-15' AND period_end='2024-02-29' AND partial);
+ ASSERT NOT EXISTS (SELECT FROM rent_dues WHERE identity_confirmed);
  ASSERT EXISTS (SELECT FROM pending_periods WHERE period_start='2024-03-01' AND partial);
  -- Exercise payment ordering when a bank credit is recorded late and two
  -- credits arrive the same day. The last credit settles exactly.

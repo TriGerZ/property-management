@@ -174,7 +174,7 @@
                 <label>Bailleur sur les quittances
                   <select name="use_profile">
                     <option value="true" {% if p.id==0 || p.use_profile %}selected{% endif %}>Coordonnées des paramètres</option>
-                    <option value="false" {% if p.id>0 && !p.use_profile %}selected{% endif %}>Bailleur propre à ce bien (SCI, autre propriétaire)</option>
+                    <option value="false" {% if p.id>0 && !p.use_profile %}selected{% endif %}>Bailleur propre à ce bien (obligatoire pour une SCI)</option>
                   </select>
                 </label>
                 <label>Nom ou raison sociale du bailleur spécifique<input name="landlord_name" maxlength="200" value="{{ p.landlord_name }}"></label>
