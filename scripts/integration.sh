@@ -1,31 +1,82 @@
 #!/usr/bin/env bash
-# Each run owns its temporary PostgreSQL instance and a random loopback port.
+# Execute independent suites against a single locally built or loaded image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-project="portfolio-test-$$-$RANDOM"
-stack=(docker compose -p "$project" -f compose.demo.yml)
-cleanup() {
-  "${stack[@]}" down --remove-orphans --timeout 1
-}
-trap cleanup EXIT
+build=true
+if [[ ${1:-} == --no-build ]]; then
+  build=false
+  shift
+fi
+suite=${1:-backend}
+if [[ ${WITH_BROWSER:-0} == 1 && $# == 0 ]]; then
+  suite=all
+fi
+case "$suite" in
+  backend|browser|all) ;;
+  *) echo "Usage: $0 [--no-build] [backend|browser|all]" >&2; exit 2 ;;
+esac
+[[ $# -le 1 ]] || exit 2
+if "$build"; then
+  docker build -t property-management:ci .
+fi
+docker image inspect property-management:ci >/dev/null
 
-export INTEGRATION_TEST_TOKEN
-INTEGRATION_TEST_TOKEN=$(openssl rand -hex 32)
-"${stack[@]}" build demo
-container=$("${stack[@]}" run -d -e INTEGRATION_TEST_TOKEN -p 127.0.0.1::8080 demo)
-port=$(docker port "$container" 8080/tcp)
-"${stack[@]}" cp migrations demo-db:/tmp/migrations
-"${stack[@]}" exec -T -w /tmp demo-db psql -v ON_ERROR_STOP=1 -U postgres -d portfolio_demo < tests/integration/upgrade.sql
-export TEST_BASE_URL="http://$port" TEST_DB_NAME=portfolio_demo TEST_DB_USER=postgres TEST_APP_IMAGE=property-management:demo
-export TEST_DB_CONTAINER
-TEST_DB_CONTAINER=$("${stack[@]}" ps -q demo-db)
-bash tests/integration/smoke.sh
-bash tests/integration/charge-history.sh
-bash tests/integration/backup-restore.sh
-if [[ ${WITH_BROWSER:-0} == 1 ]]; then
-  npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
-  (cd tests/integration/browser && npx --no-install playwright install chromium)
-  node tests/integration/browser/browser.mjs
+# A separate temporary project and token for each suite, including local runs.
+run_suite() (
+  local selected="$1" project="portfolio-test-$$-$RANDOM"
+  local stack=(docker compose -p "$project" -f compose.test.yml)
+  trap 'status=$?
+    if (( status != 0 )); then "${stack[@]}" logs >&2 || true; fi
+    "${stack[@]}" down --remove-orphans --timeout 1' EXIT
+  export INTEGRATION_TEST_TOKEN
+  INTEGRATION_TEST_TOKEN=$(openssl rand -hex 32)
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then echo "::add-mask::$INTEGRATION_TEST_TOKEN"; fi
+  "${stack[@]}" up -d --no-build test-db
+  export TEST_DB_CONTAINER TEST_DB_NAME=property_management_test TEST_DB_USER=property_management_test TEST_APP_IMAGE=property-management:ci
+  TEST_DB_CONTAINER=$("${stack[@]}" ps -q test-db)
+  # Run migration test against a separate rollback-only schema before app startup.
+  if [[ "$selected" == backend ]]; then
+    "${stack[@]}" cp migrations test-db:/tmp/migrations
+    for _ in {1..40}; do
+      if "${stack[@]}" exec -T test-db pg_isready -h 127.0.0.1 >/dev/null 2>&1; then break; fi
+      sleep 1
+    done
+    "${stack[@]}" exec -T -w /tmp test-db psql -h 127.0.0.1 -v ON_ERROR_STOP=1 < tests/integration/upgrade.sql
+  fi
+  "${stack[@]}" up -d --no-build app
+  export TEST_BASE_URL
+  TEST_BASE_URL="http://$("${stack[@]}" port app 8080)"
+  [[ "$TEST_BASE_URL" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+  if [[ "$selected" == backend ]]; then
+    echo '=== Backend HTTP and concurrent PostgreSQL operations ==='
+    bash tests/integration/smoke.sh
+    if grep -Fq '23505' <<< "$("${stack[@]}" logs app 2>&1)"; then
+      echo 'Unexpected unique-constraint error in the application log.' >&2
+      exit 1
+    fi
+    echo '=== Historical charge snapshot ==='
+    bash tests/integration/charge-history.sh
+    echo '=== Backup and restore ==='
+    bash tests/integration/backup-restore.sh
+  else
+    echo '=== Browser and accessibility ==='
+    for _ in {1..60}; do
+      if curl --noproxy '*' -fsS --max-time 2 "$TEST_BASE_URL/readyz" >/dev/null 2>&1; then break; fi
+      sleep 1
+    done
+    node tests/integration/browser/browser.mjs
+  fi
+)
+if [[ "$suite" == backend || "$suite" == all ]]; then
+  run_suite backend
+fi
+if [[ "$suite" == browser || "$suite" == all ]]; then
+  if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+    npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
+    (cd tests/integration/browser && npx --no-install playwright install chromium)
+  fi
+  run_suite browser
+  bash tests/integration/demo-lifecycle.sh
 else
   echo 'Browser tests skipped locally. Run WITH_BROWSER=1 bash scripts/integration.sh to enable them.'
 fi

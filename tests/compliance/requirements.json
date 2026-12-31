@@ -1,0 +1,93 @@
+{
+  "scope": "Ordinary residential rent documents in metropolitan France; not a legal compliance certificate.",
+  "reviewed_on": "2026-12-31",
+  "requirements": [
+    {
+      "id": "LEGAL-RECEIPT-001",
+      "requirement": "Only exact rent and charges settlement permits issuance of a full receipt; a partial payment must not produce it.",
+      "source": "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000028806698/",
+      "status": "tested",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/rent.rs",
+          "anchor": "fn no_receipt_for_unpaid_or_partial()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/tests.rs",
+          "anchor": "fn receipt_adapter_requires_exact_payment_and_known_payment_date()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "post 400 /receipts/1"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-RECEIPT-002",
+      "requirement": "A partial credit has its own receipt documenting the actual amount received, not a full receipt.",
+      "source": "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000028806698/",
+      "status": "tested",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/receipt.rs",
+          "anchor": "fn partial_receipt_is_not_a_full_rent_receipt()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/charge-history.sh",
+          "anchor": "Ce versement reçu : 200,00 €"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-RECEIPT-003",
+      "requirement": "The PDF distinguishes rent from charges and includes the landlord, tenant, rental period and received amount.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/R54103",
+      "status": "tested",
+      "evidence": [
+        {
+          "suite": "unit",
+          "file": "src/receipt.rs",
+          "anchor": "fn creates_pdf_with_official_model_fields()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/tests.rs",
+          "anchor": "fn receipt_adapter_generates_both_document_types_and_reports_invalid_identity()"
+        }
+      ]
+    },
+    {
+      "id": "LEGAL-RECEIPT-004",
+      "requirement": "Record the tenant's request and consent to electronic delivery, then provide the requested receipt free of charge.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F2066",
+      "status": "not-implemented",
+      "evidence": []
+    },
+    {
+      "id": "LEGAL-LEASE-001",
+      "requirement": "Validate charge method according to the actual legal lease regime.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F947",
+      "status": "not-implemented",
+      "evidence": []
+    },
+    {
+      "id": "LEGAL-LEASE-002",
+      "requirement": "Validate security-deposit caps according to the legal lease regime and payment schedule.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F31269",
+      "status": "not-implemented",
+      "evidence": []
+    },
+    {
+      "id": "LEGAL-DIAGNOSTIC-001",
+      "requirement": "Track applicable diagnostic documents and date-dependent decency and energy eligibility before new letting.",
+      "source": "https://www.service-public.gouv.fr/particuliers/vosdroits/F2042",
+      "status": "not-implemented",
+      "evidence": []
+    }
+  ]
+}

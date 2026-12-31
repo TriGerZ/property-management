@@ -59,4 +59,4 @@ cargo test --locked --lib --bins
 bash scripts/integration.sh
 ```
 
-Unit tests and integration tests run in independent CI jobs. The unit job also publishes a free local LLVM coverage report; see the [developer guide](docs/development.md). See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, automated backups and restricted access; keep Helm and Argo CD out of the MVP until required.
+Static checks, unit coverage, an immutable image build, backend/recovery and browser/accessibility run in separate CI jobs with a strict final gate. The unit job publishes an LLVM coverage artifact. See the [developer guide](docs/development.md) and [compliance checks](docs/compliance-checks.md). See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, automated backups and restricted access; keep Helm and Argo CD out of the MVP until required.

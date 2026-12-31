@@ -2,12 +2,15 @@
 # Verify the disposable seeded demo through its HTTP and PostgreSQL entry points.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-stack=(docker compose -p portfolio-demo -f compose.demo.yml)
-base=http://127.0.0.1:8082
+base="${TEST_BASE_URL:?Set disposable demo URL}"
+token="${INTEGRATION_TEST_TOKEN:?Set disposable demo token}"
+db_container="${TEST_DB_CONTAINER:?Set disposable demo database container}"
+[[ "$base" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+[[ "$(curl --noproxy '*' -fsS --max-time 10 -H "X-Integration-Test-Token: $token" "$base/integration-check")" == property-management:disposable-ready ]]
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 sql() {
-  "${stack[@]}" exec -T demo-db psql -X -qAt -U postgres -d portfolio_demo -v ON_ERROR_STOP=1 -c "$1"
+  docker exec "$db_container" psql -X -qAt -U postgres -d portfolio_demo -v ON_ERROR_STOP=1 -c "$1"
 }
 [[ $(sql 'SELECT current_database()') == portfolio_demo ]]
 [[ $(sql 'SELECT count(*) FROM properties') == 6 ]]
@@ -28,31 +31,31 @@ sql() {
 [[ $(sql 'SELECT count(*) FROM payment_receipt_ledger WHERE receipt_eligible AND NOT receipt_issued AND NOT final_receipt_issued') == 1 ]]
 
 
-curl -fsS "$base/" -o "$tmp/dashboard"
+curl --noproxy '*' -fsS --max-time 30 "$base/" -o "$tmp/dashboard"
 grep -q 'Démonstration · données fictives' "$tmp/dashboard"
 grep -q 'Quittance à générer' "$tmp/dashboard"
 grep -q 'Reçu à générer' "$tmp/dashboard"
 grep -q 'Périodes à confirmer' "$tmp/dashboard"
 grep -q 'Trop-perçu' "$tmp/dashboard"
-curl -fsS "$base/properties?filter=vacant" -o "$tmp/vacant"
+curl --noproxy '*' -fsS --max-time 30 "$base/properties?filter=vacant" -o "$tmp/vacant"
 grep -q 'Le Belvédère' "$tmp/vacant"
-curl -fsS "$base/rent?filter=partial" -o "$tmp/partial"
+curl --noproxy '*' -fsS --max-time 30 "$base/rent?filter=partial" -o "$tmp/partial"
 grep -q 'Maison Azur' "$tmp/partial"
-curl -fsS "$base/documents" -o "$tmp/documents"
+curl --noproxy '*' -fsS --max-time 30 "$base/documents" -o "$tmp/documents"
 grep -q 'Télécharger PDF' "$tmp/documents"
 grep -q 'Reçus de paiement partiel' "$tmp/documents"
 grep -q 'Remplacé par la quittance' "$tmp/documents"
 
 id=$(sql "SELECT id FROM properties WHERE label='Les Amandiers'")
-curl -fsS "$base/properties/$id/leases" -o "$tmp/leases"
+curl --noproxy '*' -fsS --max-time 30 "$base/properties/$id/leases" -o "$tmp/leases"
 grep -q 'Émilie Aurore' "$tmp/leases"
 grep -q 'Alix Mirage' "$tmp/leases"
 grep -q 'Terminé' "$tmp/leases"
 id=$(sql 'SELECT due_id FROM receipts ORDER BY due_id LIMIT 1')
-curl -fsS "$base/receipts/$id" -o "$tmp/receipt.pdf"
+curl --noproxy '*' -fsS --max-time 30 "$base/receipts/$id" -o "$tmp/receipt.pdf"
 [[ $(head -c 5 "$tmp/receipt.pdf") == '%PDF-' ]]
 id=$(sql 'SELECT payment_id FROM payment_receipts ORDER BY payment_id LIMIT 1')
-curl -fsS "$base/payment-receipts/$id" -o "$tmp/partial-receipt.pdf"
+curl --noproxy '*' -fsS --max-time 30 "$base/payment-receipts/$id" -o "$tmp/partial-receipt.pdf"
 [[ $(head -c 5 "$tmp/partial-receipt.pdf") == '%PDF-' ]]
 
 

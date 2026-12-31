@@ -1,0 +1,32 @@
+# Disposable test stack; always started with a unique project by scripts/integration.sh.
+services:
+  test-db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: property_management_test
+      POSTGRES_USER: property_management_test
+      POSTGRES_PASSWORD: local_ci_only
+      PGUSER: property_management_test
+      PGDATABASE: property_management_test
+      PGPASSWORD: local_ci_only
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+      TZ: Europe/Paris
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1"]
+      interval: 2s
+      retries: 20
+  app:
+    image: property-management:ci
+    pull_policy: never
+    environment:
+      DATABASE_URL: postgresql://property_management_test:local_ci_only@test-db:5432/property_management_test
+      BIND_ADDR: 0.0.0.0:8080
+      INTEGRATION_TEST_TOKEN: ${INTEGRATION_TEST_TOKEN:?Set the disposable integration token}
+      TZ: Europe/Paris
+    ports:
+      - "127.0.0.1::8080"
+    depends_on:
+      test-db:
+        condition: service_healthy

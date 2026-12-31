@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "playwright": "1.66.1"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }
