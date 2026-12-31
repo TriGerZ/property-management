@@ -153,6 +153,7 @@ def collect(messages, root, registry, sysroot, destination):
     (destination / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8")
     size = sum(path.stat().st_size for path in files)
     print(f"Packaged {len(files)} original notice/inventory files ({size} bytes) for {len(rows) - 1} Cargo packages")
+    print("Rust library notices: " + ", ".join(str(item.relative_to(destination)) for item in files if item.is_relative_to(destination / "rust-toolchain")))
     for path in sorted(files, key=lambda item: item.stat().st_size, reverse=True)[:5]:
         print(f"  {path.stat().st_size:>10} bytes  {path.relative_to(destination)}")
 

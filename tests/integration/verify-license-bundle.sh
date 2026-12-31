@@ -18,8 +18,11 @@ tail -n +2 rust-packages.tsv | while IFS="$(printf '\t')" read -r name version _
   test "$count" = "$(find "$dir" -type f | wc -l | tr -d ' ')"
 done
 test "$(tail -n +2 rust-packages.tsv | wc -l | tr -d ' ')" = "$(find rust-crates -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
-test -s rust-toolchain/COPYRIGHT-library.html
-test -n "$(find rust-toolchain -type f -iname 'license*' -size +0c -print -quit)"
+test -s rust-toolchain/COPYRIGHT-library.html || { echo 'Missing Rust standard-library copyright report.' >&2; exit 1; }
+# The Rust distribution may name license documents by their SPDX identifier
+# under LICENSES/ or use COPYING, rather than a LICENSE-prefixed basename.
+test -n "$(find rust-toolchain -type f -size +0c \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' -o -iname 'unlicense*' -o -ipath '*/licenses/*' \) -print -quit)" ||
+  { echo 'Missing Rust standard-library license document.' >&2; exit 1; }
 
 # Reject missing, duplicated or unsafe entries before checking every hash.
 awk '
