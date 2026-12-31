@@ -633,7 +633,7 @@ grep -Fq 'sur papier' "$tmp/response"
 assert_absent "action=\"/payment-receipts/$part/delivery\"" "$tmp/response"
 assert_absent 'id="payment-form"' "$tmp/response"
 get 200 "/rent?month=&filter=reconciliation"
-grep -Eq "href=\"/rent/$src[?][^\"]*#reconciliation\"" "$tmp/response"
+grep -Eq "href=\"/rent/${src}[?][^\"]*#reconciliation\"" "$tmp/response"
 post 400 "/rent/$src/reconciliation" 'resolved_on=9999-12-31&note=Future'
 post 400 "/rent/$src/reconciliation" 'resolved_on=2024-02-11&note=Before+keys'
 grep -Fq 'id="form-error"' "$tmp/response"
