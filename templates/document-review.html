@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Correction du document · {{ doc.label }}</title><link rel="stylesheet" href="/style.css"></head>
+<title>Correction du document · {{ doc.label }}</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body><a class="skip-link" href="#main">Aller au contenu principal</a>
 <main id="main" class="lease-review" tabindex="-1">
 <nav class="review-nav" aria-label="Navigation principale"><a href="/">Accueil</a><a href="/properties">Biens</a><a href="/rent">Loyers</a><a href="/documents">Documents</a><a href="/settings">Paramètres</a></nav>
@@ -10,14 +10,14 @@
 <section class="panel"><h2>Document original</h2>
 <p>Période du {{ doc.period_start.format("%d/%m/%Y") }} au {{ doc.period_end.format("%d/%m/%Y") }} · généré le {{ doc.issued_on.format("%d/%m/%Y") }}.</p>
 <p>{{ self.current_delivery() }}</p>
-{% if rectification=="rectification_open" %}<p class="callout warning">Rectification à effectuer hors application. Ne transmettez pas cet original en tant que document rectifié.</p>{% else if rectification=="rectification_resolved" %}<p class="callout success">Rectification extérieure déclarée. Le document ci-dessous est toujours l’original ; retrouvez le document rectificatif via le justificatif enregistré dans l’historique.</p>{% endif %}
+{% if rectification=="rectification_open" %}<p class="callout warning">Rectification à effectuer hors application. Ne transmettez pas cet original en tant que document rectifié.</p>{% else if rectification=="rectification_resolved" %}<p class="callout success">Rectification extérieure déclarée. Le document ci-dessous est toujours l’original ; retrouvez le rectificatif via le justificatif enregistré ou son PDF archivé.</p>{% endif %}
 <a class="btn" href="{{ self.download_path() }}">Télécharger le PDF original</a>
 </section>
 {% if doc.blocked %}<p class="callout warning">Suivi suspendu pour ce décompte historique. Les déclarations sont conservées en lecture seule ; rapprochez les justificatifs hors application.</p>
 {% else %}
-{% if rectification.is_empty() && !doc.version.is_empty() %}
+
 <section class="panel form-panel"><h2>Corriger la déclaration de remise</h2>
-<p>Renseignez uniquement ce qui s’est réellement passé. Si la remise précédemment enregistrée n’a pas eu lieu, choisissez « Non déclarée » et laissez la date vide. La déclaration précédente reste dans l’historique. Aucun envoi ni changement de PDF.</p>
+<p>Renseignez uniquement ce qui s’est réellement passé. Si la remise précédemment enregistrée n’a pas eu lieu, choisissez « Non déclarée » et laissez la date vide. La déclaration précédente reste dans l’historique. Si la remise de l’original était inconnue, indiquez uniquement les faits vérifiés. Ne transmettez pas un original à rectifier. Aucun envoi ni changement de PDF.</p>
 <form action="{{ self.path() }}" method="post">
 <input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="kind" value="delivery">
 {% if !partial %}<label>Date de demande (facultative)<input type="date" name="requested_on" max="{{ doc.today }}" value="{{ self.requested() }}"></label>{% endif %}
@@ -28,9 +28,8 @@
 <label>Motif de la correction<input name="reason" required maxlength="200" value="{{ self.retained("delivery", "reason", "") }}"></label>
 <button class="btn primary" type="submit">Enregistrer la déclaration corrigée</button>
 </form></section>
-{% endif %}
 <section class="panel form-panel"><h2>Rectification du document</h2>
-<p>En cas d’erreur dans le PDF, établissez et conservez séparément le document rectificatif à partir de vos justificatifs. Cette version ne génère ni ne stocke un PDF rectificatif. Elle conserve une référence vérifiée et ne modifie ni les montants, ni le bail, ni l’original, ni sa remise. La déclaration ne vaut pas annulation du document initial.</p>
+<p>En cas d’erreur dans le PDF, établissez et conservez séparément le document rectificatif à partir de vos justificatifs. Cette version ne génère pas de PDF rectificatif ; elle conserve sa référence vérifiée et peut archiver le fichier sélectionné et ne modifie ni les montants, ni le bail, ni l’original, ni sa remise. La déclaration ne vaut pas annulation du document initial.</p>
 {% if rectification=="rectification_open" %}
 <form action="{{ self.path() }}" method="post">
 <input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="kind" value="rectification_resolved">
@@ -48,13 +47,44 @@
 </form>
 {% endif %}
 </section>
+{% if let Some(current)=self.current_rectification() %}
+<section class="panel form-panel"><h2>Document rectificatif</h2>
+{% if current.pdf_archived %}
+<p>PDF rectificatif archivé séparément.</p><a class="btn" href="/documents/rectification/{{ current.id }}/pdf">Télécharger le PDF rectificatif</a>
+{% else %}
+<p class="callout warning">Référence extérieure enregistrée · PDF rectificatif non archivé dans l’application.</p>
+<noscript><p>Le téléversement du PDF nécessite JavaScript. Conservez et retrouvez le document via la référence extérieure.</p></noscript>
+<form method="post" action="{{ self.path() }}/{{ current.id }}/pdf" data-rectification-upload enctype="multipart/form-data">
+<input type="hidden" name="revision" value="{{ revision }}">
+<label>PDF rectificatif vérifié (2 Mio maximum)<input type="file" name="pdf" accept="application/pdf,.pdf" required></label>
+<label><input type="checkbox" name="verified" value="yes" required> Je confirme que ce fichier correspond au document rectificatif cité et vérifié.</label>
+<p class="muted small">Le contrôle détecte le format PDF, pas le contenu ni son exactitude. Le fichier sera archivé sans modification, sans téléchargement ni envoi automatique.</p>
+<p data-upload-message role="alert"></p>
+<button type="submit" class="btn primary">Archiver le PDF rectificatif</button>
+</form>
+{% endif %}
+</section>
+<section class="panel form-panel"><h2>Remise du rectificatif</h2>
+<p>Renseignez séparément la remise réelle du document rectificatif signé. Ce suivi ne modifie pas la déclaration de remise de l’original.</p>
+{% if let Some(handover)=self.corrected_handover() %}<p>{{ handover.new_delivery() }}</p>{% else %}<p>Remise du rectificatif non déclarée.</p>{% endif %}
+<form method="post" action="{{ self.path() }}">
+<input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="kind" value="rectification_delivery">
+<label>Accord explicite du locataire pour le courriel<select name="consent"><option value="no" {% if self.corrected_consent()=="no" %}selected{% endif %}>Non ou inconnu</option><option value="yes" {% if self.corrected_consent()=="yes" %}selected{% endif %}>Oui, accord recueilli</option></select></label>
+<label>Remise effective du rectificatif<select name="channel"><option value="">Non déclarée</option><option value="paper" {% if self.corrected_channel()=="paper" %}selected{% endif %}>Papier</option><option value="email" {% if self.corrected_channel()=="email" %}selected{% endif %}>Courriel avec accord</option></select></label>
+<label>Date de remise du rectificatif<input name="delivered_on" type="date" max="{{ doc.today }}" value="{{ self.corrected_day() }}"></label>
+<label>Signature du rectificatif avant remise<select name="signed"><option value="">Non confirmée</option><option value="yes" {% if self.corrected_signed()=="yes" %}selected{% endif %}>Document signé</option></select></label>
+<label>Motif et preuve de remise<input name="reason" required maxlength="200" value="{{ self.retained("rectification_delivery", "reason", "") }}"></label>
+<button class="btn primary" type="submit">Enregistrer la remise du rectificatif</button>
+</form>
+</section>
+{% endif %}
 {% endif %}
 <section class="panel"><h2>Historique des corrections</h2>
 {% for event in events %}
 <article class="document-row"><div>
-<h3>{% if event.kind=="delivery" %}Déclaration de remise corrigée{% else if event.kind=="rectification_open" %}Rectification signalée{% else %}Justificatif de rectification enregistré{% endif %}</h3>
+<h3>{% if event.kind=="delivery" %}Déclaration de remise de l’original corrigée{% else if event.kind=="rectification_delivery" %}Remise du rectificatif · déclaration{% else if event.kind=="rectification_open" %}Rectification signalée{% else %}Justificatif de rectification enregistré{% endif %}</h3>
 <p>Enregistré le {{ event.recorded_on.format("%d/%m/%Y") }} · Motif : {{ event.reason }}</p>
-{% if event.kind=="delivery" %}<p>Avant : {{ event.old_delivery() }}</p><p>Après : {{ event.new_delivery() }}</p>{% else if let Some(day)=event.evidence_on %}<p>Document rectificatif daté du {{ day.format("%d/%m/%Y") }} · Référence : {{ event.evidence_reference.as_deref().unwrap_or_default() }}</p>{% endif %}
+{% if event.kind=="delivery" || event.kind=="rectification_delivery" %}<p>Avant : {{ event.old_delivery() }}</p><p>Après : {{ event.new_delivery() }}</p>{% else if let Some(day)=event.evidence_on %}<p>Document rectificatif daté du {{ day.format("%d/%m/%Y") }} · Référence : {{ event.evidence_reference.as_deref().unwrap_or_default() }}</p>{% if event.pdf_archived %}<a class="btn" href="/documents/rectification/{{ event.id }}/pdf">Télécharger ce PDF rectificatif archivé</a>{% else %}<p>PDF non archivé dans l’application</p>{% endif %}{% endif %}
 </div></article>
 {% else %}<p>Aucune correction enregistrée.</p>{% endfor %}
 </section></main></body></html>

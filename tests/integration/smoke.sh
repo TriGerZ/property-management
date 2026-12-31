@@ -1051,6 +1051,7 @@ document_revision() {
   get 200 "$1"
   grep -o 'name="revision" value="[^"]*"' "$tmp/response" | head -n 1 | cut -d '"' -f 4
 }
+today=$(sql 'SELECT current_date')
 full_review=/documents/quittance/1/correction
 full_revision=$(document_revision "$full_review")
 [[ -n "$full_revision" ]]
@@ -1092,6 +1093,13 @@ get 200 '/?month=2020-01'
 grep -Fq 'Document à rectifier · Appartement test' "$tmp/response"
 get 200 /documents
 grep -Fq 'Original · rectification à effectuer hors application' "$tmp/response"
+get 200 /rent/1
+assert_absent 'Signez la quittance avant sa remise.' "$tmp/response"
+full_revision=$(document_revision "$full_review")
+post 303 "$full_review" "revision=$full_revision&kind=delivery&reason=Erreur+détectée+pendant+rectification&consent=no&channel=&delivered_on=&signed="
+get 200 '/?month=2020-01'
+grep -Fq 'Document à rectifier · Appartement test' "$tmp/response"
+assert_absent 'Quittance à remettre · Appartement test' "$tmp/response"
 full_revision=$(document_revision "$full_review")
 post 400 "$full_review" "revision=$full_revision&kind=rectification_resolved&reason=Document+externe&evidence_on=9999-12-31&evidence_reference=PIECE-FICTIVE"
 post 400 "$full_review" "revision=$full_revision&kind=rectification_resolved&reason=Document+externe&evidence_on=$today&evidence_reference="
@@ -1099,16 +1107,59 @@ post 303 "$full_review" "revision=$full_revision&kind=rectification_resolved&rea
 post 400 "$full_review" "revision=$full_revision&kind=rectification_resolved&reason=Replay&evidence_on=$today&evidence_reference=PIECE-FICTIVE"
 get 200 "$full_review"
 grep -Fq 'PIECE-FICTIVE' "$tmp/response"
-grep -Fq 'Le document ci-dessous est toujours l’original' "$tmp/response"
+grep -Fq "Le document ci-dessous est toujours l’original" "$tmp/response"
+grep -Fq 'PDF rectificatif non archivé' "$tmp/response"
+full_revision=$(document_revision "$full_review")
+post 303 "$full_review" "revision=$full_revision&kind=delivery&reason=Nouvelle+preuve+originale&consent=no&channel=paper&delivered_on=$today&signed=yes"
+# The external replacement is a distinct immutable archive.
+correction_id=$(sql "SELECT id FROM document_review_events WHERE receipt_due_id=1 AND kind='rectification_resolved'")
+upload_path="$full_review/$correction_id/pdf"
+full_revision=$(document_revision "$full_review")
+printf 'not a pdf' > "$tmp/not-a-pdf"
+upload_status() {
+  request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -H "Content-Type: application/pdf" --data-binary "@$1" "$base$upload_path?revision=$2&verified=$3"
+}
+[[ $(upload_status "$tmp/not-a-pdf" "$full_revision" yes) == 400 ]]
+[[ $(upload_status "$tmp/receipt.pdf" "$full_revision" no) == 400 ]]
+# Add a trailing newline to get distinct valid fixture bytes.
+{ cat "$tmp/receipt.pdf"; printf '\n'; } > "$tmp/rectified.pdf"
+[[ $(upload_status "$tmp/rectified.pdf" "$full_revision" yes) == 303 ]]
+[[ $(upload_status "$tmp/receipt.pdf" "$full_revision" yes) == 400 ]]
+request -fsS "$base/documents/rectification/$correction_id/pdf" -o "$tmp/rectified-download.pdf"
+cmp "$tmp/rectified.pdf" "$tmp/rectified-download.pdf"
+get 200 "$full_review"
+grep -Fq 'PDF rectificatif archivé séparément' "$tmp/response"
+get 200 '/?month=2020-01'
+grep -Fq 'Rectificatif à remettre · Appartement test' "$tmp/response"
+full_revision=$(document_revision "$full_review")
+post 400 "$full_review" "revision=$full_revision&kind=rectification_delivery&reason=Invalid+email&consent=no&channel=email&delivered_on=$today&signed=yes"
+post 303 "$full_review" "revision=$full_revision&kind=rectification_delivery&reason=Remise+rectificative&consent=yes&channel=email&delivered_on=$today&signed=yes"
+post 400 "$full_review" "revision=$full_revision&kind=rectification_delivery&reason=Replay&consent=yes&channel=email&delivered_on=$today&signed=yes"
+[[ $(sql "SELECT count(*) FROM document_review_events WHERE rectification_event_id=$correction_id AND new_delivered_on IS NOT NULL AND new_channel='email'") == 1 ]]
+[[ $(sql "SELECT channel FROM receipt_requests WHERE due_id=1") == paper ]]
 get 200 /documents
 grep -Fq 'Original · rectification extérieure déclarée' "$tmp/response"
 get 200 '/?month=2020-01'
 assert_absent 'Document à rectifier · Appartement test' "$tmp/response"
-[[ $(sql 'SELECT count(*) FROM document_review_events') == 5 ]]
+assert_absent 'Rectificatif à remettre · Appartement test' "$tmp/response"
+[[ $(sql 'SELECT count(*) FROM document_review_events WHERE receipt_due_id=1') == 7 ]]
+[[ $(sql 'SELECT count(*) FROM document_rectification_pdfs') == 1 ]]
 [[ $(sql 'SELECT count(*) FROM receipts WHERE due_id=1') == 1 ]]
 [[ $(sql 'SELECT paid FROM rent_ledger WHERE id=1') == 100000 ]]
 request -fsS "$base/receipts/1" -o "$tmp/original-after-rectification.pdf"
 cmp "$tmp/receipt.pdf" "$tmp/original-after-rectification.pdf"
+
+# An older PDF may not have had any delivery row. A discovered original
+# handover after flagging an error must preserve the previous unknown state.
+sql "DELETE FROM receipt_requests WHERE due_id=$jan"
+legacy_review="/documents/quittance/$jan/correction"
+legacy_version=$(document_revision "$legacy_review")
+post 303 "$legacy_review" "revision=$legacy_version&kind=rectification_open&reason=Erreur+historique"
+legacy_version=$(document_revision "$legacy_review")
+post 303 "$legacy_review" "revision=$legacy_version&kind=delivery&reason=Justificatif+ancien&consent=no&channel=paper&delivered_on=$today&signed=yes"
+[[ $(sql "SELECT count(*) FROM document_review_events WHERE receipt_due_id=$jan AND kind='delivery' AND old_email_agreed IS NULL AND new_delivered_on IS NOT NULL") == 1 ]]
+get 200 "$legacy_review"
+grep -Fq 'Avant : Remise non renseignée (historique)' "$tmp/response"
 
 # A protected departure does not acquire new mutations from the correction endpoint.
 get 200 "/documents/recu/$nov_payment/correction"

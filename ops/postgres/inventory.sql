@@ -25,7 +25,7 @@ WITH expected(name, introduced_in) AS (
     VALUES ('_sqlx_migrations',1),('properties',1),('leases',1),('rent_dues',1),
         ('payments',1),('receipts',1),('landlord',2),('payment_receipts',4),
         ('payment_changes',7),('lease_reviews',8),('receipt_requests',8),
-        ('payment_receipt_deliveries',11),('lease_term_history',13),('document_review_events',14)
+        ('payment_receipt_deliveries',11),('lease_term_history',13),('document_review_events',14),('document_rectification_pdfs',14)
 ), actual(name) AS (
     SELECT tablename::text FROM pg_tables WHERE schemaname='public'
 )
@@ -57,6 +57,7 @@ WITH table_contents(name, rows) AS (
 \endif
 \if :has_document_reviews
     UNION ALL SELECT 'document_review_events', jsonb_agg(to_jsonb(t) ORDER BY id) FROM document_review_events t
+    UNION ALL SELECT 'document_rectification_pdfs', jsonb_agg(to_jsonb(t) ORDER BY review_event_id) FROM document_rectification_pdfs t
 \endif
     UNION ALL SELECT '_sqlx_migrations', jsonb_agg(to_jsonb(t) ORDER BY version) FROM _sqlx_migrations t
 )

@@ -65,6 +65,7 @@ archive=$("${op[@]}" save "$legacy_project" --legacy)
 cmp "$2" "$sandbox/before"
 grep -Eq '^lease_term_history\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^document_review_events\|[1-9][0-9]*\|' "$sandbox/before"
+grep -Eq '^document_rectification_pdfs\|[1-9][0-9]*\|' "$sandbox/before"
 head -c 64 "$archive" > "$sandbox/truncated.gpg"
 if "${op[@]}" restore "$sandbox/truncated.gpg" >"$sandbox/rejected" 2>&1; then
   echo 'Truncated archive accepted.' >&2; exit 1
@@ -192,6 +193,7 @@ SQL
   grep -q '^payment_receipts|0|' "$sandbox/early-upgraded"
   grep -q '^lease_term_history|0|' "$sandbox/early-upgraded"
   grep -q '^document_review_events|0|' "$sandbox/early-upgraded"
+  grep -q '^document_rectification_pdfs|0|' "$sandbox/early-upgraded"
   # Migration 13 must not be considered verified if its table is absent.
   docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE lease_term_history RENAME TO missing_terms'
   if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-terms" 2>&1; then

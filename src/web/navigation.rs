@@ -486,11 +486,11 @@ impl Page {
             actions.push(Task::new(
                 1,
                 document.period_start,
-                format!("Document à rectifier · {}", document.label),
+                format!("{} · {}", if document.replacement_pending { "Rectificatif à remettre" } else { "Document à rectifier" }, document.label),
                 format!("{} · {} · {}", document.tenant,
                     if document.partial { "Reçu" } else { "Quittance" }, document.period_start.format("%m/%Y")),
                 super::document_review::path(document.partial, document.id),
-                "Suivre la rectification",
+                if document.replacement_pending {"Suivre la remise du rectificatif"} else {"Suivre la rectification"},
                 "▤",
             ));
         }

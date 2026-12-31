@@ -214,9 +214,23 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await page.getByRole("button", { name: "Enregistrer le justificatif de rectification" }).click();
   await page.getByText(/Le document ci-dessous est toujours l’original/).waitFor();
   await page.getByText(/JUSTIFICATIF-FICTIF/).waitFor();
+  await page.getByText(/PDF rectificatif non archivé/).waitFor();
+  const rectifiedBytes = Buffer.concat([finalBytes, Buffer.from("\n")]);
+  await page.getByLabel("PDF rectificatif vérifié").setInputFiles({ name: "rectificatif-fictif.pdf", mimeType: "application/pdf", buffer: rectifiedBytes });
+  await page.getByLabel("Je confirme que ce fichier").check();
+  await page.getByRole("button", { name: "Archiver le PDF rectificatif" }).click();
+  await page.getByText("PDF rectificatif archivé séparément.").waitFor();
+  assert.deepEqual(await pdfFrom(page, page.getByRole("link", { name: "Télécharger le PDF rectificatif", exact: true }), /^rectificatif-\d+\.pdf$/), rectifiedBytes);
+  await page.getByLabel("Remise effective du rectificatif").selectOption("paper");
+  await page.getByLabel("Date de remise du rectificatif").fill(today);
+  await page.getByLabel("Signature du rectificatif avant remise").selectOption("yes");
+  await page.getByLabel("Motif et preuve de remise").fill("Remise fictive vérifiée");
+  await page.getByRole("button", { name: "Enregistrer la remise du rectificatif" }).click();
+  await page.getByText(/Remise du rectificatif · déclaration/).waitFor();
   assert.deepEqual(await pdfFrom(page, page.getByRole("link", { name: "Télécharger le PDF original" }), finalFilename), finalBytes);
   await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Documents" }).click();
   await page.getByText("Original · rectification extérieure déclarée", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Télécharger la quittance", exact: true }).filter({ hasText: tenant }).count(), 0);
   console.log("320px keyboard, reflow and partial-to-final receipt journey with correction evidence passed");
 }
 
