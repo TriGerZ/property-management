@@ -277,6 +277,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
         await draft.locator("[name=end_on]").fill("2024-06-30");
         await draft.locator("[name=tracking_mode]").selectOption("start");
         await draft.locator("[name=rent]").fill("100");
+        await draft.locator("[name=charges]").fill("0");
         await draft.locator("[name=charge_type]").selectOption("provisions");
         await draft.locator("[name=due_day]").fill("5");
         await draft.locator("[name=deposit]").fill("0");
@@ -393,6 +394,7 @@ async function exerciseListNavigation(browser) {
     await page.getByRole("link", { name: "← Retour aux loyers" }).click();
     assert.equal(new URL(page.url()).searchParams.get("page"), "2");
     for (const id of [...first, ...second]) {
+      await post(`/rent/${id}/identity`, { ownership: "personal", tenant_name: "Locataire fictif navigation", tenant_address: "Adresse fictive", rental_address: "Adresse fictive", owner_name: "Bailleur fictif", owner_address: "Adresse fictive" });
       await post("/payments", { due_id: id, amount: "120", received_on: "2024-12-31", external_reference: `NAV-${property}-${id}` });
       await post(`/receipts/${id}`, {});
     }

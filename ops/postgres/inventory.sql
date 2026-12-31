@@ -11,6 +11,7 @@ SELECT coalesce(count(*) > 0 AND bool_and(success) AND min(version)=1
     coalesce(max(version)>=7, false) AS has_changes,
     coalesce(max(version)>=8, false) AS has_reviews,
     coalesce(max(version)>=11, false) AS has_deliveries,
+    coalesce(max(version)>=13, false) AS has_terms,
     coalesce(max(version),0) AS schema_version
 FROM _sqlx_migrations \gset
 \if :supported
@@ -23,7 +24,7 @@ WITH expected(name, introduced_in) AS (
     VALUES ('_sqlx_migrations',1),('properties',1),('leases',1),('rent_dues',1),
         ('payments',1),('receipts',1),('landlord',2),('payment_receipts',4),
         ('payment_changes',7),('lease_reviews',8),('receipt_requests',8),
-        ('payment_receipt_deliveries',11)
+        ('payment_receipt_deliveries',11),('lease_term_history',13)
 ), actual(name) AS (
     SELECT tablename::text FROM pg_tables WHERE schemaname='public'
 )
@@ -49,6 +50,9 @@ WITH table_contents(name, rows) AS (
     UNION ALL SELECT 'receipts', jsonb_agg(to_jsonb(t) ORDER BY due_id) FROM receipts t
 \if :has_payment_receipts
     UNION ALL SELECT 'payment_receipts', jsonb_agg(to_jsonb(t) ORDER BY payment_id) FROM payment_receipts t
+\endif
+\if :has_terms
+    UNION ALL SELECT 'lease_term_history', jsonb_agg(to_jsonb(t) ORDER BY lease_id,valid_until) FROM lease_term_history t
 \endif
     UNION ALL SELECT '_sqlx_migrations', jsonb_agg(to_jsonb(t) ORDER BY version) FROM _sqlx_migrations t
 )

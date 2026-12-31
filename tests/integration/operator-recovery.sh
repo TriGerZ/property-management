@@ -63,6 +63,7 @@ archive=$("${op[@]}" save "$legacy_project" --legacy)
 [[ -s "$archive" && "$archive" == "$BACKUP_DIR/"*.dump.gpg ]]
 "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/before"
 cmp "$2" "$sandbox/before"
+grep -Eq '^lease_term_history\|[1-9][0-9]*\|' "$sandbox/before"
 head -c 64 "$archive" > "$sandbox/truncated.gpg"
 if "${op[@]}" restore "$sandbox/truncated.gpg" >"$sandbox/rejected" 2>&1; then
   echo 'Truncated archive accepted.' >&2; exit 1
@@ -152,6 +153,7 @@ SQL
     if grep -q '^landlord|' "$sandbox/early-before"; then echo 'Inventoried a table before its migration.' >&2; exit 1; fi
   fi
   if grep -q '^payment_receipts|' "$sandbox/early-before"; then echo 'Inventoried payment receipts before migration 4.' >&2; exit 1; fi
+  if grep -q '^lease_term_history|' "$sandbox/early-before"; then echo 'Inventoried historical terms before migration 13.' >&2; exit 1; fi
 
   archive=$("${op[@]}" save "$legacy_project" --legacy)
   recovered=$("${op[@]}" restore "$archive")
@@ -179,12 +181,23 @@ SQL
 SELECT count(*) FROM _sqlx_migrations WHERE success;
 SELECT external_reference,amount_cents FROM payments WHERE id=1;
 SELECT tenant_name FROM leases WHERE id=1;
+SELECT identity_confirmed FROM rent_dues WHERE id=1;
 SQL
   )
   migration_count=$(find migrations -name '*.sql' | wc -l | tr -d '[:space:]')
-  [[ "$actual" == "$migration_count"$'\nEARLY-CREDIT|10500\nFictional tenant' ]]
+  [[ "$actual" == "$migration_count"$'\nEARLY-CREDIT|10500\nFictional tenant\nf' ]]
   "${op[@]}" inventory "$recovered" > "$sandbox/early-upgraded"
   grep -q '^payment_receipts|0|' "$sandbox/early-upgraded"
+  grep -q '^lease_term_history|0|' "$sandbox/early-upgraded"
+  # Migration 13 must not be considered verified if its table is absent.
+  docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE lease_term_history RENAME TO missing_terms'
+  if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-terms" 2>&1; then
+    echo 'Missing term history silently omitted.' >&2; exit 1
+  fi
+  grep -Fq 'Public tables do not match' "$sandbox/invalid-terms"
+  docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE missing_terms RENAME TO lease_term_history'
+  "${op[@]}" inventory "$recovered" > "$sandbox/early-upgraded-restored"
+  cmp "$sandbox/early-upgraded" "$sandbox/early-upgraded-restored"
   "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/early-source-after"
   cmp "$sandbox/early-before" "$sandbox/early-source-after"
 

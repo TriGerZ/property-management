@@ -108,7 +108,7 @@ struct Contract {
     property_ownership: String,
     kind: String,
     charge_type: String,
-    rent_cents: i64,
+    rent_cents: Option<i64>,
     deposit_cents: Option<i64>,
     qualifying_share: bool,
     advance_months: Option<i16>,
@@ -272,7 +272,10 @@ impl ReviewPage {
         self.groups.iter().any(|group| !group.priority.is_empty())
     }
     fn rent_label(&self) -> String {
-        crate::receipt::money(self.lease.rent_cents)
+        self.lease
+            .rent_cents
+            .map(crate::receipt::money)
+            .unwrap_or_else(|| "À vérifier".into())
     }
     fn deposit_label(&self) -> String {
         self.lease
@@ -419,14 +422,14 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         label: lease.energy_class.clone(),
     };
     let mut entry = Section::new(facts, "Contrat et pièce principale");
-    if let Some(deposit) = lease.deposit_cents {
+    if let (Some(rent), Some(deposit)) = (lease.rent_cents, lease.deposit_cents) {
         if let Err(AppError::Invalid(message)) =
-            terms.financial(&lease.kind, &lease.charge_type, lease.rent_cents, deposit)
+            terms.financial(&lease.kind, &lease.charge_type, rent, deposit)
         {
             entry.priority(message);
         }
     } else {
-        entry.note("Dépôt à vérifier.");
+        entry.note("Loyer ou dépôt à vérifier.");
     }
     if terms.advance.is_none() {
         entry.note("Périodicité de paiement à vérifier.");
@@ -865,7 +868,7 @@ mod tests {
             property_ownership: "personal".into(),
             kind: kind.into(),
             charge_type: "provisions".into(),
-            rent_cents: 90000,
+            rent_cents: Some(90000),
             deposit_cents: Some(90000),
             qualifying_share: false,
             advance_months: Some(1),

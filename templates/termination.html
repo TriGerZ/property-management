@@ -26,6 +26,9 @@
   <form method="post" action="/leases">
     <input type="hidden" name="property_id" value="{{ l.property_id }}">
     <input type="hidden" name="id" value="{{ l.id }}">
+    <input type="hidden" name="lease_version" value="{{ l.lease_version }}">
+    <input type="hidden" name="terms_effective_on" value="{{ l.terms_effective_on }}">
+    {% if l.confirm_old_terms.as_deref()==Some("yes") %}<input type="hidden" name="confirm_old_terms" value="yes">{% endif %}
     <input type="hidden" name="tenant_name" value="{{ l.tenant_name }}">
     <input type="hidden" name="tenant_email" value="{{ l.tenant_email }}">
     {% if let Some(address) = l.tenant_postal_address %}<input type="hidden" name="tenant_postal_address" value="{{ address }}">{% endif %}
