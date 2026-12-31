@@ -1,4 +1,6 @@
+use super::http::database_error_status;
 use super::*;
+use axum::{body::Body, extract::Request};
 #[test]
 fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
     let day = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
@@ -972,6 +974,22 @@ fn example_receipt_data() -> ReceiptData {
         charges_cents: 10_000,
         paid_cents: 100_000,
         demo: true,
+    }
+}
+
+#[test]
+fn rent_filter_and_full_receipt_agree_at_one_cent_boundaries() {
+    let mut due = example_page().dues[0].clone();
+    let mut receipt = example_receipt_data();
+    due.expected = receipt.rent_cents + receipt.charges_cents;
+    for delta in [-1, 0, 1] {
+        due.paid = due.expected + delta;
+        receipt.paid_cents = due.paid;
+        assert_eq!(due.balance(), -delta);
+        assert_eq!(due.matches_filter("partial", &due.due_on), delta < 0);
+        assert_eq!(due.matches_filter("paid", &due.due_on), delta == 0);
+        assert_eq!(due.matches_filter("overpaid", &due.due_on), delta > 0);
+        assert_eq!(receipt.full_payment_date().is_ok(), delta == 0);
     }
 }
 
