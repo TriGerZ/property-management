@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Package upstream notices from Cargo's actual release-build inputs, not a license catalog."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import sys
+import tomllib
+
+
+# Include complete documents with these names, including nested native-code notices.
+LICENSE_NAME = re.compile(r"^(licen[cs]es?|copying|unlicense)(?:$|[._-])", re.I)
+NOTICE_NAME = re.compile(
+    r"^(notice|copyright|authors?|contributors?|attributions?|patents?|readme|legal)"
+    r"(?:$|[._-])", re.I
+)
+INLINE_NOTICE = re.compile(
+    rb"(?im)^[ \t]*(?:(?://+|/\*+|\*+|#|;|--|<!--)\s*)?"
+    rb"(?:copyright\b|\(c\)\s+\d{4}|SPDX-(?:License-Identifier|FileCopyrightText)\s*:|"
+    rb"(?:licensed|distributed|released) under\b|permission is hereby granted\b)"
+)
+
+
+def read_toml(path):
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def collect_notices(source, destination, explicit_license=None, *, inline=True):
+    """Preserve file bytes, relative paths and copyright owners without deduplication."""
+    has_license = False
+    count = 0
+    explicit = (source / explicit_license).resolve() if explicit_license else None
+    if explicit and (not explicit.is_relative_to(source) or not explicit.is_file()):
+        raise ValueError(f"{source.name}: invalid declared license-file")
+    for path in sorted(source.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(source)
+        name = path.name
+        is_license = bool(LICENSE_NAME.match(name)) or path == explicit
+        named = is_license or NOTICE_NAME.match(name)
+        data = path.read_bytes() if named or inline else b""
+        if not data:
+            continue
+        # The complete original file is retained when it contains an inline
+        # notice. This avoids dropping multiline headers or native C attributions.
+        if named or (b"\x00" not in data and INLINE_NOTICE.search(data)):
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            count += 1
+            if is_license:
+                has_license = True
+    if not has_license:
+        raise ValueError(f"{source.name}: no nonempty upstream license document; review the crate")
+    return count
+
+
+def release_packages(messages, root, registry):
+    paths = set()
+    app_built = False
+    completed = False
+    for line in messages.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("{"):
+            continue
+        msg = json.loads(line)
+        if msg["reason"] == "build-finished":
+            completed = msg["success"]
+        if msg["reason"] != "compiler-artifact":
+            continue
+        manifest = Path(msg["manifest_path"]).resolve(strict=True)
+        if manifest == root / "Cargo.toml":
+            app_built |= msg["target"]["name"] == "property-management" and bool(msg["executable"])
+            continue
+        if not manifest.is_relative_to(registry) or manifest.name != "Cargo.toml":
+            raise ValueError(f"Unsupported dependency manifest: {manifest}")
+        paths.add(manifest)
+    if not completed or not app_built or not paths:
+        raise ValueError("Missing complete release build or dependency artifacts")
+    return sorted(paths)
+
+
+def collect(messages, root, registry, sysroot, destination):
+    lock = {
+        (item["name"], item["version"]): item
+        for item in read_toml(root / "Cargo.lock")["package"]
+        if item.get("source") == "registry+https://github.com/rust-lang/crates.io-index"
+    }
+    destination.mkdir(parents=True, exist_ok=False)
+    shutil.copyfile(root / "LICENSE", destination / "LICENSE")
+    rows = ["package\tversion\tSPDX expression\tcrate checksum (Cargo.lock)\tnotice files"]
+    for manifest in release_packages(messages, root, registry):
+        package = read_toml(manifest)["package"]
+        key = (package["name"], package["version"])
+        locked = lock.get(key)
+        if not locked or not locked.get("checksum") or not (package.get("license") or package.get("license-file")):
+            raise ValueError(f"{key}: expected a locked registry crate with a declared license")
+        source = manifest.parent
+        name = f"{key[0]}-{key[1]}"
+        if source.name != name:
+            raise ValueError(f"Unexpected registry package path for {key}")
+        count = collect_notices(
+            source, destination / "rust-crates" / name, package.get("license-file")
+        )
+        declared = package.get("license") or f"license-file: {package['license-file']}"
+        rows.append("\t".join((*key, declared, locked["checksum"], str(count))))
+    # std and other libraries supplied by the Rust distribution can be linked
+    # without appearing as Cargo packages. Keep its shipped license documents too.
+    collect_notices(sysroot / "share" / "doc" / "rust", destination / "rust-toolchain", inline=False)
+    (destination / "rust-packages.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    files = sorted(path for path in destination.rglob("*") if path.is_file())
+    checksums = [
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(destination).as_posix()}"
+        for path in files
+    ]
+    (destination / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8")
+    print(f"Packaged original license and notice documents for {len(rows) - 1} Cargo packages")
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) != 6:
+            raise ValueError("Usage: collect-licenses.py BUILD_JSON ROOT REGISTRY_SRC SYSROOT OUTPUT")
+        collect(*(Path(arg).resolve() for arg in sys.argv[1:]))
+    except (OSError, ValueError, KeyError) as error:
+        raise SystemExit(f"License collection failed: {error}") from error

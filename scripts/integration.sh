@@ -20,6 +20,7 @@ if "$build"; then
   docker build -t property-management:ci .
 fi
 docker image inspect property-management:ci >/dev/null
+bash tests/integration/image-licenses.sh property-management:ci
 
 # A separate temporary project and token for each suite, including local runs.
 run_suite() (
