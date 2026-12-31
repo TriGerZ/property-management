@@ -2,7 +2,7 @@ FROM rust:1.101.0-bookworm AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 # Build dependencies against placeholder sources so this layer survives source changes.
-RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs && cargo build --locked --release
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs && cargo build --locked --release --bin property-management
 COPY src ./src
 COPY templates ./templates
 COPY static ./static

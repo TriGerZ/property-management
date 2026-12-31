@@ -16,7 +16,7 @@ git --version
 rustc --version
 cargo --version
 docker compose version
-rustup component add rustfmt clippy
+rustup component add rustfmt clippy llvm-tools-preview
 ```
 
 ## 2. Clone and configure
@@ -119,10 +119,21 @@ Run in the IDE terminal before committing:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
+cargo test --locked --lib --bins
 ```
 
-Run `bash scripts/integration.sh` for the HTTP/PostgreSQL test. It builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, then removes the test stack. The regular app and demo can stay running. Windows developers can use Git Bash or WSL with Docker integration. CI first runs the migration upgrade test (`scripts/test-upgrade.sql`), then starts the exact built application image in an isolated PostgreSQL 18 service network, then supplies its disposable URL directly to `scripts/smoke-test.sh`, which writes fixed test rows and requires an empty database. Never point it at a live instance.
+Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
+
+To measure unit-test coverage locally without an external account:
+
+```sh
+cargo install cargo-llvm-cov --locked --version 0.9.4
+cargo llvm-cov --locked --lib --bins
+```
+
+GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. It does not impose a threshold until a baseline is established. The integration job tests the packaged application independently; its results are not included in the unit-test coverage percentage.
+
+Run `bash scripts/integration.sh` for the HTTP/PostgreSQL test. It builds the app, creates a temporary Compose project with an unseeded database and a random loopback port, then removes the test stack. The regular app and demo can stay running. Windows developers can use Git Bash or WSL with Docker integration. CI first runs the migration upgrade test (`tests/integration/upgrade.sql`), then starts the exact built application image in an isolated PostgreSQL 18 service network, then supplies its disposable URL directly to `tests/integration/smoke.sh`, which writes fixed test rows and requires an empty database. Never point it at a live instance.
 
 The app's `/livez` and `/readyz` endpoints return status for process and DB readiness, respectively.
 
@@ -136,7 +147,7 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | `src/main.rs` | Configuration, migrations, runtime and router |
 | `migrations/` | Versioned PostgreSQL schema |
 | `templates/`, `static/` | French user interface |
-| `scripts/smoke-test.sh` | End-to-end test against a fresh database |
+| `tests/integration/smoke.sh` | End-to-end test against a fresh database |
 | `.github/workflows/ci.yml` | Independent Rust quality and packaged integration jobs |
 | `rust-toolchain.toml` | Pinned compiler and development tools |
 | `compose*.yml` | Local runtime and development-only override |

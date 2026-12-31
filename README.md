@@ -4,7 +4,29 @@ Single-user, private property management assistant. Source code, documentation a
 
 ## Try 0.2 with fictional data
 
-With Docker Compose and Bash, run `bash scripts/demo.sh` and open <http://127.0.0.1:8082>. This opt-in stack uses a separate PostgreSQL database on temporary storage. Stopping its database discards the demo. Remove only this stack with `docker compose -p portfolio-demo -f compose.demo.yml down`.
+With Docker Compose and Bash (including Ubuntu under WSL), run:
+
+```sh
+bash scripts/demo.sh
+```
+
+Open <http://127.0.0.1:8082>. The opt-in demo creates a realistic fictional portfolio relative to the current month:
+
+- Six properties (five occupied and one vacant), including an individually owned home, furnished and unfurnished apartments, and an SCI-owned property.
+- Eight leases with former, current and planned tenants, including a change of tenant and a pending partial first month.
+- Over a year of rent history with different rents, charges, due days and deposits. The current month includes a fully paid rent awaiting a receipt, a partial payment, unpaid rents, and an overpayment; one prior month remains outstanding.
+- Real downloadable PDF rent receipts for settled historical rents, plus partial-payment receipts (one superseded by a later full receipt and one still to generate), all created through the application document workflow.
+
+Try the dashboard's action list and filters, property and tenant histories, payment entry, generation and download of a receipt, and confirmation of an incomplete month. All names, addresses, financial amounts and contacts are invented. The current MVP does not yet support expense records, lease attachments or tracking receipt delivery.
+
+The demo uses a separate PostgreSQL database on temporary storage and never touches the standard application's database or its volumes. Running the script again while the demo database is running does not duplicate records or overwrite your edits. To start over, remove **only** the demo stack and relaunch:
+
+```sh
+docker compose -p portfolio-demo -f compose.demo.yml down
+bash scripts/demo.sh
+```
+
+Stopping the demo database also discards its temporary data. Your regular application remains available on port 8080.
 
 ## Get started
 
@@ -23,7 +45,7 @@ Open <http://localhost:8080>. The app binds only to localhost. Do not expose it 
 - Configure landlord details once in **Paramètres**. Add a property, open **Locations**, and review the three-step lease form before saving. List joint tenants together as they should appear on the receipt.
 - **Tableau de bord** totals rent periods starting in the selected month (the current one by default). Receipts of money count towards the period they settle. Outstanding late balances from earlier months remain in the priority list.
 - **Loyers** generates full calendar months through today from the lease. Confirm amounts and deadlines for incomplete months separately. Record each confirmed credit with its unique reference.
-- **Documents** lists issued PDF receipts, also available from each property. Issue a receipt after exact settlement. Repeat downloads return the archived bytes.
+- **Documents** lists issued PDF receipts, also available from each property. Issue a rent receipt after exact settlement, or a distinct payment receipt for a partial credit. Verify the landlord and tenant details, and sign the PDF before transmission. See the [official-model receipt reference](docs/rent-receipts.md). Repeat downloads return the archived bytes.
 - Existing properties retain their own landlord names. Complete legacy leases before enabling scheduling. Read the [upgrade notes](docs/development.md#upgrading-to-02) before deployment.
 
 Bank, syndic and iCloud integrations, diagnostics, automatic IRL adjustments, contract generation and sending remain deferred.
@@ -33,8 +55,8 @@ Bank, syndic and iCloud integrations, diagnostics, automatic IRL adjustments, co
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
+cargo test --locked --lib --bins
 bash scripts/integration.sh
 ```
 
-See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, backups and restricted access; keep Helm and Argo CD out of the MVP until required.
+Unit tests and integration tests run in independent CI jobs. The unit job also publishes a free local LLVM coverage report; see the [developer guide](docs/development.md). See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, backups and restricted access; keep Helm and Argo CD out of the MVP until required.

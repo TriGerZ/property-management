@@ -4,7 +4,7 @@
 <input type="hidden" name="property_id" value="{{ property.id }}"><input type="hidden" name="id" value="{{ l.id }}">
 <section><h3>1 / 3 · Locataires</h3>
 <label>Nom complet de chaque locataire<input name="tenant_name" required maxlength="200" value="{{ l.tenant_name }}" placeholder="Camille Martin et Alix Durand"></label>
-<label>Courriel de contact (facultatif)<input type="email" name="tenant_email" value="{{ l.tenant_email }}"></label></section>
+<label>Courriel de contact (facultatif)<input type="email" name="tenant_email" value="{{ l.tenant_email }}"></label><label>Adresse postale actuelle (si différente du logement loué)<input name="tenant_postal_address" maxlength="200" value="{{ l.tenant_postal_address }}"></label></section>
 <section><h3>2 / 3 · Type et durée</h3>
 <label>Type de bail<select required name="kind"><option value="">Choisir</option>
 <option value="empty" {% if l.kind=="empty" %}selected{% endif %}>Location nue</option>

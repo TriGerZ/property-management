@@ -5,6 +5,8 @@ services:
     environment:
       POSTGRES_DB: portfolio_demo
       POSTGRES_PASSWORD: fictional
+      PGPASSWORD: fictional
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
       TZ: Europe/Paris
     tmpfs:
       - /var/lib/postgresql
@@ -14,8 +16,10 @@ services:
       retries: 20
   demo:
     build: .
+    image: property-management:demo
     environment:
       DATABASE_URL: postgresql://postgres:fictional@demo-db/portfolio_demo
+      BIND_ADDR: 0.0.0.0:8080
       TZ: Europe/Paris
     ports:
       - "127.0.0.1:8082:8080"

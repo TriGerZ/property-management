@@ -12,5 +12,5 @@ trap cleanup EXIT
 container=$("${stack[@]}" run -d -p 127.0.0.1::8080 demo)
 port=$(docker port "$container" 8080/tcp)
 "${stack[@]}" cp migrations demo-db:/tmp/migrations
-"${stack[@]}" exec -T -w /tmp demo-db psql -v ON_ERROR_STOP=1 -U postgres -d portfolio_demo < scripts/test-upgrade.sql
-TEST_BASE_URL="http://$port" bash scripts/smoke-test.sh
+"${stack[@]}" exec -T -w /tmp demo-db psql -v ON_ERROR_STOP=1 -U postgres -d portfolio_demo < tests/integration/upgrade.sql
+TEST_BASE_URL="http://$port" bash tests/integration/smoke.sh
