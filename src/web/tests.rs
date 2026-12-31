@@ -523,7 +523,7 @@ fn rejected_lease_renders_error_and_preserves_input_without_exposing_other_tenan
     assert!(html.contains("Fictitious "));
     assert!(html.contains("data-max=\"2026-11-30\""));
     assert!(html.contains("sans fin renseignée"));
-    assert!(html.contains("name=\"rent\" inputmode=\"decimal\" required value=\"900\""));
+    assert!(html.contains("name=\"rent\" inputmode=\"decimal\" value=\"900\""));
 }
 
 #[tokio::test]

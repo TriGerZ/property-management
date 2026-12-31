@@ -502,7 +502,8 @@ terms="property_id=$prop&tenant_name=Original+tenant&tenant_email=&tenant_postal
 post 303 /leases "id=0&$terms&start_on=2024-01-15&end_on=2024-04-30&tracking_mode=start"
 lid=$(sql "SELECT id FROM leases WHERE property_id=$prop")
 post 303 /partial "lease_id=$lid&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50&charge_type=flat"
-post 303 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-04-30"
+post 400 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-04-30"
+post 303 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-04-30&confirm_old_terms=yes"
 [[ $(sql "SELECT count(*) FROM pending_periods WHERE lease_id=$lid AND period_start='2024-01-01' AND period_end='2024-01-14' AND partial") == 1 ]]
 post 303 /partial "lease_id=$lid&start=2024-01-01&end=2024-01-14&due_on=2024-01-01&rent=420&charges=40&charge_type=flat"
 apr=$(sql "SELECT id FROM rent_dues WHERE lease_id=$lid AND period_start='2024-04-01'")
@@ -876,6 +877,8 @@ old_start=$(sql "SELECT (date_trunc('month',current_date)-interval '2 months')::
 effective=$(sql "SELECT date_trunc('month',current_date)::date")
 change_lease=$(sql "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tracking_start_on) VALUES($change_prop,'Fictitious change','','empty','$old_start',90000,10000,'provisions',5,0,'$old_start') RETURNING id")
 existing_due=$(sql "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type) VALUES($change_lease,'$old_start',('$old_start'::date+interval '1 month - 1 day')::date,'$old_start',90000,10000,'provisions') RETURNING id")
+old_owner=$(sql "SELECT owner_name FROM rent_dues WHERE id=$existing_due")
+post 303 /properties "id=$change_prop&label=Effective+terms+fixture&address=Test&kind=Studio&rooms=1&surface=30&ownership=personal&use_profile=false&landlord_name=Changed+owner&landlord_address=Changed+address"
 get 200 "/properties/$change_prop/lease?edit=$change_lease"
 version=$(sql "SELECT xmin::text FROM leases WHERE id=$change_lease")
 change_form="id=$change_lease&property_id=$change_prop&tenant_name=Fictitious+change&tenant_email=&kind=empty&start_on=$old_start&end_on=&rent=950&charges=110&charge_type=provisions&due_day=5&deposit=0&lease_version=$version"
@@ -885,7 +888,12 @@ post 400 /leases "$change_form&terms_effective_on=$effective"
 post 303 /leases "$change_form&terms_effective_on=$effective&confirm_old_terms=yes"
 [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$change_lease AND period_start<'$effective' AND rent_cents=90000 AND charges_cents=10000") == 2 ]]
 [[ $(sql "SELECT rent_cents||'|'||charges_cents FROM rent_dues WHERE lease_id=$change_lease AND period_start='$effective'") == '95000|11000' ]]
+if [[ "$effective" != "$(sql 'SELECT current_date')" ]]; then
+  [[ $(sql "SELECT identity_confirmed FROM rent_dues WHERE lease_id=$change_lease AND period_start='$effective'") == f ]]
+fi
 [[ $(sql "SELECT identity_confirmed FROM rent_dues WHERE id=$existing_due") == f ]]
+[[ $(sql "SELECT owner_name FROM rent_dues WHERE id=$existing_due") == "$old_owner" ]]
+[[ $(sql "SELECT owner_name FROM rent_dues WHERE lease_id=$change_lease AND period_start='$effective'") == 'Changed owner' ]]
 old_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$change_lease AND period_start<'$effective' ORDER BY period_start DESC LIMIT 1")
 [[ $(sql "SELECT identity_confirmed FROM rent_dues WHERE id=$old_due") == f ]]
 post 400 /leases "$change_form&terms_effective_on=$effective&confirm_old_terms=yes"

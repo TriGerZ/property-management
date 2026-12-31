@@ -272,7 +272,10 @@ impl ReviewPage {
         self.groups.iter().any(|group| !group.priority.is_empty())
     }
     fn rent_label(&self) -> String {
-        self.lease.rent_cents.map(crate::receipt::money).unwrap_or_else(|| "À vérifier".into())
+        self.lease
+            .rent_cents
+            .map(crate::receipt::money)
+            .unwrap_or_else(|| "À vérifier".into())
     }
     fn deposit_label(&self) -> String {
         self.lease

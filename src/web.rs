@@ -394,6 +394,41 @@ async fn save_lease(
     pool: &PgPool,
     f: &LeaseForm,
 ) -> std::result::Result<Option<OccupiedPeriod>, LeaseSaveError> {
+    let amount = |value: &str| {
+        if value.is_empty() {
+            Ok(None)
+        } else {
+            cents(value).map(Some)
+        }
+    };
+    let rent = at_step(amount(&f.rent), LeaseStep::Financial)?;
+    let charges = at_step(amount(&f.charges), LeaseStep::Financial)?;
+    if let (Some(rent), Some(charges)) = (rent, charges) {
+        at_step(check_due(rent, charges), LeaseStep::Financial)?;
+    }
+    let deposit = at_step(amount(&f.deposit), LeaseStep::Financial)?;
+    let charge_type = if f.charge_type.is_empty() {
+        None
+    } else {
+        Some(at_step(
+            valid_charge_type(&f.charge_type),
+            LeaseStep::Financial,
+        )?)
+    };
+    let due_day = if f.due_day.is_empty() {
+        None
+    } else {
+        Some(
+            f.due_day
+                .parse::<i32>()
+                .ok()
+                .filter(|day| (1..=31).contains(day))
+                .ok_or(LeaseSaveError::Validation(
+                    AppError::Invalid("Jour d’échéance invalide"),
+                    LeaseStep::Financial,
+                ))?,
+        )
+    };
     let tenant_name = at_step(required(&f.tenant_name), LeaseStep::Tenants)?;
     if f.id < 0 || f.property_id <= 0 {
         return Err(AppError::Invalid("Bien ou bail invalide").into());
@@ -474,7 +509,9 @@ async fn save_lease(
         .await?;
         if f.lease_version != version {
             return Err(LeaseSaveError::Validation(
-                AppError::Invalid("Ce bail a été modifié. Rechargez la fiche depuis Locations avant de reprendre cette saisie."),
+                AppError::Invalid(
+                    "Ce bail a été modifié. Rechargez la fiche depuis Locations avant de reprendre cette saisie.",
+                ),
                 LeaseStep::Dates,
             ));
         }
@@ -489,7 +526,12 @@ async fn save_lease(
                 || departure.is_some_and(|date| date > resolved)
                 || keys_returned.is_some_and(|date| date > resolved))
         {
-            return Err(LeaseSaveError::Validation(AppError::Invalid("La régularisation est enregistrée. Les dates connues ne peuvent plus être modifiées ; une date manquante doit précéder ou coïncider avec la régularisation."), LeaseStep::Dates));
+            return Err(LeaseSaveError::Validation(
+                AppError::Invalid(
+                    "La régularisation est enregistrée. Les dates connues ne peuvent plus être modifiées ; une date manquante doit précéder ou coïncider avec la régularisation.",
+                ),
+                LeaseStep::Dates,
+            ));
         }
         Some(tracking)
     } else {
@@ -534,33 +576,18 @@ async fn save_lease(
         (true, None) // ignored by the existing-lease update
     };
     let tracked = existing_tracking.unwrap_or(financial_tracking);
-    let amount = |value: &str| {
-        if !tracked && value.is_empty() {
-            Ok(None)
-        } else {
-            cents(value).map(Some)
-        }
-    };
-    let rent = at_step(amount(&f.rent), LeaseStep::Financial)?;
-    let charges = at_step(amount(&f.charges), LeaseStep::Financial)?;
-    if let (Some(rent), Some(charges)) = (rent, charges) {
-        at_step(check_due(rent, charges), LeaseStep::Financial)?;
+    if tracked
+        && (rent.is_none()
+            || charges.is_none()
+            || deposit.is_none()
+            || charge_type.is_none()
+            || due_day.is_none())
+    {
+        return Err(LeaseSaveError::Validation(
+            AppError::Invalid("Les conditions financières doivent être renseignées pour un bail suivi."),
+            LeaseStep::Financial,
+        ));
     }
-    let deposit = at_step(amount(&f.deposit), LeaseStep::Financial)?;
-    let charge_type = if !tracked && f.charge_type.is_empty() {
-        None
-    } else {
-        Some(at_step(valid_charge_type(&f.charge_type), LeaseStep::Financial)?)
-    };
-    let due_day = if !tracked && f.due_day.is_empty() {
-        None
-    } else {
-        Some(
-            f.due_day.parse::<i32>().ok().filter(|day| (1..=31).contains(day)).ok_or(
-                LeaseSaveError::Validation(AppError::Invalid("Jour d’échéance invalide"), LeaseStep::Financial),
-            )?,
-        )
-    };
     // Contact edits and closing an existing tenancy can retain legacy terms.
     // Reopening, extending or moving it must recheck the proposed conditions.
     type Previous = (
@@ -591,7 +618,12 @@ async fn save_lease(
         )
     {
         at_step(
-            terms.financial(&f.kind, charge_type.unwrap_or_default(), rent.unwrap_or_default(), deposit.unwrap_or_default()),
+            terms.financial(
+                &f.kind,
+                charge_type.unwrap_or_default(),
+                rent.unwrap_or_default(),
+                deposit.unwrap_or_default(),
+            ),
             LeaseStep::Financial,
         )?;
     }
@@ -644,7 +676,8 @@ async fn save_lease(
     } else {
         query
     };
-    let lease_id: i64 = query.fetch_optional(&mut *tx)
+    let lease_id: i64 = query
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or(LeaseSaveError::Validation(
             AppError::Invalid("Ces dates excluent une échéance existante."),
@@ -903,8 +936,17 @@ impl Page {
             end_on: edit.end_on.clone(),
             departure_on: edit.departure_on.clone(),
             keys_returned_on: edit.keys_returned_on.clone(),
-            rent: edit.rent_cents.map(|amount| self.money(amount)).unwrap_or_default(),
-            charges: if edit.id == 0 { "0,00".into() } else { edit.charges_cents.map(|amount| self.money(amount)).unwrap_or_default() },
+            rent: edit
+                .rent_cents
+                .map(|amount| self.money(amount))
+                .unwrap_or_default(),
+            charges: if edit.id == 0 {
+                "0,00".into()
+            } else {
+                edit.charges_cents
+                    .map(|amount| self.money(amount))
+                    .unwrap_or_default()
+            },
             charge_type: edit.charge_type.clone(),
             due_day: edit.due_day.clone(),
             deposit: edit.deposit.clone(),

@@ -46,7 +46,7 @@ CREATE OR REPLACE FUNCTION snapshot_due_parties() RETURNS trigger LANGUAGE plpgs
 BEGIN
     SELECT tenant_name,tenant_address,rental_address,ownership,owner_name,owner_address,
            coalesce(owner_name,'')<>'' AND coalesce(owner_address,'')<>''
-           AND NEW.period_end>=current_date
+           AND NEW.period_start>=current_date
     INTO NEW.tenant_name,NEW.tenant_address,NEW.rental_address,NEW.ownership,NEW.owner_name,
          NEW.owner_address,NEW.identity_confirmed
     FROM lease_parties WHERE lease_id=NEW.lease_id;
