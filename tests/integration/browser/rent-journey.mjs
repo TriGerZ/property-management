@@ -180,7 +180,44 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   assert.equal(await archived.count(), 2, "Both documents must remain visible for this tenancy");
   assert.deepEqual(await pdfFrom(page, archived.filter({ has: page.getByRole("heading", { name: /^Quittance ·/ }) }).getByRole("link", { name: "Télécharger la quittance" }), finalFilename), finalBytes);
   assert.deepEqual(await pdfFrom(page, archived.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
-  console.log("320px keyboard, reflow and partial-to-final receipt journey passed");
+  const fullArchive = archived.filter({ has: page.getByRole("heading", { name: /^Quittance ·/ }) });
+  await fullArchive.getByRole("link", { name: "Corrections de la quittance" }).click();
+  await checkReflow(page, "document correction controls");
+  await checkAccessibility(page, "320px document correction");
+  const correctionForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Enregistrer la déclaration corrigée" }) });
+  await correctionForm.getByLabel("Motif de la correction").fill("Remise saisie par erreur");
+  await correctionForm.getByLabel("Remise effective").selectOption("email");
+  const rejected = page.waitForResponse(r => r.request().method() === "POST");
+  await correctionForm.getByRole("button", { name: "Enregistrer la déclaration corrigée" }).click();
+  assert.equal((await rejected).status(), 400);
+  await page.locator("#form-error").waitFor();
+  assert.equal(await correctionForm.getByLabel("Motif de la correction").inputValue(), "Remise saisie par erreur");
+  await correctionForm.getByLabel("Remise effective").selectOption("");
+  await correctionForm.getByLabel("Date de remise réelle").fill("");
+  await correctionForm.getByLabel("Signature avant remise").selectOption("");
+  await correctionForm.getByRole("button", { name: "Enregistrer la déclaration corrigée" }).click();
+  await page.getByText(/^Avant : Remise signée/).waitFor();
+  await page.getByText(/^Après : Remise non déclarée/).waitFor();
+  assert.deepEqual(await pdfFrom(page, page.getByRole("link", { name: "Télécharger le PDF original" }), finalFilename), finalBytes);
+  await page.getByLabel("Erreur à rectifier").fill("Nom à vérifier");
+  await page.getByRole("button", { name: "Signaler une rectification nécessaire" }).click();
+  await page.getByText(/Rectification à effectuer hors application/).waitFor();
+  await checkReflow(page, "external rectification form");
+  await checkAccessibility(page, "320px external rectification");
+  await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Accueil" }).click();
+  assert.match(await page.locator("main").textContent(), /Document à rectifier/);
+  const target = page.locator("a[href^='/documents/quittance/'][href$='/correction']").first();
+  await page.goto(new URL(await target.getAttribute("href"), base).href);
+  await page.getByLabel("Date réelle du document rectificatif").fill(today);
+  await page.getByLabel("Référence du document rectificatif").fill("JUSTIFICATIF-FICTIF");
+  await page.getByLabel("Motif ou précision").fill("Document extérieur conservé");
+  await page.getByRole("button", { name: "Enregistrer le justificatif de rectification" }).click();
+  await page.getByText(/Le document ci-dessous est toujours l’original/).waitFor();
+  await page.getByText(/JUSTIFICATIF-FICTIF/).waitFor();
+  assert.deepEqual(await pdfFrom(page, page.getByRole("link", { name: "Télécharger le PDF original" }), finalFilename), finalBytes);
+  await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Documents" }).click();
+  await page.getByText("Original · rectification extérieure déclarée", { exact: true }).waitFor();
+  console.log("320px keyboard, reflow and partial-to-final receipt journey with correction evidence passed");
 }
 
 export async function checkPartialProposalJourney(browser, base, property, checkAccessibility) {

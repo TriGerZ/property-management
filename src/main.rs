@@ -55,6 +55,10 @@ fn router(pool: PgPool) -> Router {
         .route("/rent/{id}", get(web::due_detail))
         .route("/partial", post(web::partial))
         .route("/documents", get(web::page))
+        .route(
+            "/documents/{kind}/{id}/correction",
+            get(web::document_review::review).post(web::document_review::save),
+        )
         .route("/settings", get(web::page).post(web::settings))
         .route("/rent/{id}/identity", post(web::confirm_identity))
         .route(

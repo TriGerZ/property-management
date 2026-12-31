@@ -1,6 +1,6 @@
 <details class="panel" id="payment-delivery-{{ tx.payment_id }}" {% if tx.needs_delivery() || draft.matches("partial_delivery", tx.payment_id) || tx.reconciliation_required %}open{% endif %}><summary>Remise du reçu du {{ tx.received_on.format("%d/%m/%Y") }} · {{ self.display_money(tx.amount_cents) }} €</summary>
 {% if !tx.delivered.is_empty() %}<p>Remise signée le {{ self.date_label(tx.delivered) }} {% if tx.channel=="email" %}par courriel avec accord{% else %}sur papier{% endif %}.{% if tx.reconciliation_required && tx.consent %} Accord pour courriel recueilli.{% endif %}</p>
-{% else if tx.reconciliation_required %}
+{% else if self.document_reviewed(true, tx.payment_id) %}<p>Remise de l’original non déclarée. <a href="/documents/recu/{{ tx.payment_id }}/correction">Consulter les corrections et le suivi</a>.</p>{% else if tx.reconciliation_required %}
 <p>PDF historique · remise non confirmée. {% if tx.delivery_tracked && tx.consent %}Accord pour courriel recueilli. {% endif %}Suivi suspendu pour ce décompte initial.</p>
 {% else %}
 <p class="muted small">{% if tx.final_receipt_issued %}Ce reçu a été remplacé par la quittance. Vous pouvez renseigner une remise réellement effectuée.{% else if tx.delivery_tracked %}À remettre. Signez le reçu avant sa transmission.{% else %}Remise non renseignée (historique). Enregistrer le suivi active le rappel de remise.{% endif %} Aucun envoi depuis l’application.</p>

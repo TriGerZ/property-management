@@ -6,11 +6,11 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 pub struct Handover {
     #[serde(default)]
-    requested_on: String,
-    consent: String,
-    delivered_on: String,
-    channel: String,
-    signed: Option<String>,
+    pub(super) requested_on: String,
+    pub(super) consent: String,
+    pub(super) delivered_on: String,
+    pub(super) channel: String,
+    pub(super) signed: Option<String>,
 }
 
 fn optional_date(value: &str) -> Result<Option<NaiveDate>> {
@@ -23,15 +23,15 @@ fn optional_date(value: &str) -> Result<Option<NaiveDate>> {
         .map_err(|_| AppError::Invalid("Date invalide."))
 }
 
-struct Declaration<'a> {
-    requested: Option<NaiveDate>,
-    agreed: bool,
-    delivered: Option<NaiveDate>,
-    channel: Option<&'a str>,
+pub(super) struct Declaration<'a> {
+    pub(super) requested: Option<NaiveDate>,
+    pub(super) agreed: bool,
+    pub(super) delivered: Option<NaiveDate>,
+    pub(super) channel: Option<&'a str>,
 }
 
 impl Handover {
-    fn validate(
+    pub(super) fn validate(
         &self,
         today: NaiveDate,
         issued: Option<NaiveDate>,
@@ -88,6 +88,7 @@ pub async fn request(
 ) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
     lock_due(&mut tx, id).await?;
+    super::document_review::guard_standard(&mut tx, false, id).await?;
     let (today, issued_on, existing_request): (NaiveDate, Option<NaiveDate>, Option<NaiveDate>) =
         sqlx::query_as("SELECT current_date,(SELECT issued_on FROM receipts WHERE due_id=$1),(SELECT requested_on FROM receipt_requests WHERE due_id=$1)")
             .bind(id)
@@ -120,6 +121,7 @@ pub async fn partial_delivery(
         .await?
         .ok_or(AppError::Missing)?;
     let final_issued = lock_due(&mut tx, due_id).await?;
+    super::document_review::guard_standard(&mut tx, true, id).await?;
     // Recheck the archive against the locked due: an unissued or reallocated
     // payment cannot acquire a delivery record for the wrong document.
     let (today, issued_on): (NaiveDate, NaiveDate) = sqlx::query_as(
