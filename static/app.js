@@ -69,6 +69,17 @@ if (form) {
     }
   }
   form.oninput = update;
+  fields.free_window.onchange = () => {
+    const option = fields.free_window.selectedOptions[0];
+    const min = option?.dataset.min ?? "";
+    const max = option?.dataset.max ?? "";
+    for (const date of [fields.start_on, fields.end_on]) {
+      if (date.value && ((min && date.value < min) || (max && date.value > max))) {
+        date.value = "";
+      }
+    }
+    update();
+  };
   back.onclick = () => show(index - 1);
   next.onclick = () => {
     update();
