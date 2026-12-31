@@ -41,6 +41,8 @@ if (form) {
       fields.tracking_start_on.required = mode === "date";
       fields.tracking_start_on.setCustomValidity(mode === "start" && cutoff ? "Effacez la date ou choisissez un suivi à partir de cette date." : "");
     }
+    const archiveOnly = form.dataset.archiveOnly === "yes" || (fields.archived?.value === "yes" && !fields.tracking_mode?.value && !fields.tracking_start_on?.value);
+    for (const field of [...amountFields, fields.charge_type, fields.due_day]) field.required = !archiveOnly;
     fields.free_window.setCustomValidity(chosen ? "" : "Choisissez une période disponible.");
     const [rent, charges] = amountFields.map(field => {
       const amount = cents(field.value);
@@ -83,12 +85,15 @@ if (form) {
       for (const field of form.querySelectorAll("label input, select")) {
         if (field === fields.free_window || field.closest("#qualifying-share-label")?.hidden) continue;
         const line = document.createElement("p");
-        if (field === fields.tracking_start_on && !field.value) continue;
+        if ((field === fields.tracking_start_on || field === fields.terms_effective_on) && !field.value) continue;
+        if (field.type === "checkbox" && !field.checked) continue;
         const value = field === fields.tracking_mode && !field.value
           ? (fields.tracking_start_on.value ? "À partir de la date choisie"
             : fields.archived.value === "yes" ? "Aucun · historique inconnu" : "Depuis le début du bail")
           : field.selectedOptions?.[0]?.textContent ?? field.value;
-        line.textContent = field.labels[0].firstChild.textContent + " · " + (value || "—");
+        line.textContent = field.type === "checkbox"
+          ? field.labels[0].textContent + " · Oui"
+          : field.labels[0].firstChild.textContent + " · " + (value || "—");
         review.append(line);
       }
       review.append("Total mensuel · " + output.value);
@@ -169,7 +174,8 @@ if (obligations) {
     if (condition === "notice") return current === "yes";
     if (condition === "renewal") return current !== "";
     if (condition === "leaving")
-      return current === "yes" || value("keys") !== "" || value("deductions") !== "";
+      return current === "yes" || obligations.dataset.keysRecorded === "yes" || value("deductions") !== "";
+    if (condition === "deposit_state") return current === "returned";
     if (condition === "deductions")
       return Number(value("deductions").replace(",", ".")) > 0;
     if (condition === "repair")

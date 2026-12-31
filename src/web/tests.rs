@@ -119,6 +119,7 @@ fn example_page() -> Page {
         review: Default::default(),
         partial_receipts: vec![],
         partial_receipt_tasks: vec![credit],
+        deposit_tasks: vec![],
         pending: vec![],
         today,
         expected: 94_000,
@@ -485,8 +486,8 @@ fn lease_editor_preserves_existing_terms_and_decimal_inputs() {
         tenant_postal_address: "Example address".into(),
         kind: "furnished".into(),
         start_on: "2026-12-01".into(),
-        rent_cents: 90_000,
-        charges_cents: 8_050,
+        rent_cents: Some(90_000),
+        charges_cents: Some(8_050),
         charge_type: "flat".into(),
         due_day: "31".into(),
         deposit: "900,00".into(),
@@ -525,7 +526,7 @@ fn rejected_lease_renders_error_and_preserves_input_without_exposing_other_tenan
     assert!(html.contains("Fictitious "));
     assert!(html.contains("data-max=\"2026-11-30\""));
     assert!(html.contains("sans fin renseignée"));
-    assert!(html.contains("name=\"rent\" inputmode=\"decimal\" required value=\"900\""));
+    assert!(html.contains("name=\"rent\" inputmode=\"decimal\" value=\"900\""));
 }
 
 #[tokio::test]
@@ -1895,4 +1896,69 @@ fn incomplete_issue_city_blocks_only_new_document_generation() {
     assert!(issued.contains("href=\"/receipts/12\""));
     assert!(issued.contains("href=\"/payment-receipts/7\""));
     assert!(issued.contains("action=\"/rent/12/request\""));
+}
+
+#[test]
+fn historical_archive_unknown_amounts_are_not_valid_for_tracked_leases() {
+    assert!(validate_financial_tracking(false, None, None, None, None, None).is_ok());
+    assert!(validate_financial_tracking(true, None, None, None, None, None).is_err());
+    assert!(
+        validate_financial_tracking(
+            true,
+            Some(90000),
+            Some(0),
+            Some(0),
+            Some("provisions"),
+            Some(1)
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn resolved_departure_dates_cannot_be_erased_or_changed() {
+    let departure = NaiveDate::from_ymd_opt(2024, 2, 10);
+    let keys = NaiveDate::from_ymd_opt(2024, 2, 12);
+    let resolved = NaiveDate::from_ymd_opt(2024, 2, 20);
+    assert!(validate_reconciled_dates((departure, keys, None), None, None).is_ok());
+    assert!(validate_reconciled_dates((departure, keys, resolved), departure, keys).is_ok());
+    assert!(validate_reconciled_dates((departure, keys, resolved), None, keys).is_err());
+    assert!(validate_reconciled_dates((departure, None, resolved), departure, keys).is_ok());
+    assert!(
+        validate_reconciled_dates(
+            (departure, None, resolved),
+            departure,
+            NaiveDate::from_ymd_opt(2024, 2, 21)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn pending_deposit_task_is_global_and_never_reported_as_a_rent_claim() {
+    let mut page = example_page();
+    let before = page.action_items().len();
+    let deadline = page.today.pred_opt().unwrap();
+    page.deposit_tasks.push(compliance::DepositTask {
+        id: 123,
+        label: "Bien de test".into(),
+        tenant_name: "Locataire fictif".into(),
+        deadline,
+        balance: 12345,
+    });
+    let actions = page.action_items();
+    assert_eq!(actions.len(), before + 1);
+    let task = actions
+        .iter()
+        .find(|task| task.href == "/leases/123/review#review-group-6")
+        .unwrap();
+    assert_eq!(task.label, "Suivre la restitution");
+    assert!(task.detail.contains("123,45 €"));
+    assert!(task.title.contains("Dépôt à restituer"));
+    page.month_filter = "2024-01".into();
+    assert!(
+        page.action_items()
+            .iter()
+            .any(|task| task.href == "/leases/123/review#review-group-6")
+    );
 }

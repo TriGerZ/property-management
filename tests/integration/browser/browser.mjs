@@ -277,6 +277,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
         await draft.locator("[name=end_on]").fill("2024-06-30");
         await draft.locator("[name=tracking_mode]").selectOption("start");
         await draft.locator("[name=rent]").fill("100");
+        await draft.locator("[name=charges]").fill("0");
         await draft.locator("[name=charge_type]").selectOption("provisions");
         await draft.locator("[name=due_day]").fill("5");
         await draft.locator("[name=deposit]").fill("0");
@@ -393,6 +394,7 @@ async function exerciseListNavigation(browser) {
     await page.getByRole("link", { name: "← Retour aux loyers" }).click();
     assert.equal(new URL(page.url()).searchParams.get("page"), "2");
     for (const id of [...first, ...second]) {
+      await post(`/rent/${id}/identity`, { ownership: "personal", tenant_name: "Locataire fictif navigation", tenant_address: "Adresse fictive", rental_address: "Adresse fictive", owner_name: "Bailleur fictif", owner_address: "Adresse fictive" });
       await post("/payments", { due_id: id, amount: "120", received_on: "2024-12-31", external_reference: `NAV-${property}-${id}` });
       await post(`/receipts/${id}`, {});
     }
@@ -519,6 +521,20 @@ async function exerciseIssuerSetup(browser) {
     const due = /^\/rent\/(\d+)$/.exec(new URL(page.url()).pathname);
     assert(due);
     const paymentDate = await page.locator("#payment-form [name=received_on]").getAttribute("max");
+    // A due starting before today requires explicit historical party review,
+    // even when it belongs to the current month. The fixture confirms the SCI
+    // snapshot rather than relying on current personal landlord details.
+    if (await page.locator("#identity-review").count()) {
+      await post("/rent/" + due[1] + "/identity", {
+        ownership: "sci", tenant_name: "Locataire fictif contrôle émetteur",
+        tenant_address: "42 rue Fictive", rental_address: "42 rue Fictive",
+        owner_name: "SCI fictive", owner_address: "43 rue Fictive",
+      });
+      await page.goto(new URL('/rent/' + due[1], base).href);
+    }
+    assert.equal(await page.locator("#identity-review").count(), 0);
+    const snapshot = page.locator("details.panel").filter({ hasText: "Coordonnées conservées pour cette échéance" });
+    assert.match(await snapshot.textContent(), /SCI fictive.*43 rue Fictive/);
     await post("/payments", {
       due_id: due[1], amount: "40", received_on: paymentDate, external_reference: "ISSUER-SCI-1",
     });

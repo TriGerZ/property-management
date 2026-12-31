@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Historique des échéances retirées · {{ lease.property_label }}</title><link rel="stylesheet" href="/style.css"></head>
+<body><a class="skip-link" href="#main">Aller au contenu principal</a>
+<main id="main" class="lease-review" tabindex="-1">
+<nav class="review-nav" aria-label="Navigation principale"><a href="/">Accueil</a><a href="/properties">Biens</a><a href="/rent">Loyers</a><a href="/documents">Documents</a><a href="/settings">Paramètres</a></nav>
+<a class="back-link" href="/properties/{{ lease.property_id }}/leases">← Locations · {{ lease.property_label }}</a>
+<header class="header"><div><h1>Historique des échéances retirées</h1><p class="muted">{{ lease.tenant_name }}</p></div></header>
+<p class="callout">Archives en lecture seule. Les montants initiaux ne constituent pas une créance. Ils sont exclus des échéances et des actions en cours. Les entrées, annulations, réaffectations et remboursements constituent un historique de saisie, pas un relevé bancaire.</p>
+{% for period in periods %}
+<section class="panel" id="cancelled-{{ period.id }}">
+<h2>{{ period.period_start.format("%d/%m/%Y") }} – {{ period.period_end.format("%d/%m/%Y") }}</h2>
+<p>{{ period.tenant_name }} · Échéance n° {{ period.id }} · Retirée le {{ period.cancelled_on.format("%d/%m/%Y") }}</p>
+<dl class="data-list"><div><dt>Date d’exigibilité initiale</dt><dd>{{ period.due_on.format("%d/%m/%Y") }}</dd></div><div><dt>Loyer initial</dt><dd>{{ self.money(period.rent_cents) }}</dd></div><div><dt>Charges initiales</dt><dd>{{ self.money(period.charges_cents) }}</dd></div></dl>
+{% if period.issued %}<a class="btn" href="/receipts/{{ period.id }}">Télécharger la quittance historique</a>{% endif %}
+<h3>Versements et historique des corrections</h3>
+{% for payment in self.payments_for(period.id) %}
+<article class="pending-period"><h4>Versement n° {{ payment.id }} · {{ payment.external_reference }}</h4>
+<p>Saisie d’origine : {{ self.money(payment.amount_cents) }} le {{ payment.received_on.format("%d/%m/%Y") }} · Échéance n° {{ payment.original_due }}. Une saisie peut avoir été corrigée ou annulée.</p>
+{% if payment.issued %}<a class="btn" href="/payment-receipts/{{ payment.id }}">Télécharger le reçu historique</a>{% endif %}
+{% for revision in self.revisions_for(payment.id) %}
+<p>Saisie le {{ revision.changed_on.format("%d/%m/%Y") }} · {% if revision.kind=="refund" %}Remboursement réel déclaré{% else if revision.kind=="transfer" %}Réaffectation de l’échéance n° {{ revision.from_due }} vers la n° {{ revision.due_id }}{% else if revision.kind=="reverse" %}Annulation de saisie{% else %}Rectification de saisie{% endif %} · {{ revision.reason }}.</p>
+{% if revision.kind=="refund" %}<p>{% if let Some(day)=revision.refund_on %}Date réelle du remboursement : {{ day.format("%d/%m/%Y") }}{% else %}Date réelle du remboursement non renseignée{% endif %}{% if let Some(amount)=revision.refund_cents %} · {{ self.money(*amount) }} remboursés{% endif %}.</p>{% endif %}
+<p>Après correction : {{ self.money(revision.amount_cents) }} affectés au {{ revision.received_on.format("%d/%m/%Y") }} · Échéance n° {{ revision.due_id }}.</p>
+{% endfor %}
+</article>
+{% else %}<p class="muted">Aucun versement ou correction conservé pour cette échéance.</p>{% endfor %}
+</section>
+{% else %}<section class="panel empty"><h2>Aucune échéance retirée</h2><p>Les échéances actives restent consultables dans Loyers.</p></section>{% endfor %}
+</main></body></html>

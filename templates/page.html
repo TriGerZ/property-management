@@ -128,13 +128,14 @@
                       </div>
                       <div>
                         <dt>Loyer hors charges</dt>
-                        <dd>{{ self.display_money(l.rent_cents) }} €</dd>
+                        <dd>{% if let Some(amount) = l.rent_cents %}{{ self.display_money(*amount) }} €{% else %}Non renseigné{% endif %}</dd>
                       </div>
                       <div>
                         <dt>Charges mensuelles</dt>
-                        <dd>{{ self.display_money(l.charges_cents) }} €</dd>
+                        <dd>{% if let Some(amount) = l.charges_cents %}{{ self.display_money(*amount) }} €{% else %}Non renseigné{% endif %}</dd>
                       </div>
                     </dl>
+                    {% if !l.terms_effective_on.is_empty() && (l.end_on.is_empty() || l.terms_effective_on<=l.end_on) %}<p class="muted small">Conditions enregistrées à partir du {{ self.date_label(l.terms_effective_on) }}.</p>{% endif %}
                     {% if l.tracking_start_on > l.start_on %}<p class="muted small">Suivi financier depuis le {{ self.date_label(l.tracking_start_on) }}. Historique antérieur inconnu.</p>{% endif %}
                     <a class="btn primary" href="/properties/{{ property.id }}/rent">Voir les loyers</a>
                   {% endif %}
@@ -220,13 +221,14 @@
                 </div>
                 <div>
                   <dt>Loyer hors charges</dt>
-                  <dd>{{ self.display_money(l.rent_cents) }} €</dd>
+                  <dd>{% if let Some(amount) = l.rent_cents %}{{ self.display_money(*amount) }} €{% else %}Non renseigné{% endif %}</dd>
                 </div>
                 <div>
                   <dt>Charges</dt>
-                  <dd>{{ self.display_money(l.charges_cents) }} € {% if l.charge_type=="flat" %}· forfait{% else if l.charge_type=="provisions" %}· provisions{% endif %}</dd>
+                  <dd>{% if let Some(amount) = l.charges_cents %}{{ self.display_money(*amount) }} €{% else %}Non renseigné{% endif %} {% if l.charge_type=="flat" %}· forfait{% else if l.charge_type=="provisions" %}· provisions{% endif %}</dd>
                 </div>
               </dl>
+              {% if !l.terms_effective_on.is_empty() && (l.end_on.is_empty() || l.terms_effective_on<=l.end_on) %}<p class="muted small">Conditions enregistrées à partir du {{ self.date_label(l.terms_effective_on) }}.</p>{% endif %}
               {% if !l.financial_tracking %}
                 <p class="callout">Archive sans suivi financier · historique des paiements inconnu. Aucune échéance générée.</p>
               {% else if !l.end_on.is_empty() && l.tracking_start_on > l.end_on %}
@@ -242,12 +244,13 @@
               {% if l.financial_tracking && l.due_day.is_empty() %}
                 <p class="callout warning">Complétez le bail pour activer les échéances.</p>
               {% else %}
-                <p class="muted">Exigible le {{ l.due_day }} · Dépôt {{ l.deposit }} €</p>
+                <p class="muted">{% if l.due_day.is_empty() %}Échéance non renseignée{% else %}Exigible le {{ l.due_day }}{% endif %} · Dépôt {% if l.deposit.is_empty() %}non renseigné{% else %}{{ l.deposit }} €{% endif %}</p>
               {% endif %}
               <div class="actions">
                 <a class="btn" href="/leases/{{ l.id }}/review">Obligations du bail</a>
                 <a class="btn" href="/properties/{{ property.id }}/lease?edit={{ l.id }}">Modifier le bail</a>
                 <a class="btn" href="/properties/{{ property.id }}/documents">Documents du bien</a>
+                <a class="btn" href="/leases/{{ l.id }}/financial-history">Historique des échéances retirées</a>
               </div>
             </article>
           {% else %}

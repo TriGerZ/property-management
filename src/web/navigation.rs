@@ -472,6 +472,22 @@ impl Page {
                 "▤",
             ));
         }
+        for deposit in &self.deposit_tasks {
+            actions.push(Task::new(
+                if deposit.deadline < today { 1 } else { 3 },
+                deposit.deadline,
+                format!("Dépôt à restituer · {}", deposit.label),
+                format!(
+                    "{} · {} € · délai ordinaire {}",
+                    deposit.tenant_name,
+                    self.display_money(deposit.balance as i64),
+                    deposit.deadline.format("%d/%m/%Y")
+                ),
+                format!("/leases/{}/review#review-group-6", deposit.id),
+                "Suivre la restitution",
+                "!",
+            ));
+        }
         for p in &self.properties {
             if !p.occupied {
                 actions.push(Task::new(
