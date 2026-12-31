@@ -183,6 +183,89 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     assert.equal(await input("rent").inputValue(), "901,10");
     assert.equal(await input("charges").inputValue(), "90,95");
     assert.equal(await input("end_on").inputValue(), "2024-05-31");
+    // Editing excludes the lease itself. Creation for the same property excludes its occupied days.
+    assert.equal(await input("start_on").getAttribute("max"), "");
+    await page.goto(new URL(`/properties/${property}/lease`, base).href);
+    await input("tenant_name").fill("Fictional overlap");
+    await next.click();
+    await assertStep(1);
+    await input("kind").selectOption("empty");
+    await input("free_window").selectOption("1");
+    assert.equal(await input("start_on").getAttribute("max"), "2024-04-30");
+    assert.equal(await input("end_on").getAttribute("max"), "2024-04-30");
+    assert.equal(await input("end_on").evaluate(element => element.required), true);
+    await input("start_on").fill("2024-05-01");
+    assert.equal(await valid(input("start_on")), false);
+    await input("start_on").fill("2024-04-29");
+    await input("end_on").fill("");
+    assert.equal(await valid(input("end_on")), false);
+    await input("free_window").focus();
+    await input("free_window").press("End");
+    assert.equal(await input("free_window").inputValue(), "2");
+    assert.equal(await input("start_on").inputValue(), "");
+    assert.equal(await input("start_on").getAttribute("min"), "2024-06-01");
+    assert.equal(await input("end_on").evaluate(element => element.required), false);
+    if (isMobile) {
+      await page.setViewportSize({ width: 320, height: 740 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+      await checkAccessibility(page, name + " narrow available periods");
+      await page.setViewportSize(viewport);
+    }
+    await checkAccessibility(page, name + " available periods");
+    // Bypass browser validation exactly as a manipulated form could.
+    const rejected = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === "/leases");
+    await wizard.evaluate(form => {
+      Object.assign(form.elements.start_on, { value: "2024-05-31" });
+      form.elements.end_on.value = "";
+      form.elements.rent.value = "123,45";
+      form.elements.charges.value = "6,78";
+      form.elements.charge_type.value = "flat";
+      form.elements.due_day.value = "5";
+      form.elements.deposit.value = "0";
+      HTMLFormElement.prototype.submit.call(form);
+    });
+    assert.equal((await rejected).status(), 400);
+    await page.locator("#lease-error").waitFor();
+    await assertStep(1);
+    assert(await focused(page.locator("#lease-error")));
+    assert.match(await page.locator("#lease-error").textContent(), /01\/05\/2024 au 31\/05\/2024/);
+    assert.equal(await input("tenant_name").inputValue(), "Fictional overlap");
+    assert.equal(await input("rent").inputValue(), "123,45");
+    assert.equal(await input("start_on").inputValue(), "2024-05-31");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+    await checkAccessibility(page, name + " styled conflict");
+    await page.goto(destination);
+    assert.equal(await page.locator(".lease-card").count(), 1);
+
+    if (!isMobile) {
+      const noJs = await browser.newContext({ javaScriptEnabled: false });
+      try {
+        const fallback = await noJs.newPage();
+        await fallback.goto(new URL(`/properties/${property}/lease`, base).href);
+        const draft = fallback.locator("#wizard");
+        await draft.locator("[name=tenant_name]").fill("Fictional no-JS");
+        await draft.locator("[name=kind]").selectOption("empty");
+        await draft.locator("[name=free_window]").selectOption("2");
+        await draft.locator("[name=start_on]").fill("2024-05-31");
+        await draft.locator("[name=end_on]").fill("2024-06-30");
+        await draft.locator("[name=rent]").fill("100");
+        await draft.locator("[name=charge_type]").selectOption("flat");
+        await draft.locator("[name=due_day]").fill("5");
+        await draft.locator("[name=deposit]").fill("0");
+        const blocked = fallback.waitForResponse(response => response.request().method() === "POST");
+        await draft.getByRole("button", { name: "Enregistrer le bail" }).click();
+        assert.equal((await blocked).status(), 400);
+        await fallback.locator("#lease-error").waitFor();
+        await draft.locator("[name=free_window]").selectOption("2");
+        await draft.locator("[name=start_on]").fill("2024-06-01");
+        const accepted = fallback.waitForResponse(response => response.request().method() === "POST");
+        await draft.getByRole("button", { name: "Enregistrer le bail" }).click();
+        assert.equal((await accepted).status(), 303);
+        await fallback.waitForURL(destination);
+        assert.equal(await fallback.locator(".lease-card").count(), 2);
+      } finally { await noJs.close(); }
+    }
+
     for (const route of ["/", "/properties", "/rent", "/documents", "/settings"]) {
       await page.goto(new URL(route, base).href);
       await checkAccessibility(page, name + " " + route);

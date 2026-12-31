@@ -85,6 +85,9 @@ fn example_page() -> Page {
         property: Property::default(),
         leases: vec![],
         edit: Lease::default(),
+        lease_draft: None,
+        availability: free_windows(&[]),
+        occupied_periods: vec![],
         dues: vec![due.clone()],
         tasks: vec![older, due],
         payments: vec![credit.clone()],
@@ -471,6 +474,29 @@ fn lease_editor_preserves_existing_terms_and_decimal_inputs() {
     );
 }
 
+#[test]
+fn rejected_lease_renders_error_and_preserves_input_without_exposing_other_tenants() {
+    let mut page = example_page();
+    page.section = "lease".into();
+    page.property.id = 42;
+    page.occupied_periods = vec![OccupiedPeriod {
+        start_on: "2026-12-01".parse().unwrap(),
+        end_on: None,
+    }];
+    page.availability = free_windows(&page.occupied_periods);
+    let mut draft = example_lease_form();
+    draft.tenant_name = "Fictitious <tenant>".into();
+    page.lease_draft = Some((draft, "Période déjà occupée".into(), 1));
+    let html = page.render().unwrap();
+    assert!(html.contains("id=\"lease-error\""));
+    assert!(html.contains("data-initial-step=\"1\""));
+    assert!(!html.contains("Fictitious <tenant>"));
+    assert!(html.contains("Fictitious "));
+    assert!(html.contains("data-max=\"2026-11-30\""));
+    assert!(html.contains("sans fin renseignée"));
+    assert!(html.contains("name=\"rent\" inputmode=\"decimal\" required value=\"900\""));
+}
+
 #[tokio::test]
 async fn pdf_download_preserves_bytes_and_attachment_headers() {
     let pdf = b"%PDF-1.7\nfictional\n%%EOF".to_vec();
@@ -640,12 +666,12 @@ fn example_lease_form() -> LeaseForm {
         tenant_email: String::new(),
         tenant_postal_address: None,
         kind: "empty".into(),
-        start_on: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        start_on: "2026-12-01".into(),
         end_on: String::new(),
         rent: "900".into(),
         charges: "40".into(),
         charge_type: "provisions".into(),
-        due_day: 5,
+        due_day: "5".into(),
         deposit: "900".into(),
     }
 }
@@ -680,11 +706,11 @@ async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
             ..example_lease_form()
         },
         LeaseForm {
-            due_day: 0,
+            due_day: "0".into(),
             ..example_lease_form()
         },
         LeaseForm {
-            due_day: 32,
+            due_day: "32".into(),
             ..example_lease_form()
         },
         LeaseForm {
@@ -710,8 +736,9 @@ async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
     ];
     for form in forms {
         assert!(matches!(
-            lease(State(pool.clone()), Form(form)).await,
-            Err(AppError::Invalid(_))
+            save_lease(&pool, &form).await,
+            Err(LeaseSaveError::Validation(AppError::Invalid(_), _)
+                | LeaseSaveError::Other(AppError::Invalid(_)))
         ));
     }
 }
