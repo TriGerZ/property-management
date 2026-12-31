@@ -119,13 +119,18 @@ pub async fn partial_delivery(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::Missing)?;
-    lock_due(&mut tx, due_id).await?;
+    let final_issued = lock_due(&mut tx, due_id).await?;
     // Recheck the archive against the locked due: an unissued or reallocated
     // payment cannot acquire a delivery record for the wrong document.
     let (today, issued_on): (NaiveDate, NaiveDate) = sqlx::query_as(
         "SELECT current_date,r.issued_on FROM payment_receipts r JOIN allocated_payments p ON p.id=r.payment_id WHERE r.payment_id=$1 AND p.due_id=$2",
     ).bind(id).bind(due_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Invalid("Générez le reçu avant de renseigner sa remise."))?;
     let d = f.validate(today, Some(issued_on), None)?;
+    if final_issued && d.delivered.is_none() {
+        return Err(AppError::Invalid(
+            "Ce reçu a été remplacé par la quittance. Renseignez uniquement une remise réellement effectuée.",
+        ));
+    }
     if d.requested.is_some() {
         return Err(AppError::Invalid(
             "Un reçu de paiement partiel ne nécessite pas de demande enregistrée.",
@@ -137,7 +142,9 @@ pub async fn partial_delivery(
         .bind(id).bind(d.agreed).bind(d.delivered).bind(d.channel).bind(d.delivered.is_some())
         .fetch_optional(&mut *tx).await?.ok_or(AppError::Invalid("Remise déjà enregistrée."))?;
     tx.commit().await?;
-    Ok(Redirect::to(&format!("/rent/{due_id}#payment-delivery-{id}")))
+    Ok(Redirect::to(&format!(
+        "/rent/{due_id}#payment-delivery-{id}"
+    )))
 }
 
 #[cfg(test)]
@@ -158,7 +165,9 @@ mod tests {
         assert!(d.requested.is_none());
         assert_eq!(d.delivered, Some(today));
         assert_eq!(
-            f.validate(today, Some(today), Some(today)).unwrap().requested,
+            f.validate(today, Some(today), Some(today))
+                .unwrap()
+                .requested,
             Some(today)
         );
         assert!(f.validate(today, None, None).is_err());

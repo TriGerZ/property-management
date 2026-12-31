@@ -54,6 +54,6 @@ while IFS='|' read -r kind id; do
           WHERE current_database()='portfolio_demo' AND d.payment_id=$id AND l.payment_id=d.payment_id
           AND l.period_start<date_trunc('month',current_date) AND d.delivered_on IS NULL AND NOT d.email_agreed" ;;
   esac
-  "${stack[@]}" exec -T demo-db sh /opt/pm/as-owner.sh psql -X -qAt -U property_manager -d portfolio_demo -v ON_ERROR_STOP=1 -c "$sql"
+  "${stack[@]}" exec -T demo-db sh /opt/pm/as-owner.sh psql -X -qAt -U property_manager -d portfolio_demo -v ON_ERROR_STOP=1 -c "$sql" </dev/null
 done <<< "$ids"
 echo "Demo ready at $base"
