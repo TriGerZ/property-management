@@ -1,0 +1,9 @@
+# Only for the uniquely named demo lifecycle test. Never use with the normal demo project.
+services:
+  demo:
+    image: property-management:ci
+    pull_policy: never
+    environment:
+      INTEGRATION_TEST_TOKEN: ${INTEGRATION_TEST_TOKEN:?Set the disposable integration token}
+    ports: !override
+      - "127.0.0.1::8080"

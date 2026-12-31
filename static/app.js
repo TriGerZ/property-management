@@ -5,19 +5,30 @@ if (form) {
   const output = form.querySelector("output");
   const fields = form.elements;
   let index = 0;
-  for (const field of [fields.rent, fields.charges, fields.deposit]) {
-    field.pattern = "[0-9]+([,.][0-9]{1,2})?";
+  // Mirror the server's decimal syntax and per-field maximum in cents.
+  const amountPattern = String.raw`\s*[0-9]+([,.][0-9]{0,2})?\s*`;
+  const amountFormat = new RegExp("^" + amountPattern + "$");
+  const amountFields = [fields.rent, fields.charges, fields.deposit];
+  for (const field of amountFields) field.pattern = amountPattern;
+
+  function cents(value) {
+    if (!amountFormat.test(value)) return null;
+    const [whole, fraction = ""] = value.trim().split(/[,.]/);
+    const amount = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+    return Number.isSafeInteger(amount) && amount <= 100_000_000_000 ? amount : null;
   }
-  function cents(input) {
-    const [whole, fraction = ""] = input.value.split(/[,.]/);
-    return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-  }
+
   function update() {
     fields.end_on.min = fields.start_on.value;
-    const total = cents(fields.rent) + cents(fields.charges);
-    output.value = Number.isSafeInteger(total)
-      ? Math.floor(total / 100) + "," + String(total % 100).padStart(2, "0") + " €" : "—";
-    fields.rent.setCustomValidity(total === 0 ? "Le total doit être positif." : "");
+    const [rent, charges] = amountFields.map(field => {
+      const amount = cents(field.value);
+      field.setCustomValidity(field.value !== "" && amount === null ? "Montant invalide ou trop élevé." : "");
+      return amount;
+    });
+    const total = rent === null || charges === null ? null : rent + charges;
+    output.value = total === null
+      ? "—" : Math.floor(total / 100) + "," + String(total % 100).padStart(2, "0") + " €";
+    if (total === 0) fields.rent.setCustomValidity("Le total doit être positif.");
   }
   function show(step, focus = true) {
     index = step;

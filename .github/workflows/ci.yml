@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   quality:
+    # Retain this name during the required-check transition.
     name: Rust quality
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -41,8 +42,8 @@ jobs:
             ~/.cargo/git/db
             ~/.cargo/git/checkouts
             target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
+          key: cargo-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-static-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
       - name: Lint workflows, shell scripts and JavaScript
         run: |
           archive=actionlint_1.7.12_linux_amd64.tar.gz
@@ -57,6 +58,8 @@ jobs:
           "$RUNNER_TEMP/actionlint"
           shellcheck scripts/*.sh tests/integration/*.sh
           node --check static/app.js
+          node --check tests/integration/browser/browser.mjs
+          python3 scripts/check-compliance.py
       - name: Check Docker and local Rust versions match
         run: |
           python3 - <<'PY'
@@ -92,6 +95,36 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
+
+  unit:
+    name: Unit tests and coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Activate pinned Rust toolchain
+        id: rust
+        run: |
+          rustup toolchain install
+          rustup show
+          rustc --version
+          cargo --version
+          echo "version=$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache Cargo dependencies and build outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            ~/.cargo/git/checkouts
+            target/llvm-cov-target
+          key: cargo-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
       - name: Install pinned cargo-llvm-cov
         run: |
           archive=cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
@@ -121,42 +154,25 @@ jobs:
       - name: Upload coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rust-unit-coverage
+          name: rust-unit-coverage-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/coverage
           retention-days: 7
           if-no-files-found: error
 
-  integration:
-    name: Packaged application integration
+  build:
+    name: Build image
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_DB: property_management_test
-          POSTGRES_USER: property_management_test
-          POSTGRES_PASSWORD: local_ci_only
-          PGUSER: property_management_test
-          PGDATABASE: property_management_test
-          PGPASSWORD: local_ci_only
-          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
-        options: >-
-          --health-cmd="pg_isready -h 127.0.0.1"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+    timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      image_sha256: ${{ steps.export.outputs.sha256 }}
+      image_id: ${{ steps.export.outputs.image_id }}
+      revision: ${{ steps.export.outputs.revision }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Migration upgrade test
-        env:
-          DB_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          docker cp migrations "$DB_CONTAINER:/tmp/migrations"
-          docker exec -i -w /tmp "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 < tests/integration/upgrade.sql
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and load the application image
@@ -166,60 +182,126 @@ jobs:
         with:
           context: .
           tags: property-management:ci
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           load: true
           push: false
           cache-from: type=gha,scope=property-management-ci
           cache-to: type=gha,scope=property-management-ci,mode=max,ignore-error=true
-      - name: Start the built image
+      - name: Export image and verify identity
+        id: export
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-image"
+          archive="$RUNNER_TEMP/ci-image/property-management.tar.gz"
+          revision=$(git rev-parse HEAD)
+          test "$revision" = "$GITHUB_SHA"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' property-management:ci)" = "$revision"
+          docker save property-management:ci | gzip -1 > "$archive"
+          {
+            echo "sha256=$(sha256sum "$archive" | cut -d ' ' -f1)"
+            echo "image_id=$(docker image inspect --format '{{.Id}}' property-management:ci)"
+            echo "revision=$revision"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload the tested image
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: property-management-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-image/property-management.tar.gz
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+
+  integration:
+    # Old required check name is preserved until the gate transition is complete.
+    name: Packaged application integration
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download exact image artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/ci-image
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify and load image
         env:
-          SERVICE_NETWORK: ${{ job.services.postgres.network }}
+          EXPECTED_IMAGE_SHA256: ${{ needs.build.outputs.image_sha256 }}
+          EXPECTED_IMAGE_ID: ${{ needs.build.outputs.image_id }}
+          EXPECTED_IMAGE_REVISION: ${{ needs.build.outputs.revision }}
+        run: bash scripts/load-test-image.sh "$RUNNER_TEMP/ci-image/property-management.tar.gz"
+      - name: Install PDF test dependency if needed
         run: |
-          docker run --detach --name property-management-ci \
-            --network "$SERVICE_NETWORK" \
-            --publish 127.0.0.1:8080:8080 \
-            --env DATABASE_URL=postgresql://property_management_test:local_ci_only@postgres:5432/property_management_test \
-            --env RUST_LOG=info \
-            property-management:ci
-      - name: HTTP and PostgreSQL integration tests
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y poppler-utils
+          fi
+      - name: Backend integration and recovery
+        run: bash scripts/integration.sh --no-build backend
+
+  browser:
+    name: Browser and accessibility
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download exact image artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/ci-image
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify and load image
         env:
-          TEST_BASE_URL: http://127.0.0.1:8080
+          EXPECTED_IMAGE_SHA256: ${{ needs.build.outputs.image_sha256 }}
+          EXPECTED_IMAGE_ID: ${{ needs.build.outputs.image_id }}
+          EXPECTED_IMAGE_REVISION: ${{ needs.build.outputs.revision }}
+        run: bash scripts/load-test-image.sh "$RUNNER_TEMP/ci-image/property-management.tar.gz"
+      - name: Set up pinned Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          cache: npm
+          cache-dependency-path: tests/integration/browser/package-lock.json
+      - name: Install pinned browser test dependencies
         run: |
-          bash tests/integration/smoke.sh
-          # A duplicate payment is an expected HTTP 409, not a SQL error.
-          if grep -Fq '23505' <<< "$(docker logs property-management-ci 2>&1)"; then
-            echo 'Unexpected unique-constraint error in the application log.' >&2
-            exit 1
-          fi
-      - name: Verify the fictional demo stack
+          npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
+          (cd tests/integration/browser && npx --no-install playwright install --with-deps chromium)
+      - name: Browser, accessibility and demo lifecycle
+        run: bash scripts/integration.sh --no-build browser
+
+  gate:
+    name: CI gate
+    if: ${{ always() }}
+    needs: [quality, unit, build, integration, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every check to succeed
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
         run: |
-          docker tag property-management:ci property-management:demo
-          bash scripts/demo.sh --no-build
-          bash tests/integration/demo.sh
-          demo_stack=(docker compose -p portfolio-demo -f compose.demo.yml)
-          fingerprint() {
-            "${demo_stack[@]}" exec -T demo-db psql -X -qAt -U postgres -d portfolio_demo -v ON_ERROR_STOP=1 \
-              -c "SELECT (SELECT md5(string_agg(md5(pdf),',' ORDER BY due_id)) FROM receipts) || (SELECT md5(string_agg(md5(pdf),',' ORDER BY payment_id)) FROM payment_receipts)"
-          }
-          before=$(fingerprint)
-          # Exercise edited demo data, not a pristine fixture only.
-          test "$(curl -fsS -o /dev/null -w '%{http_code}' -H 'Origin: http://127.0.0.1:8082' \
-            -d 'name=Lou+Fable&address=1+place+Imaginaire&email=demo-edited@example.invalid&phone=&receipt_city=Ville-Rêve' \
-            http://127.0.0.1:8082/settings)" = 303
-          bash scripts/demo.sh --no-build
-          bash tests/integration/demo.sh
-          test "$before" = "$(fingerprint)"
-          test "$("${demo_stack[@]}" exec -T demo-db psql -X -qAt -U postgres -d portfolio_demo \
-            -c "SELECT email FROM landlord")" = demo-edited@example.invalid
-          echo 'Demo relaunch preserved user edits and archived PDFs.'
-      - name: Demo stack logs and cleanup
-        if: always()
-        run: |
-          docker compose -p portfolio-demo -f compose.demo.yml logs
-          docker compose -p portfolio-demo -f compose.demo.yml down --timeout 1
-      - name: Application logs and cleanup
-        if: always()
-        run: |
-          if docker container inspect property-management-ci >/dev/null 2>&1; then
-            docker logs property-management-ci
-            docker rm --force property-management-ci
-          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          jobs = json.loads(os.environ["JOB_RESULTS"])
+          expected = {"quality", "unit", "build", "integration", "browser"}
+          for name, result in sorted(jobs.items()):
+              print(f"{name}: {result.get('result', 'missing')}")
+          if set(jobs) != expected or any(job.get("result") != "success" for job in jobs.values()):
+              sys.exit("A mandatory CI job did not succeed.")
+          PY

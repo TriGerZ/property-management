@@ -2,9 +2,10 @@ use axum::{
     Router,
     routing::{get, post},
 };
-use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{env, net::SocketAddr};
 
+mod integration_guard;
 mod receipt;
 mod web;
 
@@ -20,12 +21,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&database_url)
         .await?;
     sqlx::migrate!().run(&pool).await?;
-    let app = Router::new()
+    let app = router(pool);
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    tracing::info!(%bind, "Local application started");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn router(pool: PgPool) -> Router {
+    Router::new()
         .route("/", get(web::page))
         .route("/style.css", get(web::style))
         .route("/identity-mark.svg", get(web::identity_mark))
         .route("/livez", get(|| async { "OK" }))
         .route("/readyz", get(web::ready))
+        .route("/integration-check", get(integration_guard::check))
         .route("/app.js", get(web::script))
         .route("/properties", get(web::page).post(web::property))
         .route("/properties/new", get(web::page))
@@ -47,9 +57,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(web::download_payment_receipt).post(web::issue_payment_receipt),
         )
         .layer(axum::middleware::from_fn(web::local_only))
-        .with_state(pool);
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    tracing::info!(%bind, "Local application started");
-    axum::serve(listener, app).await?;
-    Ok(())
+        .with_state(pool)
 }

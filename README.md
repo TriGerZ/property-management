@@ -38,7 +38,7 @@ Once configured:
 docker compose up --build -d
 ```
 
-Open <http://localhost:8080>. The app binds only to localhost. Do not expose it on a LAN or the internet without authentication and TLS. PostgreSQL uses a persistent Docker volume. `docker compose down` preserves the volume; do not use `down -v` on real data. Never commit `.env`, backups or personal documents. Mac and Windows must use one running instance and one database; do not run two independent copies against the same portfolio or sync live PostgreSQL files through iCloud.
+Open <http://localhost:8080>. The app binds only to localhost. Do not expose it on a LAN or the internet without authentication and TLS. Before entering real data, follow the [backup and recovery guide](docs/backup-restore.md). PostgreSQL uses a persistent Docker volume. `docker compose down` preserves the volume; do not use `down -v` on real data. Never commit `.env`, backups or personal documents. Mac and Windows must use one running instance and one database; do not run two independent copies against the same portfolio or sync live PostgreSQL files through iCloud.
 
 ## MVP 0.2
 
@@ -59,4 +59,4 @@ cargo test --locked --lib --bins
 bash scripts/integration.sh
 ```
 
-Unit tests and integration tests run in independent CI jobs. The unit job also publishes a free local LLVM coverage report; see the [developer guide](docs/development.md). See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, backups and restricted access; keep Helm and Argo CD out of the MVP until required.
+Static checks, unit coverage, an immutable image build, backend/recovery and browser/accessibility run in separate CI jobs with a strict final gate. The unit job publishes an LLVM coverage artifact. See the [developer guide](docs/development.md) and [compliance checks](docs/compliance-checks.md). See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, automated backups and restricted access; keep Helm and Argo CD out of the MVP until required.
