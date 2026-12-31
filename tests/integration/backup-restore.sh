@@ -83,7 +83,7 @@ docker exec "$source_db" sh /opt/pm/as-owner.sh pg_dump -w -h 127.0.0.1 -U "$sou
 [[ -s "$tmp/portfolio.dump" ]]
 
 # Prove the operator's encrypted save/restore path, including migration off a legacy superuser.
-bash tests/integration/operator-recovery.sh "$tmp/portfolio.dump" "$tmp/original.fingerprint" "$postgres_image"
+bash tests/integration/operator-recovery.sh "$tmp/portfolio.dump" "$tmp/original.fingerprint" "$postgres_image" "$app_image"
 
 # Use a unique network and new containers. PostgreSQL has no published host port,
 # and the destination has different credentials and a memory-only data directory.
