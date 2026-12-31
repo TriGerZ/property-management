@@ -9,7 +9,7 @@ db_user="${TEST_DB_USER:?Set the disposable database user}"
 [[ "$base" =~ ^http://(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$ ]] || { echo 'Refusing a non-loopback test URL.' >&2; exit 1; }
 [[ "$token" =~ ^[0-9a-f]{64}$ ]] || { echo 'A fresh 32-byte hexadecimal integration token is required.' >&2; exit 1; }
 case "$db_name:$db_user" in
-  property_management_test:property_management_test|portfolio_demo:postgres) ;;
+  property_management_test:property_manager|portfolio_demo:property_manager) ;;
   *) echo 'Refusing an unrecognized test database/user.' >&2; exit 1 ;;
 esac
 
@@ -21,7 +21,7 @@ request() {
   curl --noproxy '*' --connect-timeout 5 --max-time 30 "$@"
 }
 sql() {
-  docker exec "$db_container" psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 -c "$1"
+  docker exec "$db_container" sh /opt/pm/as-owner.sh psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 -c "$1"
 }
 release_lock() {
   if [[ -n "$lock_pid" ]]; then
@@ -93,7 +93,7 @@ start_lock() {
   local statement="$1" fifo="$tmp/lock-input"
   rm -f "$fifo"
   mkfifo "$fifo"
-  docker exec -i -e PGAPPNAME="$lock_name" "$db_container" psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 <"$fifo" >"$tmp/lock-output" 2>&1 &
+  docker exec -i -e PGAPPNAME="$lock_name" "$db_container" sh /opt/pm/as-owner.sh psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 <"$fifo" >"$tmp/lock-output" 2>&1 &
   lock_pid=$!
   exec {lock_fd}>"$fifo"
   printf 'BEGIN;\n%s;\n' "$statement" >&"$lock_fd"

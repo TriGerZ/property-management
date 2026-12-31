@@ -4,24 +4,25 @@ services:
     image: postgres:18
     environment:
       POSTGRES_DB: property_management_test
-      POSTGRES_USER: property_management_test
-      POSTGRES_PASSWORD: local_ci_only
-      PGUSER: property_management_test
-      PGDATABASE: property_management_test
-      PGPASSWORD: local_ci_only
+      POSTGRES_USER: pm_bootstrap
+      POSTGRES_PASSWORD: disposable_bootstrap_only
+      PM_APP_PASSWORD: local_ci_only
       POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
       TZ: Europe/Paris
+    volumes:
+      - ./ops/postgres/bootstrap.sh:/docker-entrypoint-initdb.d/10-owner.sh:ro
+      - ./ops/postgres:/opt/pm:ro
     tmpfs:
       - /var/lib/postgresql
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1"]
+      test: ["CMD", "sh", "/opt/pm/check-owner.sh"]
       interval: 2s
       retries: 20
   app:
     image: property-management:ci
     pull_policy: never
     environment:
-      DATABASE_URL: postgresql://property_management_test:local_ci_only@test-db:5432/property_management_test
+      DATABASE_URL: postgresql://property_manager:local_ci_only@test-db:5432/property_management_test
       BIND_ADDR: 0.0.0.0:8080
       INTEGRATION_TEST_TOKEN: ${INTEGRATION_TEST_TOKEN:?Set the disposable integration token}
       TZ: Europe/Paris

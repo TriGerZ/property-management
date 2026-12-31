@@ -8,6 +8,26 @@ pub enum Settlement {
     Overpaid { excess_cents: u64 },
 }
 
+impl Settlement {
+    /// Classify ledger amounts in cents. Due creation validates the amount owed separately.
+    pub fn from_totals(expected: u64, allocated: u64) -> Self {
+        match allocated.cmp(&expected) {
+            std::cmp::Ordering::Equal => Self::Paid,
+            std::cmp::Ordering::Less if allocated == 0 => Self::Unpaid,
+            std::cmp::Ordering::Less => Self::Partial {
+                remaining_cents: expected - allocated,
+            },
+            std::cmp::Ordering::Greater => Self::Overpaid {
+                excess_cents: allocated - expected,
+            },
+        }
+    }
+
+    pub fn is_outstanding(self) -> bool {
+        matches!(self, Self::Unpaid | Self::Partial { .. })
+    }
+}
+
 /// A rent due records the actual amount owed for a period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RentDue {
@@ -35,17 +55,10 @@ impl RentDue {
     }
 
     pub fn settlement(self, allocated_cents: u64) -> Result<Settlement, RentError> {
-        let total = self.total_cents()?;
-        Ok(match allocated_cents {
-            0 => Settlement::Unpaid,
-            paid if paid < total => Settlement::Partial {
-                remaining_cents: total - paid,
-            },
-            paid if paid == total => Settlement::Paid,
-            paid => Settlement::Overpaid {
-                excess_cents: paid - total,
-            },
-        })
+        Ok(Settlement::from_totals(
+            self.total_cents()?,
+            allocated_cents,
+        ))
     }
 
     /// Only a fully reconciled rent is eligible for automatic receipt issuance.

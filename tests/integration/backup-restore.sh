@@ -14,7 +14,7 @@ app_image="${TEST_APP_IMAGE:?Set the locally built application image}"
 [[ "$source_db" =~ ^[[:xdigit:]]{12,64}$ ]]
 [[ "$source_token" =~ ^[[:xdigit:]]{64}$ ]]
 case "$database:$source_user" in
-  property_management_test:property_management_test|portfolio_demo:postgres) ;;
+  property_management_test:property_manager|portfolio_demo:property_manager) ;;
   *) echo 'Refusing to back up a non-test database.' >&2; exit 1 ;;
 esac
 [[ "$app_image" == property-management:ci || "$app_image" == property-management:demo ]]
@@ -30,7 +30,7 @@ source_db=$(docker inspect --type container --format '{{.Id}}' "$source_db")
 db_sql() {
   local container="$1" db_user="$2"
   shift 2
-  docker exec -i "$container" psql -X -qAt -w -v ON_ERROR_STOP=1 \
+  docker exec -i "$container" sh /opt/pm/as-owner.sh psql -X -qAt -w -v ON_ERROR_STOP=1 \
     -h 127.0.0.1 -U "$db_user" -d "$database" "$@"
 }
 [[ "$(db_sql "$source_db" "$source_user" -c 'SELECT current_database()')" == "$database" ]]
@@ -59,24 +59,7 @@ trap cleanup EXIT
 # Fingerprint all persisted rows, including foreign keys, archived PDF bytes, the
 # SQLx migration ledger, and sequence values. No row contents are written to logs.
 fingerprint() {
-  db_sql "$1" "$2" <<'SQL'
-SET TIME ZONE 'UTC';
-WITH table_contents(name, rows) AS (
-    SELECT 'landlord', jsonb_agg(to_jsonb(t) ORDER BY singleton) FROM landlord t
-    UNION ALL SELECT 'properties', jsonb_agg(to_jsonb(t) ORDER BY id) FROM properties t
-    UNION ALL SELECT 'leases', jsonb_agg(to_jsonb(t) ORDER BY id) FROM leases t
-    UNION ALL SELECT 'rent_dues', jsonb_agg(to_jsonb(t) ORDER BY id) FROM rent_dues t
-    UNION ALL SELECT 'payments', jsonb_agg(to_jsonb(t) ORDER BY id) FROM payments t
-    UNION ALL SELECT 'receipts', jsonb_agg(to_jsonb(t) ORDER BY due_id) FROM receipts t
-    UNION ALL SELECT 'payment_receipts', jsonb_agg(to_jsonb(t) ORDER BY payment_id) FROM payment_receipts t
-    UNION ALL SELECT '_sqlx_migrations', jsonb_agg(to_jsonb(t) ORDER BY version) FROM _sqlx_migrations t
-)
-SELECT name, jsonb_array_length(coalesce(rows, '[]'::jsonb)),
-    encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex')
-FROM table_contents ORDER BY name;
-SELECT sequencename, last_value FROM pg_sequences
-WHERE schemaname = 'public' ORDER BY sequencename;
-SQL
+  db_sql "$1" "$2" < ops/postgres/inventory.sql
 }
 
 # These fixtures must include both kinds of archived document, not only an empty schema.
@@ -95,20 +78,25 @@ file_hash() {
 fingerprint "$source_db" "$source_user" > "$tmp/original.fingerprint"
 
 # Consistent custom-format dump; no owner or ACL assumptions in the restored environment.
-docker exec "$source_db" pg_dump -w -h 127.0.0.1 -U "$source_user" -d "$database" \
+docker exec "$source_db" sh /opt/pm/as-owner.sh pg_dump -w -h 127.0.0.1 -U "$source_user" -d "$database" \
   --format=custom --no-owner --no-acl > "$tmp/portfolio.dump"
 [[ -s "$tmp/portfolio.dump" ]]
+
+# Prove the operator's encrypted save/restore path, including migration off a legacy superuser.
+bash tests/integration/operator-recovery.sh "$tmp/portfolio.dump" "$tmp/original.fingerprint" "$postgres_image"
 
 # Use a unique network and new containers. PostgreSQL has no published host port,
 # and the destination has different credentials and a memory-only data directory.
 restore_network=$(docker network create "portfolio-restore-$$-$RANDOM")
-restore_user="restore_$RANDOM"
+restore_user=property_manager
 restore_password=$(openssl rand -hex 32)
 restore_token=$(openssl rand -hex 32)
 restore_db=$(docker run --pull=never --detach --rm \
   --network "$restore_network" --network-alias restore-db \
-  --env "POSTGRES_DB=$database" --env "POSTGRES_USER=$restore_user" \
-  --env "POSTGRES_PASSWORD=$restore_password" --env "PGPASSWORD=$restore_password" \
+  --mount "type=bind,src=$PWD/ops/postgres/bootstrap.sh,dst=/docker-entrypoint-initdb.d/10-owner.sh,readonly" \
+  --mount "type=bind,src=$PWD/ops/postgres,dst=/opt/pm,readonly" \
+  --env "POSTGRES_DB=$database" --env POSTGRES_USER=pm_bootstrap \
+  --env "POSTGRES_PASSWORD=$(openssl rand -hex 32)" --env "PM_APP_PASSWORD=$restore_password" \
   --env 'POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256' \
   --tmpfs /var/lib/postgresql "$postgres_image")
 [[ "$restore_db" != "$source_db" ]]
@@ -119,7 +107,7 @@ done
 [[ "$(db_sql "$restore_db" "$restore_user" -c 'SELECT current_database()')" == "$database" ]]
 [[ "$(db_sql "$restore_db" "$restore_user" -c 'SHOW server_version_num')" == "$server_version" ]]
 [[ "$(db_sql "$restore_db" "$restore_user" -c "SELECT to_regclass('public.properties') IS NULL")" == t ]]
-docker exec -i "$restore_db" pg_restore -w -h 127.0.0.1 -U "$restore_user" -d "$database" \
+docker exec -i "$restore_db" sh /opt/pm/as-owner.sh pg_restore -w -h 127.0.0.1 -U "$restore_user" -d "$database" \
   --exit-on-error --single-transaction --no-owner --no-acl < "$tmp/portfolio.dump"
 
 restore_app=$(docker run --pull=never --detach --rm \

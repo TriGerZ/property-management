@@ -1,6 +1,6 @@
 # Property Management
 
-Single-user, private property management assistant. Source code, documentation and logs are in English; the French UI and tenant-facing rent receipts remain in French. No actual tenant data or secrets are committed.
+A single-user property management assistant with public source code and private, local data. Source code, documentation and logs are in English; the French UI and tenant-facing rent receipts remain in French. No actual tenant data or secrets are committed.
 
 ## Try 0.2 with fictional data
 
@@ -17,7 +17,7 @@ Open <http://127.0.0.1:8082>. The opt-in demo creates a realistic fictional port
 - Over a year of rent history with different rents, charges, due days and deposits. The current month includes a fully paid rent awaiting a receipt, a partial payment, unpaid rents, and an overpayment; one prior month remains outstanding.
 - Real downloadable PDF rent receipts for settled historical rents, plus partial-payment receipts (one superseded by a later full receipt and one still to generate), all created through the application document workflow.
 
-Try the dashboard's action list and filters, property and tenant histories, payment entry, generation and download of a receipt, and confirmation of an incomplete month. All names, addresses, financial amounts and contacts are invented. The current MVP does not yet support expense records, lease attachments or tracking receipt delivery.
+Try the dashboard's action list and filters, property and tenant histories, payment entry, generation and download of a receipt, and confirmation of an incomplete month. The synthetic fixture is [scripts/demo-data.sql](scripts/demo-data.sql). All names, addresses, financial amounts and contacts in it are invented; never replace it with a personal export. The current MVP does not yet support expense records, lease attachments or tracking receipt delivery.
 
 The demo uses a separate PostgreSQL database on temporary storage and never touches the standard application's database or its volumes. Running the script again while the demo database is running does not duplicate records or overwrite your edits. To start over, remove **only** the demo stack and relaunch:
 
@@ -38,11 +38,11 @@ Once configured:
 docker compose up --build -d
 ```
 
-Open <http://localhost:8080>. The app binds only to localhost. Do not expose it on a LAN or the internet without authentication and TLS. Before entering real data, follow the [backup and recovery guide](docs/backup-restore.md). PostgreSQL uses a persistent Docker volume. `docker compose down` preserves the volume; do not use `down -v` on real data. Never commit `.env`, backups or personal documents. Mac and Windows must use one running instance and one database; do not run two independent copies against the same portfolio or sync live PostgreSQL files through iCloud.
+Open <http://localhost:8080>. The app binds only to localhost. Do not expose it on a LAN or the internet without authentication and TLS. Before entering real data, follow the [backup and recovery guide](docs/backup-restore.md). PostgreSQL uses a persistent Docker volume. `docker compose down` preserves the volume; do not use `down -v` on real data. Keep `.env` private and keep exports, backups and personal documents outside the checkout. Mac and Windows must use one running instance and one database; do not run two independent copies against the same portfolio or sync live PostgreSQL files through iCloud.
 
 ## MVP 0.2
 
-- Configure landlord details once in **Paramètres**. Add a property, open **Locations**, and review the three-step lease form before saving. List joint tenants together as they should appear on the receipt.
+- Configure landlord details once in **Paramètres**. Add a property, open **Locations**, and review the lease details before saving. List joint tenants together as they should appear on the receipt.
 - **Tableau de bord** totals rent periods starting in the selected month (the current one by default). Receipts of money count towards the period they settle. Outstanding late balances from earlier months remain in the priority list.
 - **Loyers** generates full calendar months through today from the lease. Confirm amounts and deadlines for incomplete months separately. Record each confirmed credit with its unique reference.
 - **Documents** lists issued PDF receipts, also available from each property. Issue a rent receipt after exact settlement, or a distinct payment receipt for a partial credit. Verify the landlord and tenant details, and sign the PDF before transmission. See the [official-model receipt reference](docs/rent-receipts.md). Repeat downloads return the archived bytes.
@@ -56,7 +56,15 @@ Bank, syndic and iCloud integrations, diagnostics, automatic IRL adjustments, co
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --lib --bins
-bash scripts/integration.sh
+python3 scripts/check-compliance.py
+bash scripts/integration.sh all
 ```
 
-Static checks, unit coverage, an immutable image build, backend/recovery and browser/accessibility run in separate CI jobs with a strict final gate. The unit job publishes an LLVM coverage artifact. See the [developer guide](docs/development.md) and [compliance checks](docs/compliance-checks.md). See [architecture.md](docs/architecture.md) for technical decisions and planned tests. For future cloud deployment, add authentication, TLS, automated backups and restricted access; keep Helm and Argo CD out of the MVP until required.
+See the [developer guide](docs/development.md#5-tests) for prerequisites and targeted suites. The required **CI gate** checks all five jobs, including both suites against the same packaged image.
+
+## Project references
+
+- [Contributing](CONTRIBUTING.md) and [architecture](docs/architecture.md)
+- [V24 design reference and implementation status](docs/implementation-v24.md)
+- [Landlord obligations](docs/landlord-obligations.md), [receipt rules](docs/rent-receipts.md) and [what compliance checks verify](docs/compliance-checks.md)
+- [Security and private reporting](SECURITY.md)
