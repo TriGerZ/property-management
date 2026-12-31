@@ -1,0 +1,9 @@
+{% if browse.pagination.pages>1 %}
+<nav class="pagination" aria-label="Pagination des résultats">
+  <p>Résultats {{ browse.pagination.first }} à {{ browse.pagination.last }} sur {{ browse.pagination.total }} · page {{ browse.pagination.current }} / {{ browse.pagination.pages }}</p>
+  <div class="actions">
+  {% if browse.pagination.current>1 %}<a class="btn" href="{{ self.page_url(browse.pagination.previous()) }}">Précédent</a>{% endif %}
+  {% if browse.pagination.current<browse.pagination.pages %}<a class="btn" href="{{ self.page_url(browse.pagination.next()) }}">Suivant</a>{% endif %}
+  </div>
+</nav>
+{% endif %}

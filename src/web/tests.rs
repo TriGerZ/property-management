@@ -134,6 +134,7 @@ fn example_page() -> Page {
         previous_month: "2026-11".into(),
         next_month: "2027-01".into(),
         filter: "all".into(),
+        browse: Default::default(),
     }
 }
 
@@ -1514,6 +1515,120 @@ fn historical_review_suppresses_issuance_and_escapes_party_names() {
     assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
 }
 
+#[test]
+fn lists_bound_results_preserve_filter_context_and_encode_search() {
+    let mut page = example_page();
+    let base = page.dues[0].clone();
+    let mut many: Vec<Due> = (1..=25).map(|id| Due { id, ..base.clone() }).collect();
+    let window = paginate_rents(&mut many, 2);
+    assert_eq!(
+        (
+            window.current,
+            window.pages,
+            window.first,
+            window.last,
+            window.total
+        ),
+        (2, 3, 11, 20, 25)
+    );
+    assert_eq!(many.len(), 10);
+    assert_eq!(many[0].id, 11);
+    page.section = "rent".into();
+    page.month_filter = String::new();
+    page.filter = "late".into();
+    page.browse.property_id = 1;
+    page.browse.pagination = window;
+    let html = page.render().unwrap();
+    assert_eq!(
+        page.page_url(3),
+        "/rent?month=&filter=late&property=1&page=3"
+    );
+    assert!(html.contains("page=3") && html.contains("Suivant"));
+    assert!(html.contains("Tout l’historique"));
+    assert_eq!(
+        page.due_url(12, "#payment-form"),
+        "/rent/12?from=rent&month=&filter=late&property=1&page=2#payment-form"
+    );
+    page.section = "documents".into();
+    page.browse.search = "Érable & Cie".into();
+    page.browse.document_type = "quittance".into();
+    assert!(page.page_url(2).contains("search=%C3%89rable%20%26%20Cie"));
+}
+
+#[test]
+fn mixed_document_pages_are_bounded_and_filter_by_period_type_and_literal_search() {
+    let sample = example_page();
+    let mut dues: Vec<_> = (1..=12)
+        .map(|id| Due {
+            id,
+            issued: true,
+            ..sample.dues[0].clone()
+        })
+        .collect();
+    let mut receipts = vec![sample.payments[0].clone()];
+    let window = paginate_documents(
+        &mut dues,
+        &mut receipts,
+        Some(sample.dues[0].period_start),
+        "all",
+        "EXAMPLE",
+        1,
+    );
+    assert_eq!(window.total, 13);
+    assert_eq!(dues.len() + receipts.len(), 10);
+    let mut dues = vec![sample.dues[0].clone()];
+    let mut receipts = vec![sample.payments[0].clone()];
+    let only_receipt = paginate_documents(
+        &mut dues,
+        &mut receipts,
+        None,
+        "receipt",
+        "example tenant",
+        usize::MAX,
+    );
+    assert_eq!(only_receipt.current, 1);
+    assert_eq!(only_receipt.total, 1);
+    assert!(dues.is_empty());
+    assert_eq!(receipts.len(), 1);
+}
+
+#[test]
+fn dashboard_orders_oldest_late_items_before_vacancy_and_exposes_overflow_and_identity_review() {
+    let mut page = example_page();
+    let mut paid = page.dues[0].clone();
+    paid.id = 42;
+    paid.paid = paid.expected;
+    page.tasks.push(paid.clone());
+    page.browse.identity_pending.insert(paid.id);
+    page.properties.push(Property {
+        id: 2,
+        label: "Vacant example".into(),
+        ..Property::default()
+    });
+    let dashboard = page.render().unwrap();
+    assert!(
+        dashboard.find("Older outstanding property").unwrap()
+            < dashboard
+                .find("Loyer en retard · Example property")
+                .unwrap()
+    );
+    assert!(
+        dashboard
+            .find("Loyer en retard · Example property")
+            .unwrap()
+            < dashboard.find("Voir toutes les actions").unwrap()
+    );
+    assert!(dashboard.contains("Voir toutes les actions (5)"));
+    assert!(dashboard.contains("/rent/42#identity-review"));
+    assert!(dashboard.contains("Vacant example"));
+    page.dues = vec![paid];
+    page.section = "rent".into();
+    let rent = page.render().unwrap();
+    assert!(rent.contains("#identity-review"));
+    assert!(rent.contains("Vérifier les coordonnées"));
+    assert!(!rent.contains("#receipt-action"));
+}
+
 #[tokio::test]
 async fn failed_form_server_response_does_not_invite_replay() {
     use axum::{Router, http::Method, middleware, routing::post};
@@ -1683,4 +1798,49 @@ fn full_receipt_delivery_tasks_distinguish_new_pending_and_historical_unknown() 
     p.final_receipt_issued = false;
     p.delivered = page.today.to_string();
     assert!(!p.needs_delivery());
+}
+
+#[test]
+fn global_tasks_distinguish_held_periods_and_actual_document_delivery() {
+    let mut page = example_page();
+    let mut held = page.dues[0].clone();
+    held.id = 50;
+    held.reconciliation_required = true;
+    held.label = "Held example".into();
+    let mut resolved = held.clone();
+    resolved.id = 51;
+    resolved.reconciliation_resolved_on = Some(page.today);
+    let mut historical = page.dues[0].clone();
+    historical.id = 52;
+    historical.paid = historical.expected;
+    historical.issued = true;
+    let mut voluntary = historical.clone();
+    voluntary.id = 53;
+    voluntary.delivery_tracked = true;
+    page.tasks.extend([held, resolved, historical, voluntary]);
+    let tx = &mut page.partial_receipt_tasks[0];
+    tx.receipt_issued = true;
+    tx.delivery_tracked = true;
+    page.browse.identity_pending.insert(tx.due_id);
+    let actions = page.action_items();
+    assert_eq!(actions.len(), 5);
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| a.href == "/rent/50#reconciliation")
+            .count(),
+        1
+    );
+    assert!(actions.iter().any(|a| a.href == "/rent/53#delivery"));
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.href == "/rent/12#payment-delivery-7")
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|a| a.href.starts_with("/rent/51") || a.href.starts_with("/rent/52"))
+    );
+    assert!(!actions.iter().any(|a| a.href == "/rent/50#payment-form"));
 }

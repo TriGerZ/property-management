@@ -1251,3 +1251,22 @@ details[open]>*:last-child {
   background: var(--color-danger-soft);
   border-left: 4px solid var(--color-danger);
 }
+
+/* Bounded lists and keyboard-accessible native disclosure. */
+.task-overflow > summary {
+  cursor: pointer;
+  min-height: 44px;
+  padding: 12px 0;
+  color: var(--color-primary);
+  font-weight: 650;
+}
+.task-overflow[open] > summary { border-bottom: 1px solid var(--color-border); }
+.task-symbol.urgent { background: var(--color-danger-soft); color: var(--color-danger); }
+.quick-periods { margin-block: 0 16px; }
+.pagination {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+.pagination p { color: var(--color-muted); font-size: .875rem; }
+.pagination .actions { justify-content: flex-start; flex-wrap: wrap; }

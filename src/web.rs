@@ -20,6 +20,7 @@ pub mod delivery;
 mod dues;
 mod forms;
 mod http;
+mod navigation;
 pub use forms::recover_forms;
 mod termination;
 mod validation;
@@ -28,6 +29,7 @@ use availability::{OccupiedPeriod, Window, free_windows};
 use dues::{Due, RentSummary, summarize_dues};
 pub use http::{AppError, local_only};
 use http::{Result, pdf_download};
+use navigation::{Browse, paginate_documents, paginate_rents, rent_query};
 use validation::{
     bounded_text, cents, check_due, required, valid_charge_type, valid_rooms, valid_surface,
 };
@@ -676,7 +678,7 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
             "Conditions du bail modifiées. Rechargez et vérifiez les montants de cette période.",
         ));
     }
-    sqlx::query(
+    let due_id: i64 = sqlx::query_scalar(
         "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
          SELECT m.lease_id,m.period_start,m.period_end,$4,$5,$6,$7
          FROM pending_periods m
@@ -693,7 +695,12 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
     .await?
     .ok_or(AppError::Invalid("Période déjà traitée ou invalide."))?;
     tx.commit().await?;
-    Ok(Redirect::to("/rent"))
+    // The global list defaults to the current month; always show the newly
+    // confirmed historical due, with a return link scoped to its own period.
+    Ok(Redirect::to(&format!(
+        "/rent/{due_id}?saved=partial&from=property&month={}",
+        f.start.format("%Y-%m")
+    )))
 }
 #[derive(Default, FromRow)]
 struct Lease {
@@ -984,6 +991,7 @@ struct Page {
     previous_month: String,
     next_month: String,
     filter: String,
+    browse: Browse,
 }
 use axum::extract::{OriginalUri, Query};
 #[derive(Default, Deserialize)]
@@ -992,6 +1000,12 @@ pub struct PageQuery {
     month: Option<String>,
     filter: Option<String>,
     saved: Option<String>,
+    property: Option<i64>,
+    search: Option<String>,
+    document_type: Option<String>,
+    page: Option<usize>,
+    from: Option<String>,
+    pending: Option<u8>,
 }
 pub async fn detail(
     State(pool): State<PgPool>,
@@ -1015,8 +1029,12 @@ pub async fn detail(
     }
     render(pool, section, Some(id), None, q).await
 }
-pub async fn due_detail(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Html<String>> {
-    render(pool, "due", None, Some(id), PageQuery::default()).await
+pub async fn due_detail(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+    Query(q): Query<PageQuery>,
+) -> Result<Html<String>> {
+    render(pool, "due", None, Some(id), q).await
 }
 pub async fn page(
     State(pool): State<PgPool>,
@@ -1077,18 +1095,39 @@ async fn render_impl(
         sqlx::query_as("SELECT current_date,current_database()='portfolio_demo'")
             .fetch_one(&pool)
             .await?;
-    let month_filter = q.month.unwrap_or_default();
+    let month_filter = q.month.unwrap_or_else(|| {
+        if section == "rent" && id.is_none() && !form_draft.active() {
+            today.format("%Y-%m").to_string()
+        } else {
+            String::new()
+        }
+    });
     let month_start = if month_filter.is_empty() {
         today.with_day(1).unwrap_or(today)
     } else {
         month_date(&month_filter).ok_or(AppError::Invalid("Choisissez un mois valide."))?
     };
     let filter = q.filter.unwrap_or_else(|| "all".into());
+    let selected_property = q.property.unwrap_or(0).max(0);
+    let scope = id.or(
+        (selected_property > 0 && matches!(section, "rent" | "documents"))
+            .then_some(selected_property),
+    );
+    let search = bounded_text(q.search.as_deref().unwrap_or_default(), 200)?.to_string();
+    let document_type = match q.document_type.as_deref() {
+        Some("receipt") => "receipt",
+        Some("quittance") => "quittance",
+        _ => "all",
+    }
+    .to_owned();
+    let page_number = q.page.unwrap_or(1);
     let profile = sqlx::query_as::<_, Profile>("SELECT * FROM landlord")
         .fetch_optional(&pool)
         .await?
         .unwrap_or_default();
-    let mut properties = if id.is_none() && !matches!(section, "" | "properties") {
+    let mut properties = if id.is_none()
+        && !matches!(section, "" | "properties" | "rent" | "documents")
+    {
         vec![]
     } else {
         sqlx::query_as::<_, Property>(
@@ -1111,6 +1150,9 @@ async fn render_impl(
     } else {
         Property::default()
     };
+    if id.is_none() && scope.is_some_and(|key| !properties.iter().any(|p| p.id == key)) {
+        return Err(AppError::Missing);
+    }
     let property_count = properties.len();
     let vacant = properties.iter().filter(|p| !p.occupied).count();
     let occupied = property_count - vacant;
@@ -1189,7 +1231,7 @@ async fn render_impl(
              coalesce(channel,'') channel, receipt_requests.due_id IS NOT NULL AS delivery_tracked FROM rent_ledger ledger LEFT JOIN receipt_requests ON due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
              AND (NOT $2 OR issued) AND ($3::bigint IS NULL OR id=$3) ORDER BY period_start DESC,id",
         )
-        .bind(id)
+        .bind(scope)
         .bind(section == "documents")
         .bind(due_id)
         .fetch_all(&pool)
@@ -1211,7 +1253,7 @@ async fn render_impl(
     } else {
         vec![]
     };
-    let partial_receipts = if section == "documents" {
+    let mut partial_receipts = if section == "documents" {
         sqlx::query_as::<_, Payment>(
             "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
@@ -1219,7 +1261,7 @@ async fn render_impl(
              LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE receipt_issued
              AND ($1::bigint IS NULL OR property_id=$1) ORDER BY received_on DESC,ledger.payment_id DESC",
         )
-        .bind(id)
+        .bind(scope)
         .fetch_all(&pool)
         .await?
     } else {
@@ -1252,6 +1294,62 @@ async fn render_impl(
         &filter,
         &today,
     );
+    let identity_pending = if matches!(section, "" | "rent") {
+        sqlx::query_scalar(
+            "SELECT id FROM rent_dues WHERE NOT identity_confirmed AND cancelled_at IS NULL",
+        )
+        .fetch_all(&pool)
+        .await?
+        .into_iter()
+        .collect()
+    } else {
+        Default::default()
+    };
+    let pagination = match section {
+        "rent" => paginate_rents(&mut dues, page_number),
+        "documents" => paginate_documents(
+            &mut dues,
+            &mut partial_receipts,
+            (!month_filter.is_empty()).then_some(month_start),
+            &document_type,
+            &search,
+            page_number,
+        ),
+        _ => Default::default(),
+    };
+    let back_url = if section == "due" {
+        match q.from.as_deref() {
+            Some("property") => format!(
+                "/properties/{}/rent?{}",
+                dues[0].property_id,
+                rent_query(&month_filter, &filter, 0, page_number)
+            ),
+            Some("rent") => format!(
+                "/rent?{}",
+                rent_query(&month_filter, &filter, selected_property, page_number)
+            ),
+            _ => format!(
+                "/rent?{}",
+                rent_query(
+                    &dues[0].period_start.format("%Y-%m").to_string(),
+                    "all",
+                    0,
+                    1
+                )
+            ),
+        }
+    } else {
+        String::new()
+    };
+    let browse = Browse {
+        property_id: if id.is_some() { 0 } else { selected_property },
+        search,
+        document_type,
+        pagination,
+        identity_pending,
+        back_url,
+        show_pending: q.pending == Some(1) || pending.len() <= 2 || form_draft.active(),
+    };
     let months = [
         "Janvier",
         "Février",
@@ -1293,7 +1391,11 @@ async fn render_impl(
             vacant,
             property_count,
             unscheduled,
-            saved: q.saved.is_some(),
+            saved: if section == "due" {
+                q.saved.as_deref() == Some("partial")
+            } else {
+                q.saved.is_some()
+            },
             demo,
             month: month_start.format("%Y-%m").to_string(),
             month_label: format!(
@@ -1305,6 +1407,7 @@ async fn render_impl(
             previous_month: adjacent_month(month_start, -1).format("%Y-%m").to_string(),
             next_month: adjacent_month(month_start, 1).format("%Y-%m").to_string(),
             filter,
+            browse,
         }
         .render()?,
     ))

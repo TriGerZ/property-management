@@ -189,13 +189,17 @@ get 200 '/properties/1/lease?edit=1'
 grep -Fq 'Toutes les dates' "$tmp/response"
 
 for _ in 1 2; do
-  request -fsS "$base/rent" > "$tmp/rent"
+  request -fsS "$base/rent?month=" > "$tmp/rent"
   grep -q '29/02/2024' "$tmp/rent"
   [[ $(grep -o 'id="due-[0-9][0-9]*"' "$tmp/rent" | wc -l) -eq 1 ]]
   [[ $(grep -o 'action="/partial"' "$tmp/rent" | wc -l) -eq 2 ]]
 done
 partial='lease_id=1&start=2024-01-15&end=2024-01-31&due_on=2024-01-16&rent=450&charges=50&charge_type=flat'
-post 303 /partial "$partial"
+[[ $(request -sS -D "$tmp/partial-headers" -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$partial" "$base/partial") == 303 ]]
+confirmed_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=1 AND period_start='2024-01-15'")
+grep -Fiq "location: /rent/$confirmed_due?saved=partial&from=property&month=2024-01" "$tmp/partial-headers"
+get 200 "/rent/$confirmed_due?saved=partial"
+grep -Fq 'Période confirmée' "$tmp/response"
 post 400 /partial "$partial"
 post 303 /partial 'lease_id=1&start=2024-03-01&end=2024-03-10&due_on=2024-03-05&rent=300&charges=20&charge_type=flat'
 post 400 /partial 'lease_id=1&start=2024-02-01&end=2024-02-29&due_on=2024-02-01&rent=300&charges=20&charge_type=flat'
@@ -628,8 +632,8 @@ grep -Fq 'Remise signée le' "$tmp/response"
 grep -Fq 'sur papier' "$tmp/response"
 assert_absent "action=\"/payment-receipts/$part/delivery\"" "$tmp/response"
 assert_absent 'id="payment-form"' "$tmp/response"
-get 200 "/rent?filter=reconciliation"
-grep -Fq "href=\"/rent/$src#reconciliation\"" "$tmp/response"
+get 200 "/rent?month=&filter=reconciliation"
+grep -Eq "href=\"/rent/${src}[?][^\"]*#reconciliation\"" "$tmp/response"
 post 400 "/rent/$src/reconciliation" 'resolved_on=9999-12-31&note=Future'
 post 400 "/rent/$src/reconciliation" 'resolved_on=2024-02-11&note=Before+keys'
 grep -Fq 'id="form-error"' "$tmp/response"
@@ -644,8 +648,8 @@ assert_absent 'value="Replay"' "$tmp/response"
 [[ $(sql "SELECT reconciliation_resolved_on||'|'||reconciliation_note FROM rent_dues WHERE id=$src") == '2024-02-20|External signed account R-001' ]]
 [[ $(sql "SELECT expected||'|'||paid FROM rent_ledger WHERE id=$src") == "$old_totals" ]]
 post 400 /payments "due_id=$src&external_reference=HELD-RESOLVED&amount=1&received_on=2024-02-05"
-get 200 "/rent?filter=reconciliation"
-assert_absent "href=\"/rent/$src#reconciliation\"" "$tmp/response"
+get 200 "/rent?month=&filter=reconciliation"
+assert_absent "id=\"due-$src\"" "$tmp/response"
 get 200 "/rent/$src"
 grep -Fq 'Régularisation enregistrée hors application' "$tmp/response"
 get 200 "/receipts/$src"
@@ -815,7 +819,7 @@ post 303 /leases "$import_exit&confirm_reconciliation=true&exit_key=$import_key"
 [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$active_import AND period_start<'$tracking'") == 0 ]]
 [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$import_lease") == 0 ]]
 [[ $(sql "SELECT reconciliation_required AND paid=10000 FROM rent_ledger WHERE id=$active_current") == t ]]
-get 200 "/properties/$import_prop/rent?filter=reconciliation"
+get 200 "/properties/$import_prop/rent?month=&filter=reconciliation"
 grep -Fq 'Régularisation à vérifier' "$tmp/response"
 echo 'Historical tracking boundary survives protected departure.'
 

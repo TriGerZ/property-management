@@ -1,0 +1,1 @@
+<div class="task-row"><span class="task-symbol {{ task.tone() }}" aria-hidden="true">{{ task.symbol }}</span><div><strong>{{ task.title }}</strong><small>{{ task.detail }}</small></div><a class="btn {% if !task.secondary() %}primary{% endif %}" href="{{ task.href }}">{{ task.label }}</a></div>

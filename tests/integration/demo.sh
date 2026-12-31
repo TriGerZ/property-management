@@ -41,13 +41,14 @@ grep -q 'Périodes à confirmer' "$tmp/dashboard"
 grep -q 'Trop-perçu' "$tmp/dashboard"
 curl --noproxy '*' -fsS --max-time 30 "$base/properties?filter=vacant" -o "$tmp/vacant"
 grep -q 'Le Belvédère' "$tmp/vacant"
-curl --noproxy '*' -fsS --max-time 30 "$base/rent?filter=partial" -o "$tmp/partial"
+curl --noproxy '*' -fsS --max-time 30 "$base/rent?month=&filter=partial" -o "$tmp/partial"
 grep -q 'Maison Azur' "$tmp/partial"
 curl --noproxy '*' -fsS --max-time 30 "$base/documents" -o "$tmp/documents"
 grep -q 'Télécharger la quittance' "$tmp/documents"
-grep -q 'Reçus de paiement partiel' "$tmp/documents"
-grep -q 'Remplacé par la quittance' "$tmp/documents"
-grep -q 'Remise non renseignée (historique)' "$tmp/documents"
+curl --noproxy '*' -fsS --max-time 30 "$base/documents?document_type=receipt" -o "$tmp/receipts"
+grep -q 'Reçus de paiement partiel' "$tmp/receipts"
+grep -q 'Remplacé par la quittance' "$tmp/receipts"
+grep -q 'Remise non renseignée (historique)' "$tmp/receipts"
 # Newly issued current partial receipt is pending; imported archive rows are unknown.
 [[ $(sql 'SELECT count(*) FROM receipt_requests WHERE delivered_on IS NULL') == 0 ]]
 [[ $(sql 'SELECT count(*) FROM payment_receipt_deliveries WHERE delivered_on IS NULL') == 1 ]]

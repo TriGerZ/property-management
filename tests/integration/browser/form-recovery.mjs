@@ -67,14 +67,16 @@ export async function checkFormRecovery(browser, base, checkAccessibility) {
       has: page.locator(`[name=lease_id][value="${leaseId}"]`),
     }).filter({ has: page.locator(`[name=start][value="${start}"]`) });
     const recoveredMode = recovered.locator("[name=charge_type]");
+    assert(await recovered.locator("xpath=ancestor::details").evaluate(el => el.open));
     assert.equal(await recoveredMode.inputValue(), "", "Invalid mode must not become provisions");
     assert.equal(await recoveredMode.evaluate(select => select.validity.valid), false);
     assert.equal(await recovered.locator("[name=rent]").inputValue(), "360");
     await recoveredMode.selectOption("provisions");
     await recovered.getByRole("button", { name: "Confirmer la période" }).click();
-    await page.waitForURL(/\/rent$/);
+    await page.waitForURL(/\/rent\/\d+\?saved=partial/);
+    await page.getByText("Période confirmée.", { exact: false }).waitFor();
 
-    await page.goto(new URL("/rent?filter=outstanding", base).href);
+    await page.goto(new URL("/rent?month=&filter=outstanding", base).href);
     const target = await page.locator("a[href$='#payment-form']:visible").first().getAttribute("href");
     await page.goto(new URL(target, base).href);
     const payment = page.locator("form[action='/payments']");
