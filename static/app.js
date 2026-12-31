@@ -65,15 +65,3 @@ if (form) {
   update();
   show(0, false);
 }
-
-// A direct link still works on mobile when the table representation is hidden.
-function revealDueAnchor() {
-  const match = /^#due-(\d+)$/.exec(location.hash);
-  if (!match) return;
-  const desktop = document.getElementById(`due-${match[1]}`);
-  const mobile = document.getElementById(`mobile-due-${match[1]}`);
-  const target = desktop?.getClientRects().length ? desktop : mobile;
-  if (target?.getClientRects().length) target.scrollIntoView({ block: "start" });
-}
-window.addEventListener("hashchange", revealDueAnchor);
-revealDueAnchor();

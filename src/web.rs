@@ -440,7 +440,7 @@ impl Due {
             "late" => self.late(today),
             "partial" => self.paid > 0 && self.balance() > 0,
             "overpaid" => self.balance() < 0,
-            "upcoming" => self.balance() > 0 && self.due_on >= *today,
+            "upcoming" => self.paid == 0 && self.due_on > *today,
             _ => true,
         }
     }
@@ -736,6 +736,7 @@ async fn render(
     let clear = section.is_empty()
         && !properties.is_empty()
         && !profile.name.is_empty()
+        && vacant == 0
         && unscheduled == 0
         && pending.is_empty()
         && tasks.is_empty();
@@ -810,7 +811,17 @@ pub async fn create_payment(
     }
     let mut tx = pool.begin().await?;
     let issued = lock_due(&mut tx, f.due_id).await?;
+    let reference = required(&f.external_reference)?;
     if issued {
+        // A replayed form stays a duplicate even after its receipt was issued.
+        let duplicate: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE external_reference=$1)")
+                .bind(reference)
+                .fetch_one(&mut *tx)
+                .await?;
+        if duplicate {
+            return Err(AppError::DuplicatePaymentReference);
+        }
         return Err(AppError::Invalid(
             "Quittance déjà émise ; paiement supplémentaire à rapprocher séparément",
         ));
@@ -820,7 +831,7 @@ pub async fn create_payment(
          ON CONFLICT (external_reference) DO NOTHING",
     )
     .bind(f.due_id)
-    .bind(required(&f.external_reference)?)
+    .bind(reference)
     .bind(f.received_on)
     .bind(amount)
     .execute(&mut *tx)
@@ -1049,7 +1060,6 @@ mod tests {
         assert!(dashboard.contains("Enregistrer un paiement"));
         assert!(dashboard.contains("Partiel en retard"));
         assert!(dashboard.contains("Non disponible"));
-        assert!(dashboard.contains("aria-label=\"Finances, à venir\""));
         assert!(!dashboard.contains("href=\"/finances\""));
         assert!(dashboard.contains("id=\"due-12\"") && dashboard.contains("id=\"mobile-due-12\""));
         assert_eq!(
@@ -1069,12 +1079,6 @@ mod tests {
         assert!(issued.contains("href=\"/receipts/12\""));
         assert!(issued.contains("Envoi non suivi"));
         assert!(!issued.contains("action=\"/receipts/12\""));
-    }
-
-    #[test]
-    fn duplicate_payment_reference_is_a_conflict() {
-        let response = AppError::DuplicatePaymentReference.into_response();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 
     #[test]

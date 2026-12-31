@@ -106,7 +106,7 @@ docker compose -p property-management-dev -f compose.yml -f compose.dev.yml down
 
 ### Upgrading to 0.2
 
-Back up the existing database before deploying. Startup applies the additive SQLx migration. No fixture runs at startup. Existing property owners, rent periods, payments, bank references and archived PDFs stay in place. Enter the shared landlord in **Paramètres** for new properties. For each older lease, verify the dates and monthly amounts and supply its type, charge mode, deadline and deposit under **Biens → Baux**. Saving fills uncovered full months from the start of the lease through the current month. Existing records take precedence for every calendar month they touch. Review historical gaps before activating a lease.
+Back up the existing database before deploying. Startup applies the additive SQLx migration. No fixture runs at startup. Existing property owners, rent periods, payments, bank references and archived PDFs stay in place. Enter the shared landlord in **Paramètres** for new properties. For each older lease, verify the dates and monthly amounts and supply its type, charge mode, deadline and deposit under **Biens → Locations**. Saving fills uncovered full months from the start of the lease through the current month. Existing records take precedence for every calendar month they touch. Review historical gaps before activating a lease.
 
 ### Isolated demo
 
