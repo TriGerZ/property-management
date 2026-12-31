@@ -61,18 +61,26 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       await leaseField("kind").selectOption("furnished");
       assert.equal(await leaseField("qualifying_share").isVisible(), false);
       assert.equal(await leaseField("qualifying_share").inputValue(), "");
+      // The notice evidence applies to an ordinary unfurnished lease, not
+      // to a furnished one. Exercise both branches across the viewports.
+      const furnished = width === 320;
+      if (!furnished) {
+        await leaseField("kind").selectOption("empty");
+        assert.equal(await leaseField("qualifying_share").isVisible(), true);
+      }
       await leaseField("start_on").fill("2024-05-01");
       await leaseField("end_on").fill("2024-05-31");
       await wizard.getByRole("button", { name: "Continuer" }).click();
       await leaseField("rent").fill("750");
       await leaseField("charges").fill("50");
-      await leaseField("charge_type").selectOption("flat");
+      await leaseField("charge_type").selectOption(furnished ? "flat" : "provisions");
       await leaseField("due_day").fill("5");
       await leaseField("advance_months").selectOption("1");
-      await leaseField("deposit").fill("1500.01");
-      assert.match(await page.locator("#deposit-help").textContent(), /1500,00/);
+      const ordinaryCap = furnished ? 1500 : 750;
+      await leaseField("deposit").fill(ordinaryCap + ".01");
+      assert.match(await page.locator("#deposit-help").textContent(), new RegExp(ordinaryCap + ",00"));
       assert.equal(await leaseField("deposit").evaluate(input => input.validity.valid), false);
-      await leaseField("deposit").fill("1500");
+      await leaseField("deposit").fill(String(ordinaryCap));
       await wizard.getByRole("button", { name: "Vérifier" }).click();
       const leaseSaved = post(page, "/leases");
       await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
@@ -94,7 +102,7 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       const answer = name => review.locator('[name="' + name + '"]');
       assert.equal(await page.getByRole("navigation", { name: "Navigation principale" }).count(), 1);
       assert.equal(await page.locator(".review-section[open]").count(), 0);
-      assert.match(await page.locator(".review-context").textContent(), /1500|1.?500/);
+      assert.match(await page.locator(".review-context").textContent(), furnished ? /1500|1.?500/ : /750/);
       assert.equal(await answer("received").inputValue(), "", "actual deposit receipt must not be inferred");
       assert.equal(await answer("lessor").inputValue(), "", "historical lessor type must not be inferred");
       await review.locator("summary").filter({ hasText: "Diagnostics" }).click();
@@ -111,7 +119,11 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       await review.locator("summary").filter({ hasText: "Congé, départ" }).click();
       assert.equal(await answer("proof_NoticeInformation").isVisible(), false);
       await answer("notice").selectOption("yes");
-      assert.equal(await answer("proof_NoticeInformation").isVisible(), true);
+      if (furnished) {
+        assert.equal(await answer("proof_NoticeInformation").count(), 0, "the notice attachment does not apply to a furnished lease");
+      } else {
+        assert.equal(await answer("proof_NoticeInformation").isVisible(), true, "the notice attachment must reveal for an applicable lease");
+      }
       await answer("leaving").selectOption("yes");
       await answer("deductions").fill("10");
       assert.equal(await answer("proof_DeductionProof").isVisible(), true);
