@@ -53,6 +53,10 @@ fn router(pool: PgPool) -> Router {
         .route("/documents", get(web::page))
         .route("/settings", get(web::page).post(web::settings))
         .route("/rent/{id}/identity", post(web::confirm_identity))
+        .route(
+            "/rent/{id}/reconciliation",
+            post(web::confirm_reconciliation),
+        )
         .route("/payments/{id}/corrections", post(web::correct_payment))
         .route("/payments", post(web::create_payment))
         .route(
@@ -67,6 +71,10 @@ fn router(pool: PgPool) -> Router {
             "/payment-receipts/{id}/delivery",
             post(web::delivery::partial_delivery),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            pool.clone(),
+            web::recover_forms,
+        ))
         .layer(axum::middleware::from_fn(web::local_only))
         .with_state(pool)
 }

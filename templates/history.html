@@ -1,4 +1,4 @@
-{% if !d.issued %}
+{% if !d.issued || d.reconciliation_required %}
 {% if let Some(i) = review.confirmed %}
 <details class="panel"><summary>Coordonnées conservées pour cette échéance</summary>
 <p>Bailleur · {% if i.ownership=="sci" %}SCI{% else %}En propre{% endif %} · {{ i.owner_name }} · {{ i.owner_address }}</p>
@@ -6,22 +6,24 @@
 <p>Logement · {{ i.rental_address }}</p></details>
 {% endif %}
 {% if let Some(i) = review.draft %}
+{% if d.reconciliation_required %}<details class="panel"><summary>Coordonnées historiques non confirmées</summary><p>Proposition historique à vérifier sur les pièces originales ; aucune modification autorisée.</p><p>Bailleur · {% if i.ownership=="sci" %}SCI{% else %}En propre{% endif %} · {{ i.owner_name }} · {{ i.owner_address }}</p><p>Locataires · {{ i.tenant_name }} · {{ i.tenant_address }}</p><p>Logement · {{ i.rental_address }}</p></details>{% else %}
 <section class="panel form-panel">
   <h2>Vérifier les coordonnées historiques</h2>
   <p>Les données proposées peuvent être incomplètes ou avoir changé. Vérifiez le bail et les reçus existants. La confirmation fixe les coordonnées de cette échéance pour les prochains documents.</p>
   <form action="/rent/{{ d.id }}/identity" method="post">
-    <label>Locataires<input name="tenant_name" required maxlength="200" value="{{ i.tenant_name }}"></label>
-    <label>Adresse postale des locataires<input name="tenant_address" required maxlength="200" value="{{ i.tenant_address }}"></label>
-    <label>Logement loué<input name="rental_address" required maxlength="200" value="{{ i.rental_address }}"></label>
+    <label>Locataires<input name="tenant_name" required maxlength="200" value="{{ draft.scoped("identity", d.id, "tenant_name", i.tenant_name) }}"></label>
+    <label>Adresse postale des locataires<input name="tenant_address" required maxlength="200" value="{{ draft.scoped("identity", d.id, "tenant_address", i.tenant_address) }}"></label>
+    <label>Logement loué<input name="rental_address" required maxlength="200" value="{{ draft.scoped("identity", d.id, "rental_address", i.rental_address) }}"></label>
     <label>Détention à la date de l’échéance<select name="ownership" required>
-      <option value="personal" {% if i.ownership=="personal" %}selected{% endif %}>En propre</option>
-      <option value="sci" {% if i.ownership=="sci" %}selected{% endif %}>SCI</option>
+      <option value="personal" {% if draft.scoped("identity", d.id, "ownership", i.ownership)=="personal" %}selected{% endif %}>En propre</option>
+      <option value="sci" {% if draft.scoped("identity", d.id, "ownership", i.ownership)=="sci" %}selected{% endif %}>SCI</option>
     </select></label>
-    <label>Bailleur<input name="owner_name" required maxlength="200" value="{{ i.owner_name }}"></label>
-    <label>Adresse du bailleur<input name="owner_address" required maxlength="200" value="{{ i.owner_address }}"></label>
+    <label>Bailleur<input name="owner_name" required maxlength="200" value="{{ draft.scoped("identity", d.id, "owner_name", i.owner_name) }}"></label>
+    <label>Adresse du bailleur<input name="owner_address" required maxlength="200" value="{{ draft.scoped("identity", d.id, "owner_address", i.owner_address) }}"></label>
     <button class="btn primary" type="submit">Confirmer les coordonnées historiques</button>
   </form>
 </section>
+{% endif %}
 {% endif %}
 {% endif %}
 {% if !review.changes.is_empty() %}

@@ -18,12 +18,18 @@ UPDATE leases SET charge_type='provisions';
 \i migrations/0006_due_charge_type.sql
 \i migrations/0007_ledger_history.sql
 \i migrations/0008_lease_reviews.sql
+\i migrations/0009_financial_tracking.sql
+\i migrations/0010_protected_departures.sql
 INSERT INTO receipt_requests(due_id,requested_on,email_agreed,delivered_on,channel)
 VALUES(1,'2024-01-15',true,'2024-01-16','email');
 \i migrations/0011_document_delivery.sql
 DO $$
 BEGIN
  ASSERT NOT EXISTS (SELECT FROM pending_periods);
+ ASSERT EXISTS (SELECT FROM leases WHERE financial_tracking AND tracking_start_on IS NULL);
+ ASSERT EXISTS (SELECT FROM payments WHERE external_reference='old' AND amount_cents=10500 AND received_on='2024-01-15');
+ ASSERT NOT EXISTS (SELECT FROM rent_dues WHERE reconciliation_required);
+ ASSERT EXISTS (SELECT FROM leases WHERE departure_on IS NULL AND keys_returned_on IS NULL);
  ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived' AND tenant_name_at_issue IS NULL);
  ASSERT NOT EXISTS (SELECT FROM payment_receipts);
  ASSERT EXISTS (SELECT FROM receipt_requests WHERE due_id=1 AND requested_on='2024-01-15' AND delivered_on='2024-01-16' AND signed_confirmed AND channel='email');

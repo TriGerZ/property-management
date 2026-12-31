@@ -42,7 +42,7 @@ post 303 /properties 'id=0&label=Charge+history+integration+fixture&address=2+ru
 property_id="$(sql "SELECT id FROM properties WHERE label='Charge history integration fixture'")"
 [[ "$property_id" =~ ^[0-9]+$ ]]
 lease="property_id=$property_id&tenant_name=Charge+History&tenant_email=&kind=furnished&due_day=5&deposit=900&start_on=2024-01-15&end_on=2024-03-10"
-post 303 /leases "id=0&charge_type=flat&rent=900&charges=100&$lease"
+post 303 /leases "id=0&charge_type=flat&rent=900&charges=100&$lease&tracking_mode=start"
 lease_id="$(sql "SELECT id FROM leases WHERE property_id=$property_id")"
 [[ "$lease_id" =~ ^[0-9]+$ ]]
 full_due="$(sql "SELECT id FROM rent_dues WHERE lease_id=$lease_id AND period_start='2024-02-01'")"

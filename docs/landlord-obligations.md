@@ -50,3 +50,30 @@ The wizard checks ordinary terms and preserves unchanged legacy terms during con
 Use **Locations → Obligations du bail** for the latest review. Each save appends a set of declarations. Conditional evidence may appear after saving. The review checks standard terms, works and departure deadlines without changing occupancy or posting payments, debts or refunds. Use the actual key return date and compare the inspections. Keep the signed evidence, official DPE and any replacement attestation outside the application. Review alerts reflect the latest declarations and current lease terms when the page is opened.
 
 The checklist cannot verify the authenticity of documents, local applicability, recoverability of costs or physical conditions. Special cases such as mobility and student leases remain outside the ordinary rules. A completed checklist is not a certificate.
+
+### Recorded departure with protected historical periods
+
+The last day owed (inclusive) is the existing lease end used for scheduling and
+overlap prevention. A known actual departure and key handover date may be recorded
+separately; the portfolio retains its legal letting status until that last day. The operator verifies notice, reletting and the last day owed; these
+facts are not inferred from keys alone ([Service Public: tenant notice](https://www.service-public.gouv.fr/particuliers/vosdroits/F1168)).
+If any affected due contains an allocated credit, actual receipt request or archived receipt, the explicit
+departure confirmation places **all** affected periods in reconciliation, preserves
+their original snapshots and payments, and records the last day owed atomically.
+Existing archived PDFs remain downloadable as historical documents. Expected rent
+and outstanding balances exclude held periods; actual received allocations remain
+visible. Existing full and partial records cannot trigger new claims, issue
+documents, record credit/corrections or mark delivery. The original due continues
+to reserve its covered days within the old lease, preventing duplicate scheduling.
+The next tenancy may start only after the verified last day owed.
+
+This release intentionally does not implement a financial rectification document
+or a legal settlement engine. Review the final account and preserve independent
+supporting paperwork. A pending reconciliation action remains until the operator explicitly confirms
+that external reconciliation was actually completed and records its date and
+supporting reference. Confirmation closes the task only; it does not create cash
+entries, change the original financial snapshot, mark document delivery or allow
+new receipts for that original due. The true revised amounts and any further bank
+activity must be tracked separately until a later reviewed financial correction
+workflow is implemented. No debt forgiveness is performed, nor may held lease
+dates be reopened/changed again through the normal editor.

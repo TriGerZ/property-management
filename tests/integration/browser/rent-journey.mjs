@@ -124,6 +124,16 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   const partialBytes = await pdfFrom(page, partialLink, partialFilename);
   const partialDelivery = history.locator("details[id^=payment-delivery-]");
   const partialDate = await partialDelivery.locator('[name="delivered_on"]').getAttribute("max");
+  await partialDelivery.locator('[name="channel"]').selectOption("email");
+  await partialDelivery.locator('[name="delivered_on"]').fill(partialDate);
+  await partialDelivery.locator('[name="signed"]').selectOption("yes");
+  const invalidDelivery = page.waitForResponse(response => response.request().method() === "POST");
+  await partialDelivery.getByRole("button", { name: "Enregistrer le suivi du reçu" }).click();
+  assert.equal((await invalidDelivery).status(), 400);
+  await page.locator("#form-error").waitFor();
+  assert.equal(await partialDelivery.locator('[name="channel"]').inputValue(), "email");
+  assert.equal(await partialDelivery.locator('[name="delivered_on"]').inputValue(), partialDate);
+  assert.equal(await partialDelivery.locator('[name="signed"]').inputValue(), "yes");
   await partialDelivery.locator('[name="channel"]').selectOption("paper");
   await partialDelivery.locator('[name="delivered_on"]').fill(partialDate);
   await partialDelivery.locator('[name="signed"]').selectOption("yes");

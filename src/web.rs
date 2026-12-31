@@ -18,7 +18,9 @@ mod availability;
 pub mod compliance;
 pub mod delivery;
 mod dues;
+mod forms;
 mod http;
+pub use forms::recover_forms;
 mod termination;
 mod validation;
 
@@ -177,6 +179,10 @@ pub struct LeaseForm {
     #[serde(default)]
     archived: String,
     #[serde(default)]
+    tracking_start_on: String,
+    #[serde(default)]
+    tracking_mode: String,
+    #[serde(default)]
     qualifying_share: String,
     #[serde(default)]
     advance_months: String,
@@ -198,6 +204,12 @@ pub struct LeaseForm {
     charge_type: String,
     due_day: String,
     deposit: String,
+    #[serde(default)]
+    departure_on: String,
+    #[serde(default)]
+    keys_returned_on: String,
+    confirm_reconciliation: Option<bool>,
+    return_to_wizard: Option<bool>,
     retire_unpaid: Option<bool>,
     exit_key: Option<String>,
     final_rent: Option<i64>,
@@ -211,6 +223,38 @@ impl LeaseForm {
         self.tenant_postal_address.as_deref().unwrap_or_default()
     }
 }
+// A historical contract and its financial coverage are distinct. A date
+// explicitly selected by the operator is the first day for which dues may
+// be created; it is not evidence that preceding periods were paid.
+fn new_tracking(
+    archived: bool,
+    mode: &str,
+    value: &str,
+    start: NaiveDate,
+    end: Option<NaiveDate>,
+    today: NaiveDate,
+) -> Result<(bool, Option<NaiveDate>)> {
+    match (mode, value.is_empty()) {
+        ("", true) if archived => return Ok((false, None)),
+        ("", true) if start >= today.with_day(1).unwrap() => return Ok((true, Some(start))),
+        ("start", true) => return Ok((true, None)),
+        ("", false) | ("date", false) => {}
+        _ => {
+            return Err(AppError::Invalid(
+                "Choisissez le suivi depuis le début du bail ou renseignez une date de suivi.",
+            ));
+        }
+    }
+    let day = value
+        .parse::<NaiveDate>()
+        .ok()
+        .filter(|day| *day >= start && end.is_none_or(|last| *day <= last))
+        .ok_or(AppError::Invalid(
+            "Le début du suivi financier doit se situer dans la période du bail.",
+        ))?;
+    Ok((true, Some(day)))
+}
+
 #[derive(Clone, Copy, Debug)]
 enum LeaseStep {
     Tenants = 0,
@@ -240,29 +284,37 @@ fn at_step<T>(result: Result<T>, step: LeaseStep) -> std::result::Result<T, Leas
 
 pub async fn lease(State(pool): State<PgPool>, Form(mut f): Form<LeaseForm>) -> Result<Response> {
     let mut status = StatusCode::BAD_REQUEST;
-    let (message, step) = match save_lease(&pool, &f).await {
-        Ok(None) => return Ok(property_url(f.property_id, "leases").into_response()),
-        Ok(Some(period)) => (
-            format!(
-                "Impossible d’enregistrer ce bail : une location occupe déjà la période {}. Choisissez une période disponible ou renseignez la fin du bail précédent si le locataire est parti.",
-                period.label()
+    let (message, step) = if f.return_to_wizard == Some(true) {
+        status = StatusCode::OK;
+        f.exit_key = None;
+        f.retire_unpaid = None;
+        f.confirm_reconciliation = None;
+        (String::new(), LeaseStep::Dates)
+    } else {
+        match save_lease(&pool, &f).await {
+            Ok(None) => return Ok(property_url(f.property_id, "leases").into_response()),
+            Ok(Some(period)) => (
+                format!(
+                    "Impossible d’enregistrer ce bail : une location occupe déjà la période {}. Choisissez une période disponible ou renseignez la fin du bail précédent si le locataire est parti.",
+                    period.label()
+                ),
+                LeaseStep::Dates,
             ),
-            LeaseStep::Dates,
-        ),
-        Err(LeaseSaveError::Review(review)) => {
-            if !review.blocked && f.exit_key.is_none() {
-                status = StatusCode::OK;
+            Err(LeaseSaveError::Review(review)) => {
+                if !review.blocked && f.exit_key.is_none() {
+                    status = StatusCode::OK;
+                }
+                f.exit_review = Some(review);
+                (String::new(), LeaseStep::Dates)
             }
-            f.exit_review = Some(review);
-            (String::new(), LeaseStep::Dates)
-        }
-        Err(LeaseSaveError::Validation(AppError::Invalid(message), step))
-            if f.property_id > 0 && f.id >= 0 =>
-        {
-            (message.to_owned(), step)
-        }
-        Err(LeaseSaveError::Validation(error, _) | LeaseSaveError::Other(error)) => {
-            return Err(error);
+            Err(LeaseSaveError::Validation(AppError::Invalid(message), step))
+                if f.property_id > 0 && f.id >= 0 =>
+            {
+                (message.to_owned(), step)
+            }
+            Err(LeaseSaveError::Validation(error, _) | LeaseSaveError::Other(error)) => {
+                return Err(error);
+            }
         }
     };
     let id = f.property_id;
@@ -338,6 +390,17 @@ async fn save_lease(
         ));
     }
     let mut tx = pool.begin().await?;
+    let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
+        .fetch_one(&mut *tx)
+        .await?;
+    let departure = at_step(
+        termination::actual_date(&f.departure_on, start, end, today),
+        LeaseStep::Dates,
+    )?;
+    let keys_returned = at_step(
+        termination::actual_date(&f.keys_returned_on, start, end, today),
+        LeaseStep::Dates,
+    )?;
     sqlx::query("SELECT id FROM properties WHERE id=$1 FOR UPDATE")
         .bind(f.property_id)
         .fetch_one(&mut *tx)
@@ -359,19 +422,56 @@ async fn save_lease(
     let terms = at_step(compliance::Terms::parse(f), LeaseStep::Dates)?;
     // An explicitly recorded, already completed tenancy must not be rewritten
     // to pass today's prospective checks. Its review still reports discrepancies.
-    let archived = if f.archived.is_empty() {
+    let existing_tracking = if f.id > 0 {
+        Some(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT financial_tracking FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
+            )
+            .bind(f.id)
+            .bind(f.property_id)
+            .fetch_one(&mut *tx)
+            .await?,
+        )
+    } else {
+        None
+    };
+    if f.id > 0
+        && (!f.archived.is_empty()
+            || !f.tracking_start_on.is_empty()
+            || !f.tracking_mode.is_empty())
+    {
+        return Err(LeaseSaveError::Validation(
+            AppError::Invalid(
+                "Le périmètre du suivi financier ne peut pas être modifié après la création du bail.",
+            ),
+            LeaseStep::Dates,
+        ));
+    }
+    let archived = if f.archived.is_empty() && existing_tracking != Some(false) {
         false
     } else {
-        let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
-            .fetch_one(&mut *tx)
-            .await?;
-        if f.archived != "yes" || f.id != 0 || end.is_none_or(|last| last >= today) {
+        if (!f.archived.is_empty() && f.archived != "yes") || end.is_none_or(|last| last >= today) {
             return Err(LeaseSaveError::Validation(
                 AppError::Invalid("L’archivage concerne uniquement une location déjà terminée."),
                 LeaseStep::Dates,
             ));
         }
         true
+    };
+    let (financial_tracking, tracking_start_on) = if f.id == 0 {
+        at_step(
+            new_tracking(
+                archived,
+                &f.tracking_mode,
+                &f.tracking_start_on,
+                start,
+                end,
+                today,
+            ),
+            LeaseStep::Dates,
+        )?
+    } else {
+        (true, None) // ignored by the existing-lease update
     };
     // Contact edits and closing an existing tenancy can retain legacy terms.
     // Reopening, extending or moving it must recheck the proposed conditions.
@@ -417,11 +517,11 @@ async fn save_lease(
         at_step(terms.energy(&f.kind), LeaseStep::Dates)?;
     }
     let statement = if f.id == 0 {
-        "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,'') WHERE $12::bigint=0 RETURNING id"
+        "INSERT INTO leases(property_id,tenant_name,tenant_email,kind,start_on,end_on,rent_cents,charges_cents,charge_type,due_day,deposit_cents,tenant_postal_address,departure_on,keys_returned_on)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,coalesce($13,''),$14,$15 WHERE $12::bigint=0 RETURNING id"
     } else {
         termination::adjust(&mut tx, f, start, end).await?;
-        "UPDATE leases SET tenant_name=$2,tenant_email=$3,kind=$4,start_on=$5,end_on=$6,rent_cents=$7,charges_cents=$8,charge_type=$9,due_day=$10,deposit_cents=$11,tenant_postal_address=coalesce($13,tenant_postal_address)
+        "UPDATE leases SET tenant_name=$2,tenant_email=$3,kind=$4,start_on=$5,end_on=$6,rent_cents=$7,charges_cents=$8,charge_type=$9,due_day=$10,deposit_cents=$11,tenant_postal_address=coalesce($13,tenant_postal_address),departure_on=$14,keys_returned_on=$15
  WHERE property_id=$1 AND id=$12 RETURNING id"
     };
     let lease_id: i64 = sqlx::query_scalar(statement)
@@ -438,15 +538,29 @@ async fn save_lease(
         .bind(deposit)
         .bind(f.id)
         .bind(tenant_postal_address)
+        .bind(departure)
+        .bind(keys_returned)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(LeaseSaveError::Validation(
             AppError::Invalid("Ces dates excluent une échéance existante."),
             LeaseStep::Dates,
         ))?;
-    sqlx::query("UPDATE leases SET qualifying_share=$2, advance_months=$3, signed_on=$4, energy_class=$5 WHERE id=$1")
-        .bind(lease_id).bind(terms.shared).bind(terms.advance).bind(terms.signed).bind(terms.label)
-        .execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE leases SET qualifying_share=$2, advance_months=$3, signed_on=$4, energy_class=$5,
+        financial_tracking=CASE WHEN $6 THEN $7 ELSE financial_tracking END,
+        tracking_start_on=CASE WHEN $6 THEN $8 ELSE tracking_start_on END WHERE id=$1",
+    )
+    .bind(lease_id)
+    .bind(terms.shared)
+    .bind(terms.advance)
+    .bind(terms.signed)
+    .bind(terms.label)
+    .bind(f.id == 0)
+    .bind(financial_tracking)
+    .bind(tracking_start_on)
+    .execute(&mut *tx)
+    .await?;
     insert_months(&mut tx, Some(lease_id)).await?;
     tx.commit().await?;
     Ok(None)
@@ -454,7 +568,7 @@ async fn save_lease(
 
 async fn schedule(pool: &PgPool) -> Result<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT id FROM leases WHERE due_day IS NOT NULL ORDER BY id FOR SHARE")
+    sqlx::query("SELECT id FROM leases WHERE financial_tracking AND due_day IS NOT NULL ORDER BY id FOR SHARE")
         .execute(&mut *tx)
         .await?;
     insert_months(&mut tx, None).await?;
@@ -533,12 +647,17 @@ struct Lease {
     kind: String,
     start_on: String,
     end_on: String,
+    departure_on: String,
+    keys_returned_on: String,
+    reconciliation_required: bool,
     rent_cents: i64,
     charges_cents: i64,
     charge_type: String,
     due_day: String,
     deposit: String,
     status: String,
+    financial_tracking: bool,
+    tracking_start_on: String,
 }
 #[derive(Clone, FromRow)]
 struct Payment {
@@ -554,6 +673,7 @@ struct Payment {
     receipt_eligible: bool,
     receipt_issued: bool,
     final_receipt_issued: bool,
+    reconciliation_required: bool,
     delivery_tracked: bool,
     consent: bool,
     delivered: String,
@@ -561,7 +681,8 @@ struct Payment {
 }
 impl Payment {
     fn needs_delivery(&self) -> bool {
-        self.receipt_issued
+        !self.reconciliation_required
+            && self.receipt_issued
             && self.delivery_tracked
             && self.delivered.is_empty()
             && !self.final_receipt_issued
@@ -606,6 +727,8 @@ impl Page {
             kind: edit.kind.clone(),
             start_on: edit.start_on.clone(),
             end_on: edit.end_on.clone(),
+            departure_on: edit.departure_on.clone(),
+            keys_returned_on: edit.keys_returned_on.clone(),
             rent: if edit.id > 0 {
                 self.money(edit.rent_cents)
             } else {
@@ -725,6 +848,7 @@ struct Page {
     leases: Vec<Lease>,
     edit: Lease,
     lease_draft: Option<(LeaseForm, String, usize)>,
+    form_draft: forms::Draft,
     availability: Vec<Window>,
     occupied_periods: Vec<OccupiedPeriod>,
     dues: Vec<Due>,
@@ -809,6 +933,36 @@ async fn render_with_draft(
     q: PageQuery,
     lease_draft: Option<(LeaseForm, String, usize)>,
 ) -> Result<Html<String>> {
+    render_impl(
+        pool,
+        section,
+        id,
+        due_id,
+        q,
+        lease_draft,
+        forms::Draft::default(),
+    )
+    .await
+}
+async fn render_with_form_draft(
+    pool: PgPool,
+    section: &str,
+    id: Option<i64>,
+    due_id: Option<i64>,
+    q: PageQuery,
+    draft: forms::Draft,
+) -> Result<Html<String>> {
+    render_impl(pool, section, id, due_id, q, None, draft).await
+}
+async fn render_impl(
+    pool: PgPool,
+    section: &str,
+    id: Option<i64>,
+    due_id: Option<i64>,
+    q: PageQuery,
+    lease_draft: Option<(LeaseForm, String, usize)>,
+    form_draft: forms::Draft,
+) -> Result<Html<String>> {
     let (today, demo): (NaiveDate, bool) =
         sqlx::query_as("SELECT current_date,current_database()='portfolio_demo'")
             .fetch_one(&pool)
@@ -864,11 +1018,16 @@ async fn render_with_draft(
             "SELECT id,CASE WHEN qualifying_share THEN 'yes' ELSE '' END qualifying_share,
              coalesce(advance_months::text,'') advance_months,coalesce(signed_on::text,'') signed_on,
              coalesce(energy_class,'') energy_class,tenant_name,coalesce(tenant_email,'') tenant_email,tenant_postal_address,coalesce(kind,'') kind,
-             start_on::text,coalesce(end_on::text,'') end_on,rent_cents,charges_cents,
+             start_on::text,coalesce(end_on::text,'') end_on,
+             coalesce(departure_on::text,'') departure_on,coalesce(keys_returned_on::text,'') keys_returned_on,
+             EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=leases.id AND d.reconciliation_required AND d.reconciliation_resolved_on IS NULL) reconciliation_required,
+             rent_cents,charges_cents,
              coalesce(charge_type,'') charge_type,coalesce(due_day::text,'') due_day,
              coalesce(replace((deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
              CASE WHEN start_on>current_date THEN 'À venir' WHEN end_on<current_date THEN 'Terminé'
-             ELSE 'En cours' END status FROM leases WHERE property_id=$1 ORDER BY start_on DESC",
+             ELSE 'En cours' END status,financial_tracking,
+             coalesce(greatest(start_on,tracking_start_on)::text,'') tracking_start_on
+             FROM leases WHERE property_id=$1 ORDER BY start_on DESC",
         )
         .bind(id)
         .fetch_all(&pool)
@@ -897,7 +1056,9 @@ async fn render_with_draft(
     let mut pending = vec![];
     let mut unscheduled = 0;
     if matches!(section, "" | "rent") {
-        schedule(&pool).await?;
+        if !form_draft.active() {
+            schedule(&pool).await?;
+        }
         pending = sqlx::query_as(
             "SELECT m.*,p.label FROM pending_periods m JOIN properties p ON p.id=m.property_id
              WHERE partial AND ($1::bigint IS NULL OR p.id=$1)
@@ -907,7 +1068,7 @@ async fn render_with_draft(
         .fetch_all(&pool)
         .await?;
         unscheduled = sqlx::query_scalar(
-            "SELECT count(*) FROM leases WHERE due_day IS NULL AND ($1::bigint IS NULL OR property_id=$1)"
+            "SELECT count(*) FROM leases WHERE financial_tracking AND due_day IS NULL AND ($1::bigint IS NULL OR property_id=$1)"
         ).bind(id).fetch_one(&pool).await?;
     }
     if matches!(section, "" | "rent" | "documents" | "due") {
@@ -958,7 +1119,7 @@ async fn render_with_draft(
             "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
              coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
-             LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE NOT final_receipt_issued AND (
+             LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE NOT ledger.reconciliation_required AND NOT final_receipt_issued AND (
              (receipt_eligible AND NOT receipt_issued) OR
              (receipt_issued AND delivery.payment_id IS NOT NULL AND delivery.delivered_on IS NULL)) ORDER BY received_on,ledger.payment_id",
         )
@@ -1003,6 +1164,7 @@ async fn render_with_draft(
             leases,
             edit,
             lease_draft,
+            form_draft,
             availability,
             occupied_periods,
             dues,
@@ -1043,6 +1205,37 @@ pub struct PaymentForm {
     received_on: NaiveDate,
     amount: String,
 }
+#[derive(Deserialize)]
+pub struct ReconciliationForm {
+    resolved_on: NaiveDate,
+    note: String,
+}
+
+pub async fn confirm_reconciliation(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+    Form(f): Form<ReconciliationForm>,
+) -> Result<Redirect> {
+    let note = required(&f.note)?;
+    let saved: Option<i64> = sqlx::query_scalar(
+        "UPDATE rent_dues SET reconciliation_resolved_on=$2,reconciliation_note=$3
+         WHERE id=$1 AND reconciliation_required AND reconciliation_resolved_on IS NULL
+           AND $2<=current_date AND EXISTS(SELECT FROM leases l WHERE l.id=rent_dues.lease_id
+               AND $2>=greatest(l.start_on,l.departure_on,l.keys_returned_on)) RETURNING id",
+    )
+    .bind(id)
+    .bind(f.resolved_on)
+    .bind(note)
+    .fetch_optional(&pool)
+    .await?;
+    if saved.is_none() {
+        return Err(AppError::Invalid(
+            "Vérifiez la date : cette régularisation est introuvable, non requise ou déjà enregistrée.",
+        ));
+    }
+    Ok(Redirect::to(&format!("/rent/{id}#reconciliation")))
+}
+
 pub async fn create_payment(
     State(pool): State<PgPool>,
     Form(f): Form<PaymentForm>,
@@ -1094,11 +1287,20 @@ pub async fn create_payment(
 
 // Serialize both operations before reading the settlement or archived receipt.
 async fn lock_due(db: &mut sqlx::PgConnection, id: i64) -> Result<bool> {
-    sqlx::query("SELECT id FROM rent_dues WHERE id=$1 AND cancelled_at IS NULL FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(AppError::Missing)?;
+    let reconciliation_required: bool = sqlx::query_scalar(
+        "SELECT reconciliation_required FROM rent_dues WHERE id=$1 AND cancelled_at IS NULL FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(AppError::Missing)?;
+    // Read under the same row lock as the departure confirmation. External
+    // completion closes the task only; this initial due remains historical.
+    if reconciliation_required {
+        return Err(AppError::Invalid(
+            "Décompte initial protégé : aucune nouvelle opération autorisée.",
+        ));
+    }
     Ok(
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM receipts WHERE due_id=$1)")
             .bind(id)

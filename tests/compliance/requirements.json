@@ -466,6 +466,16 @@
           "anchor": "fn only_a_current_explicit_review_can_replace_an_unpaid_month()"
         },
         {
+          "suite": "unit",
+          "file": "src/web/termination.rs",
+          "anchor": "fn actual_departure_is_not_assumed_from_last_day_owed()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "External+signed+account+R-001"
+        },
+        {
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "charge_type='provisions' AND rent_cents=45000 AND charges_cents=3000"

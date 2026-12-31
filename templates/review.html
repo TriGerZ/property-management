@@ -1,11 +1,13 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Obligations du bail</title><link rel="stylesheet" href="/style.css"></head>
+<title>Obligations du bail</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body><main class="lease-review">
 <a class="back-link" href="/properties/{{ lease.property_id }}/leases">← Locations</a>
 <h1>Obligations du bail</h1><p>{{ lease.tenant_name }}</p>
 <p>Résidence principale en métropole, hors régimes particuliers. Ce contrôle repose sur vos déclarations. Il ne modifie ni le bail, ni les loyers, ni les documents.</p>
 {% if lease.revision>0 %}<p role="status">Dernier contrôle enregistré · n° {{ lease.revision }}</p>{% endif %}
+{% include "form-error.html" %}
+{% if draft.active() %}<p class="muted">Les alertes ci-dessous correspondent au dernier contrôle enregistré. Enregistrez les données corrigées pour les recalculer.</p>{% endif %}
 <form method="post" action="/leases/{{ lease.id }}/review">
 <input type="hidden" name="revision" value="{{ lease.revision }}">
 {% for group in groups %}
@@ -13,7 +15,7 @@
 <h2>{{ group.title }}</h2>
 {% if !group.notes.is_empty() %}<ul>{% for note in group.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
 {% if !group.fields.is_empty() %}
-<details><summary>Renseigner ou modifier · {{ group.title }}</summary>
+<details {% if group.reopened %}open{% endif %}><summary>Renseigner ou modifier · {{ group.title }}</summary>
 <div class="fields">{% for field in group.fields %}
 <label>{{ field.label }}
 {% if field.kind=="select" %}<select name="{{ field.name }}"><option value="">À vérifier</option>

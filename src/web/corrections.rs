@@ -51,7 +51,7 @@ pub(super) struct Review {
 const TARGETS: &str = "SELECT l.id,l.label,l.tenant_name,l.period_start,l.period_end
     FROM rent_dues s JOIN rent_dues t ON s.ownership=t.ownership AND s.owner_name=t.owner_name
     AND s.owner_address=t.owner_address JOIN rent_ledger l ON l.id=t.id
-    WHERE s.id=$1 AND s.id<>t.id AND s.identity_confirmed AND t.identity_confirmed AND NOT l.issued
+    WHERE s.id=$1 AND s.id<>t.id AND NOT s.reconciliation_required AND NOT t.reconciliation_required AND s.identity_confirmed AND t.identity_confirmed AND NOT l.issued
     AND ($2::bigint IS NULL OR t.id=$2) ORDER BY l.period_start DESC,l.id";
 
 pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
