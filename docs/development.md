@@ -66,12 +66,12 @@ if (-not (Test-Path .env)) {
 ## 3. Run the application as packaged
 
 ```sh
-docker compose up --build -d
+docker compose up --build -d --wait --wait-timeout 90
 docker compose ps
 docker compose logs -f app
 ```
 
-Open <http://localhost:8080>. `Ctrl+C` stops following logs, not the containers. `docker compose stop` stops the services without deleting data. `docker compose down` removes the containers but retains the named database volume. Do not remove the volume. The DB port is not exposed by the default stack.
+The wait command requires application readiness, not just a running process. If readiness fails, inspect the app and DB logs instead of recreating the database. Open <http://localhost:8080>. `Ctrl+C` stops following logs, not the containers. `docker compose stop` stops the services without deleting data. `docker compose down` removes the containers but retains the named database volume. Do not remove the volume. The DB port is not exposed by the default stack.
 
 ## 4. Native development and debugging in VS Code
 
@@ -136,9 +136,9 @@ cargo install cargo-llvm-cov --locked --version 0.9.4
 cargo llvm-cov --locked --lib --bins
 ```
 
-GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. CI enforces a 64.5% line coverage floor against the measured 64.72% baseline. See the [CI quality policy](ci-quality.md) for the scope, audit thresholds and pin updates. The backend and browser jobs test the packaged application independently; their results are not included in unit-test coverage.
+GitHub Actions runs the unit tests once with LLVM instrumentation, publishes the coverage summary, LCOV and HTML artifact. CI enforces a 70.0% line coverage floor against the measured 71.27% baseline on main before the readiness changes. See the [CI quality policy](ci-quality.md) for the scope, audit thresholds and pin updates. The backend and browser jobs test the packaged application independently; their results are not included in unit-test coverage.
 
-Run the integration suite from the repository root. Docker Compose (2.24.4+ for the isolated demo port override), Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS). Browser tests require Node.js 22.12+ and npm. Playwright may also require Chromium system libraries on Linux; install them with `npx playwright install-deps chromium` from the browser test directory if needed.
+Run the integration suite from the repository root. Docker Compose (2.24.4+ for the isolated demo port override), Bash, curl, OpenSSL and Poppler's `pdftotext` must be available (e.g. `sudo apt install poppler-utils` in Ubuntu/WSL, or `brew install poppler` on macOS). Browser tests require Node.js 22.12+ and npm. Playwright may also require Chromium and WebKit system libraries on Linux; install them with `npx playwright install-deps chromium webkit` from the browser test directory if needed.
 
 ```sh
 bash scripts/integration.sh backend
@@ -160,13 +160,13 @@ The same scripts execute in CI against the exact image built for that commit. It
 | Concurrent requests | Duplicate payment reference, overlapping leases and receipt issuance |
 | Receipt history | Correct charge type from the original due even after a lease edit |
 | Backup/restore | Dump and restore into a fresh isolated database; compare records and archived PDF bytes |
-| Real browser | Lease wizard in Chromium, including mobile viewport, validation, totals and persisted lease |
+| Real browser | Lease wizard in Chromium, including mobile viewport, validation, totals and persisted lease; focused mobile WebKit navigation smoke |
 | Accessibility | Automated axe-core checks on visible wizard steps, history and main pages, WCAG 2.2 A/AA tags |
 | Fictional demo | Relaunch without loss of user edits or archived bytes |
 
 Browser and axe tests are integration tests, not unit tests. Do not include them in the unit coverage percentage. See [compliance checks](compliance-checks.md) for what the legal and accessibility assertions prove and what remains outside automation. The current application is loopback-only; the origin guard is not an authentication mechanism. Review [backup and recovery](backup-restore.md) before entering real data.
 
-The app's `/livez` and `/readyz` endpoints return status for process and DB readiness, respectively.
+The app's `/livez` and `/readyz` endpoints return status for process and DB readiness, respectively. The packaged image health check calls `/readyz` on its standard internal port 8080. Docker health status is not a restart policy.
 
 ## 6. Repository layout
 

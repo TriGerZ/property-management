@@ -1,9 +1,21 @@
-.git
-.github
-target
+# Deny by default: only the Dockerfile's actual source and license inputs.
+**
+!Dockerfile
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!LICENSE
+!src/**/*.rs
+!templates/*.html
+!static/app.js
+!static/style.css
+!static/identity-mark.svg
+!migrations/*.sql
+!scripts/collect-licenses.py
+
+# Keep secrets and common document formats excluded even within source paths.
 **/.env
 **/.env.*
-data
 **/backups
 **/exports
 **/*.db
@@ -11,8 +23,6 @@ data
 **/*.pem
 **/*.key
 **/*.dump
-
-# Tenant documents, bank exports and archives are never build inputs.
 **/*.[pP][dD][fF]
 **/*.[cC][sS][vV]
 **/*.[xX][lL][sS]

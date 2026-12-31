@@ -30,6 +30,7 @@ docker run --rm --pull=never --network none --entrypoint sh -i "$image" -ec '
   # licenses of crates linked into the executable.
   test -s /usr/share/doc/libc6/copyright
   test -s /usr/share/doc/ca-certificates/copyright
+  test -s /usr/share/doc/curl/copyright
 ' < tests/integration/verify-license-bundle.sh
 docker image inspect --format 'Final image size: {{.Size}} bytes' "$image"
 echo 'Final image license texts, crate inventory and Debian notices verified; missing and truncated evidence rejected.'

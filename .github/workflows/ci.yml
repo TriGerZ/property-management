@@ -137,7 +137,7 @@ jobs:
           # Generate LCOV directly so cargo-llvm-cov clears stale coverage profiles.
           cargo llvm-cov --locked --lib --bins --ignore-filename-regex "$exclude_dependencies" --lcov --output-path "$RUNNER_TEMP/coverage/lcov.info" -- --color never 2>&1 | tee "$RUNNER_TEMP/unit-results.txt"
           python3 scripts/check-compliance.py --unit-results "$RUNNER_TEMP/unit-results.txt"
-          cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --summary-only --fail-under-lines 64.5 | tee "$RUNNER_TEMP/coverage/summary.txt"
+          cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --summary-only --fail-under-lines 70.0 | tee "$RUNNER_TEMP/coverage/summary.txt"
           cargo llvm-cov report --ignore-filename-regex "$exclude_dependencies" --html --output-dir "$RUNNER_TEMP/coverage"
           {
             echo '## Rust unit-test coverage'
@@ -169,6 +169,8 @@ jobs:
           persist-credentials: false
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Verify the deny-by-default build context
+        run: bash tests/integration/build-context.sh
       - name: Build and load the application image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -277,7 +279,7 @@ jobs:
       - name: Install pinned browser test dependencies
         run: |
           npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
-          (cd tests/integration/browser && npx --no-install playwright install --with-deps --only-shell chromium)
+          (cd tests/integration/browser && npx --no-install playwright install --with-deps --only-shell chromium webkit)
       - name: Browser, accessibility and demo lifecycle
         run: bash scripts/integration.sh --no-build browser
 

@@ -16,10 +16,12 @@ RUN touch src/main.rs src/lib.rs && \
     python3 scripts/collect-licenses.py /tmp/release-build.json /app "$CARGO_HOME/registry/src" "$(rustc --print sysroot)" /tmp/licenses
 
 FROM debian:bookworm-slim
-RUN groupadd --system app && useradd --system --gid app --no-create-home --shell /usr/sbin/nologin app && apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN groupadd --system app && useradd --system --gid app --no-create-home --shell /usr/sbin/nologin app && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/target/release/property-management /usr/local/bin/property-management
 COPY --from=build /tmp/licenses /usr/share/doc/property-management
 USER app
 ENV BIND_ADDR=0.0.0.0:8080
 EXPOSE 8080
+# Readiness includes successful database access; Docker does not restart unhealthy containers.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=6 CMD ["curl", "--noproxy", "*", "--fail", "--silent", "--show-error", "--max-time", "2", "http://127.0.0.1:8080/readyz"]
 ENTRYPOINT ["/usr/local/bin/property-management"]

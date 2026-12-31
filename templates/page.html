@@ -275,9 +275,9 @@
             <p class="muted">Le nom sera repris sur les quittances des nouveaux biens.</p>
             <label>Nom ou raison sociale<input name="name" required maxlength="200" value="{{ draft.scoped("settings", 0, "name", profile.name) }}"></label>
             <label>Adresse postale du bailleur<input name="address" maxlength="200" value="{{ draft.scoped("settings", 0, "address", profile.address) }}"></label>
-            <label>Ville d’établissement des quittances<input name="receipt_city" maxlength="100" value="{{ draft.scoped("settings", 0, "receipt_city", profile.receipt_city) }}"></label>
+            <label>Ville d’établissement des quittances<input id="receipt-city" name="receipt_city" maxlength="100" value="{{ draft.scoped("settings", 0, "receipt_city", profile.receipt_city) }}"></label>
             <p class="muted small">Ces coordonnées sont nécessaires pour générer les nouvelles quittances.</p>
-            {% if profile.address.trim().is_empty() || profile.receipt_city.trim().is_empty() %}<p class="callout warning">Coordonnées incomplètes : renseignez l’adresse postale et la ville des quittances avant de générer un document.</p>{% endif %}
+            {% if profile.address.trim().is_empty() || profile.receipt_city.trim().is_empty() %}<p class="callout warning">Coordonnées incomplètes : la ville d’établissement est nécessaire pour les quittances et reçus. L’adresse postale est utilisée pour les biens qui reprennent ces coordonnées.</p>{% endif %}
             <label>Courriel<input type="email" name="email" value="{{ draft.scoped("settings", 0, "email", profile.email) }}"></label>
             <label>Téléphone<input type="tel" name="phone" value="{{ draft.scoped("settings", 0, "phone", profile.phone) }}"></label>
             {% if saved %}

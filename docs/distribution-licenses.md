@@ -12,7 +12,7 @@ Each Docker image includes readable documentation under `/usr/share/doc/property
 
 The generator uses the pinned Rust toolchain's [Cargo artifact JSON](https://doc.rust-lang.org/cargo/reference/external-tools.html#artifact-messages), the existing `Cargo.lock` and Python's standard library. It reads the local registry sources used by Cargo, verifies each cached crate archive against its Cargo.lock checksum and compares each selected original text and normalized manifest byte-for-byte to that archive, without querying license catalogs, fetching upstream source from unrelated URLs or substituting generic texts. An unknown dependency source, missing declaration or missing license file fails the image build. The existing cargo-deny check separately evaluates allowed SPDX expressions. The [cargo-about output](https://embarkstudios.github.io/cargo-about/cli/generate/output.html) is organized by resolved license text and used-by crates; that alone would not ensure original per-package NOTICE and inline attribution preservation, so no additional plugin is needed.
 
-Debian base-image packages and installed CA certificates retain their respective notices under `/usr/share/doc/`; do not strip these. Browser tooling is test-only and is not included in the shipped image.
+Debian base-image packages, installed CA certificates and the runtime curl readiness probe retain their respective notices under `/usr/share/doc/`; do not strip these. Browser tooling is test-only and is not included in the shipped image.
 
 To verify a local image run:
 

@@ -270,17 +270,41 @@ impl Page {
         }
     }
 
+    pub(super) fn issuer_setup_needed(&self) -> bool {
+        self.profile.name.trim().is_empty()
+            || self.profile.receipt_city_missing()
+            || (self.profile.address.trim().is_empty()
+                && self.properties.iter().any(|p| p.use_profile))
+    }
+
     pub(super) fn action_items(&self) -> Vec<Task> {
         let mut actions = Vec::new();
         let today = self.today;
         let mut identity_tasks = BTreeSet::new();
-        if self.profile.name.is_empty() {
+        let city_missing = self.profile.receipt_city_missing();
+        if self.issuer_setup_needed() {
+            let (detail, href) = if self.profile.name.trim().is_empty() {
+                (
+                    "Renseignez les coordonnées pour créer vos biens.",
+                    "/settings",
+                )
+            } else if city_missing {
+                (
+                    "Renseignez le lieu d’établissement pour générer quittances et reçus.",
+                    "/settings#receipt-city",
+                )
+            } else {
+                (
+                    "Renseignez l’adresse postale utilisée par vos biens.",
+                    "/settings",
+                )
+            };
             actions.push(Task::new(
                 0,
                 today,
                 "Configurer le bailleur".into(),
-                "Renseignez les coordonnées pour créer vos biens.".into(),
-                "/settings".into(),
+                detail.into(),
+                href.into(),
                 "Configurer",
                 "!",
             ));
@@ -349,6 +373,10 @@ impl Page {
                     "Vérifier les coordonnées",
                     "▤",
                 )
+            } else if city_missing {
+                // One global setup action covers all documents blocked by the
+                // current issue location; historical identities are separate.
+                continue;
             } else {
                 (
                     if d.requested.is_empty() { 4 } else { 2 },
@@ -404,6 +432,9 @@ impl Page {
             }
             let needs_identity = !tx.receipt_issued && self.identity_required(tx.due_id);
             if needs_identity && !identity_tasks.insert(tx.due_id) {
+                continue;
+            }
+            if city_missing && !tx.receipt_issued && !needs_identity {
                 continue;
             }
             let detail = format!(
