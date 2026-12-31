@@ -49,6 +49,13 @@ def anchors(source):
         heading = re.match(r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$", line)
         if heading:
             label = re.sub(r"!?\[([^\]]+)\]\([^)]+\)", r"\1", heading[1]).lower()
+            # Strip simple Markdown underscore emphasis, but keep identifier underscores
+            # and underscores inside code spans as literal heading text.
+            parts = re.split(r"(\x60+[^\x60]+\x60+)", label)
+            for index in range(0, len(parts), 2):
+                parts[index] = re.sub(r"(?<![\w\\])(_{1,2})(?=\S)([^_\n]+?)(?<=\S)\1(?!\w)",
+                                      r"\2", parts[index])
+            label = "".join(parts)
             slug = re.sub(r"[^\w -]", "", label).replace(" ", "-")
             suffix = used[slug]
             used[slug] += 1
@@ -70,7 +77,8 @@ def check(markdown, tracked):
     )
     for source, contents in sorted(markdown.items()):
         for number, destination in destinations(contents):
-            url = urlsplit(destination)
+            # CommonMark allows escaping parentheses in link destinations.
+            url = urlsplit(re.sub(r"\\([()])", r"\1", destination))
             if url.scheme or url.netloc or url.path.startswith("/"):
                 continue  # External and root-relative web URLs are outside this check's scope.
             relative = unquote(url.path)

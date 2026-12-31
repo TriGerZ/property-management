@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: weekly-security-main
+  group: weekly-security-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

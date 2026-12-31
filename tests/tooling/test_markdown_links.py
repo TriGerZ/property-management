@@ -47,3 +47,31 @@ class MarkdownLinksTests(unittest.TestCase):
     [indented example](missing.md)
 """}
         self.assertEqual(check(markdown, set(markdown)), [])
+
+    def test_heading_emphasis_keeps_literal_identifier_underscores(self):
+        markdown = {
+            "README.md": """[emphasis](guide.md#run-tests)
+[strong](guide.md#run-more-tests)
+[identifier](guide.md#keep_some_value)
+[code](guide.md#use-__init__)
+[escaped](guide.md#keep-_name_)
+""",
+            "guide.md": """## Run _tests_
+## Run __more tests__
+## keep_some_value
+## Use \x60__init__\x60
+## Keep \\_name_
+""",
+        }
+        self.assertEqual(check(markdown, set(markdown)), [])
+
+    def test_escaped_balanced_and_encoded_parentheses_in_destinations(self):
+        markdown = {
+            "README.md": r"""[escaped](docs/file\(1\).md#intro)
+[balanced](docs/file(1).md)
+[encoded](docs/file%281%29.md)
+[ref]: docs/file\(1\).md
+""",
+            "docs/file(1).md": "# Intro",
+        }
+        self.assertEqual(check(markdown, set(markdown)), [])

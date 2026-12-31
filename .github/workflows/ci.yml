@@ -59,6 +59,7 @@ jobs:
           shellcheck scripts/*.sh tests/integration/*.sh ops/postgres/*.sh
           node --check static/app.js
           node --check tests/integration/browser/browser.mjs
+          node --check tests/integration/browser/rent-journey.mjs
           python3 -m unittest discover -s tests/tooling
           python3 scripts/check-compliance.py
           python3 scripts/check-markdown-links.py
