@@ -27,7 +27,7 @@ def read_toml(path):
     return tomllib.loads(path.read_text(encoding="utf-8"))
 
 
-def collect_notices(source, destination, explicit_license=None, *, inline=True):
+def collect_notices(source, destination, explicit_license=None, *, inline=True, exclude=()):
     """Preserve file bytes, relative paths and copyright owners without deduplication."""
     has_license = False
     count = 0
@@ -39,6 +39,8 @@ def collect_notices(source, destination, explicit_license=None, *, inline=True):
             continue
         relative = path.relative_to(source)
         name = path.name
+        if name in exclude:
+            continue
         is_license = (bool(LICENSE_NAME.match(name)) or path == explicit
                       or any(part.lower() == "licenses" for part in relative.parts[:-1]))
         named = is_license or NOTICE_NAME.match(name)
@@ -134,7 +136,14 @@ def collect(messages, root, registry, sysroot, destination):
         rows.append("\t".join((*key, declared, locked["checksum"], str(count))))
     # std and other libraries supplied by the Rust distribution can be linked
     # without appearing as Cargo packages. Keep its shipped license documents too.
-    collect_notices(sysroot / "share" / "doc" / "rust", destination / "rust-toolchain", inline=False)
+    toolchain_docs = sysroot / "share" / "doc" / "rust"
+    if not (toolchain_docs / "COPYRIGHT-library.html").is_file():
+        raise ValueError("Rust standard library copyright report is missing")
+    # Rust ships two reports: COPYRIGHT.html covers the entire toolchain,
+    # whereas COPYRIGHT-library.html covers std. The compiler is not shipped.
+    collect_notices(
+        toolchain_docs, destination / "rust-toolchain", inline=False, exclude=("COPYRIGHT.html",)
+    )
     (destination / "rust-packages.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     files = sorted(path for path in destination.rglob("*") if path.is_file())
     checksums = [

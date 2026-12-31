@@ -18,7 +18,8 @@ tail -n +2 rust-packages.tsv | while IFS="$(printf '\t')" read -r name version _
   test "$count" = "$(find "$dir" -type f | wc -l | tr -d ' ')"
 done
 test "$(tail -n +2 rust-packages.tsv | wc -l | tr -d ' ')" = "$(find rust-crates -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
-test -n "$(find rust-toolchain -type f -size +0c -print -quit)"
+test -s rust-toolchain/COPYRIGHT-library.html
+test -n "$(find rust-toolchain -type f -iname 'license*' -size +0c -print -quit)"
 
 # Reject missing, duplicated or unsafe entries before checking every hash.
 awk '
