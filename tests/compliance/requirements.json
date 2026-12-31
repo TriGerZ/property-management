@@ -22,6 +22,11 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "post 400 /receipts/1"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "SELECT paid FROM rent_ledger WHERE id=$dst"
         }
       ],
       "application_policy": "The app requires exact reconciliation and flags overpayments for review; this is a conservative product safeguard, not wording of Article 21."
@@ -41,6 +46,11 @@
           "suite": "backend",
           "file": "tests/integration/charge-history.sh",
           "anchor": "Ce versement reçu : 200,00 €"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "external_reference=FIX-BACKDATED&amount=400"
         }
       ]
     },
@@ -59,6 +69,11 @@
           "suite": "unit",
           "file": "src/web/tests.rs",
           "anchor": "fn receipt_adapter_generates_both_document_types_and_reports_invalid_identity()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "Original tenant"
         }
       ]
     },

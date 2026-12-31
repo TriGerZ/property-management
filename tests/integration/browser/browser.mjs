@@ -183,6 +183,11 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     assert.equal(await input("rent").inputValue(), "901,10");
     assert.equal(await input("charges").inputValue(), "90,95");
     assert.equal(await input("end_on").inputValue(), "2024-05-31");
+    await next.click();
+    await input("retire_unpaid").check();
+    await next.click();
+    await next.click();
+    assert.match(await review.textContent(), /Retirer les échéances.*Oui/);
     // Editing excludes the lease itself. Creation for the same property excludes its occupied days.
     assert.equal(await input("start_on").getAttribute("max"), "");
     await page.goto(new URL(`/properties/${property}/lease`, base).href);

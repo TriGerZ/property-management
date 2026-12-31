@@ -56,6 +56,7 @@ fn example_page() -> Page {
     };
     let credit = Payment {
         payment_id: 7,
+        revision: 0,
         due_id: 12,
         label: "Example property".into(),
         tenant_name: "Example tenant".into(),
@@ -91,6 +92,7 @@ fn example_page() -> Page {
         dues: vec![due.clone()],
         tasks: vec![older, due],
         payments: vec![credit.clone()],
+        review: Default::default(),
         partial_receipts: vec![],
         partial_receipt_tasks: vec![credit],
         pending: vec![],
@@ -677,6 +679,7 @@ fn example_lease_form() -> LeaseForm {
         charge_type: "provisions".into(),
         due_day: "5".into(),
         deposit: "900".into(),
+        retire_unpaid: None,
     }
 }
 
@@ -1297,4 +1300,93 @@ fn legacy_due_warns_only_before_issuing_new_document() {
             .unwrap()
             .contains("Mode des charges non historisé")
     );
+}
+
+#[tokio::test]
+async fn ledger_routes_report_unavailable_storage_without_acknowledging_writes() {
+    use tower::ServiceExt;
+    let app = crate::router(closed_pool().await);
+    for (path, body) in [
+        ("/", None),
+        ("/properties/1", None),
+        ("/rent/1", None),
+        ("/receipts/1", None),
+        ("/payment-receipts/1", None),
+        ("/receipts/1", Some("")),
+        ("/payment-receipts/1", Some("")),
+        (
+            "/properties",
+            Some("id=0&label=Test&address=Test&kind=Studio&rooms=1&surface=30&ownership=personal"),
+        ),
+        (
+            "/properties",
+            Some(
+                "id=1&label=Test&address=Test&kind=Studio&rooms=1&surface=30&ownership=sci&use_profile=false&landlord_name=Test&landlord_address=Test",
+            ),
+        ),
+        (
+            "/leases",
+            Some(
+                "id=1&property_id=1&tenant_name=Example&tenant_email=&kind=empty&charge_type=flat&due_day=1&deposit=900&rent=900&charges=100&start_on=2024-01-01&end_on=2024-02-01&retire_unpaid=true",
+            ),
+        ),
+        (
+            "/partial",
+            Some(
+                "lease_id=1&start=2024-01-01&end=2024-01-10&due_on=2024-01-01&rent=10&charges=0&charge_type=flat",
+            ),
+        ),
+        (
+            "/payments",
+            Some("due_id=1&amount=100&received_on=2024-01-01&external_reference=TEST"),
+        ),
+        (
+            "/payments/1/corrections",
+            Some("due_id=1&revision=0&kind=transfer&target=2&reason=Test"),
+        ),
+        (
+            "/payments/1/corrections",
+            Some("due_id=1&revision=0&kind=reverse&reason=Test"),
+        ),
+        (
+            "/rent/1/identity",
+            Some(
+                "ownership=personal&tenant_name=Example&tenant_address=Test&rental_address=Test&owner_name=Owner&owner_address=Test",
+            ),
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(if body.is_some() { "POST" } else { "GET" })
+                    .uri(path)
+                    .header(header::HOST, "localhost:8080")
+                    .header(header::ORIGIN, "http://localhost:8080")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(body.unwrap_or_default()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+    }
+}
+
+#[test]
+fn historical_review_suppresses_issuance_and_escapes_party_names() {
+    let mut page = example_page();
+    page.section = "due".into();
+    page.review.draft = Some(corrections::Identity {
+        tenant_name: "<Example>".into(),
+        ..Default::default()
+    });
+    let html = page.render().unwrap();
+    assert!(html.contains("/rent/12/identity"));
+    assert!(!html.contains("<Example>"));
+    assert!(!html.contains("Générer le reçu"));
+    page.dues[0].paid = page.dues[0].expected;
+    assert!(!page.render().unwrap().contains("action=\"/receipts/12\""));
+    page.review.draft = None;
+    assert!(page.render().unwrap().contains("action=\"/receipts/12\""));
 }

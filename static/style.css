@@ -1200,3 +1200,8 @@ details[open]>*:last-child {
 .lease-availability { margin: 0.75rem 0; }
 .lease-availability h4 { margin: 0 0 0.35rem; }
 .lease-availability ul { margin: 0 0 0.75rem; padding-left: 1.25rem; }
+
+.correction { margin-block: 0.75rem; overflow-wrap: anywhere; }
+.correction summary { cursor: pointer; padding-block: 0.6rem; }
+.correction form { display: grid; gap: 0.75rem; margin-block: 1.5rem; }
+.correction :is(label, select, input) { min-width: 0; max-width: 100%; }

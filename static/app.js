@@ -54,6 +54,11 @@ if (form) {
       for (const field of form.querySelectorAll("label input, select")) {
         if (field === fields.free_window) continue;
         const line = document.createElement("p");
+        if (field.type === "checkbox") {
+          line.textContent = field.labels[0].textContent.trim() + " · " + (field.checked ? "Oui" : "Non");
+          review.append(line);
+          continue;
+        }
         const value = field.selectedOptions?.[0]?.textContent ?? field.value;
         line.textContent = field.labels[0].firstChild.textContent + " · " + (value || "—");
         review.append(line);

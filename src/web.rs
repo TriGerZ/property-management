@@ -12,6 +12,8 @@ use sqlx::{FromRow, PgPool};
 
 use crate::receipt;
 
+mod corrections;
+pub use corrections::{confirm_identity, correct_payment};
 mod availability;
 mod dues;
 mod http;
@@ -125,6 +127,11 @@ pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -
         .as_deref()
         .map(|address| bounded_text(address, 200))
         .transpose()?;
+    if f.ownership == "sci" && f.use_profile != Some(false) {
+        return Err(AppError::Invalid(
+            "Sélectionnez un bailleur propre au bien et renseignez les coordonnées de la SCI.",
+        ));
+    }
     if f.use_profile == Some(false) {
         required(f.landlord_name.as_deref().unwrap_or_default())?;
         required(f.landlord_address.as_deref().unwrap_or_default())?;
@@ -177,6 +184,7 @@ pub struct LeaseForm {
     charge_type: String,
     due_day: String,
     deposit: String,
+    retire_unpaid: Option<bool>,
 }
 impl LeaseForm {
     fn postal_address(&self) -> &str {
@@ -327,8 +335,45 @@ async fn save_lease(
             .bind(f.id)
             .fetch_one(&mut *tx)
             .await?;
+        // Lock before inspecting allocations, so a concurrent credit either
+        // prevents retirement or sees an inactive due after the lock is released.
+        let affected: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM rent_dues WHERE lease_id=$1 AND cancelled_at IS NULL
+             AND (period_start<$2 OR period_end>$3) ORDER BY id FOR UPDATE",
+        )
+        .bind(f.id)
+        .bind(start)
+        .bind(end)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !affected.is_empty() {
+            if f.retire_unpaid != Some(true) {
+                return Err(LeaseSaveError::Validation(
+                    AppError::Invalid(
+                        "Ces dates excluent une échéance existante. Confirmez le retrait des échéances sans versement.",
+                    ),
+                    LeaseStep::Dates,
+                ));
+            }
+            let retired = sqlx::query(
+                "UPDATE rent_dues d SET cancelled_at=now() WHERE id=ANY($1)
+                AND NOT EXISTS(SELECT FROM allocated_payments WHERE due_id=d.id)
+                AND NOT EXISTS(SELECT FROM receipts WHERE due_id=d.id)",
+            )
+            .bind(&affected)
+            .execute(&mut *tx)
+            .await?;
+            if retired.rows_affected() != affected.len() as u64 {
+                return Err(LeaseSaveError::Validation(
+                    AppError::Invalid(
+                        "Une échéance concernée comporte un versement ou une quittance. Vérifiez les paiements avant de modifier les dates.",
+                    ),
+                    LeaseStep::Dates,
+                ));
+            }
+        }
         "UPDATE leases SET tenant_name=$2,tenant_email=$3,kind=$4,start_on=$5,end_on=$6,rent_cents=$7,charges_cents=$8,charge_type=$9,due_day=$10,deposit_cents=$11,tenant_postal_address=coalesce($13,tenant_postal_address)
- WHERE property_id=$1 AND id=$12 AND NOT EXISTS(SELECT FROM rent_dues WHERE lease_id=$12 AND (period_start<$5 OR period_end>$6)) RETURNING id"
+ WHERE property_id=$1 AND id=$12 RETURNING id"
     };
     let lease_id: i64 = sqlx::query_scalar(statement)
         .bind(f.property_id)
@@ -371,7 +416,7 @@ async fn insert_months(db: &mut sqlx::PgConnection, lease: Option<i64>) -> Resul
          SELECT m.lease_id,m.period_start,m.period_end,m.due_on,m.rent_cents,m.charges_cents,l.charge_type
          FROM pending_periods m JOIN leases l ON l.id=m.lease_id
          WHERE NOT m.partial AND ($1::bigint IS NULL OR m.lease_id=$1)
-         ORDER BY m.lease_id,m.period_start ON CONFLICT(lease_id,period_start) DO NOTHING",
+         ORDER BY m.lease_id,m.period_start ON CONFLICT(lease_id,period_start) WHERE cancelled_at IS NULL DO NOTHING",
     )
     .bind(lease)
     .execute(db)
@@ -441,6 +486,7 @@ struct Lease {
 #[derive(Clone, FromRow)]
 struct Payment {
     payment_id: i64,
+    revision: i64,
     due_id: i64,
     label: String,
     tenant_name: String,
@@ -495,6 +541,7 @@ impl Page {
             charge_type: edit.charge_type.clone(),
             due_day: edit.due_day.clone(),
             deposit: edit.deposit.clone(),
+            retire_unpaid: None,
         }
     }
 
@@ -609,6 +656,7 @@ struct Page {
     dues: Vec<Due>,
     tasks: Vec<Due>,
     payments: Vec<Payment>,
+    review: corrections::Review,
     partial_receipts: Vec<Payment>,
     partial_receipt_tasks: Vec<Payment>,
     pending: Vec<Pending>,
@@ -872,6 +920,7 @@ async fn render_with_draft(
             dues,
             tasks,
             payments,
+            review: corrections::review(&pool, due_id).await?,
             partial_receipts,
             partial_receipt_tasks,
             pending,
@@ -940,27 +989,24 @@ pub async fn create_payment(
             "Quittance déjà émise ; paiement supplémentaire à rapprocher séparément",
         ));
     }
-    let result = sqlx::query(
+    let payment_id = sqlx::query_scalar::<_,i64>(
         "INSERT INTO payments(due_id,external_reference,received_on,amount_cents) VALUES($1,$2,$3,$4)
-         ON CONFLICT (external_reference) DO NOTHING",
+         ON CONFLICT (external_reference) DO NOTHING RETURNING id",
     )
     .bind(f.due_id)
     .bind(reference)
     .bind(f.received_on)
     .bind(amount)
-    .execute(&mut *tx)
-    .await?;
-    if result.rows_affected() == 0 {
-        tx.rollback().await?;
-        return Err(AppError::DuplicatePaymentReference);
-    }
+    .fetch_optional(&mut *tx)
+    .await?.ok_or(AppError::DuplicatePaymentReference)?;
+    corrections::protect_history(&mut tx, f.due_id, f.received_on, payment_id).await?;
     tx.commit().await?;
     Ok(Redirect::to(&format!("/rent/{}", f.due_id)))
 }
 
 // Serialize both operations before reading the settlement or archived receipt.
 async fn lock_due(db: &mut sqlx::PgConnection, id: i64) -> Result<bool> {
-    sqlx::query("SELECT id FROM rent_dues WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM rent_dues WHERE id=$1 AND cancelled_at IS NULL FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut *db)
         .await?
@@ -991,15 +1037,13 @@ struct ReceiptData {
 }
 async fn receipt_data(db: &mut sqlx::PgConnection, id: i64) -> Result<ReceiptData> {
     sqlx::query_as::<_,ReceiptData>(
-            "SELECT CASE WHEN p.use_profile THEN coalesce(owner.name,'') ELSE p.landlord_name END AS landlord_name,
-             CASE WHEN p.use_profile THEN coalesce(owner.address,'') ELSE p.landlord_address END AS landlord_address,
-             coalesce(owner.receipt_city,'') receipt_city,
-             l.tenant_name,coalesce(nullif(trim(lease.tenant_postal_address),''),p.address) tenant_postal_address,
-             p.address,d.period_start,d.period_end,l.last_payment,coalesce(d.charge_type,'') charge_type,
+            "SELECT coalesce(d.owner_name,'') AS landlord_name,coalesce(d.owner_address,'') AS landlord_address,
+             coalesce(owner.receipt_city,'') receipt_city,d.tenant_name,d.tenant_address tenant_postal_address,
+             d.rental_address AS address,d.period_start,d.period_end,l.last_payment,coalesce(d.charge_type,'') charge_type,
              d.rent_cents,d.charges_cents,l.paid AS paid_cents,current_database()='portfolio_demo' demo
-             FROM rent_dues d JOIN rent_ledger l ON l.id=d.id JOIN leases lease ON lease.id=d.lease_id
-             JOIN properties p ON p.id=l.property_id LEFT JOIN landlord owner ON true WHERE d.id=$1"
-        ).bind(id).fetch_one(db).await.map_err(Into::into)
+             FROM rent_dues d JOIN rent_ledger l ON l.id=d.id LEFT JOIN landlord owner ON true
+             WHERE d.id=$1 AND d.identity_confirmed"
+        ).bind(id).fetch_optional(db).await?.ok_or(AppError::Invalid("Vérifiez les coordonnées historiques de cette échéance avant émission."))
 }
 
 impl ReceiptData {
@@ -1094,7 +1138,7 @@ pub async fn issue_payment_receipt(
     Path(id): Path<i64>,
 ) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
-    let due_id: i64 = sqlx::query_scalar("SELECT due_id FROM payments WHERE id=$1")
+    let due_id: i64 = sqlx::query_scalar("SELECT due_id FROM allocated_payments WHERE id=$1")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
@@ -1103,9 +1147,10 @@ pub async fn issue_payment_receipt(
     let final_issued = lock_due(&mut tx, due_id).await?;
     let p = sqlx::query_as::<_, PartialCredit>(
         "SELECT received_on,amount_cents,paid_to_date,receipt_eligible,receipt_issued
-         FROM payment_receipt_ledger WHERE payment_id=$1",
+         FROM payment_receipt_ledger WHERE payment_id=$1 AND due_id=$2",
     )
     .bind(id)
+    .bind(due_id)
     .fetch_one(&mut *tx)
     .await?;
     if !p.receipt_issued {
@@ -1126,11 +1171,11 @@ pub async fn issue_payment_receipt(
                 paid_to_date_cents: p.paid_to_date,
             }),
         )?;
-        sqlx::query("INSERT INTO payment_receipts(payment_id,issued_on,pdf,tenant_name_at_issue) VALUES($1,$2,$3,$4)")
+        sqlx::query("INSERT INTO payment_receipts(payment_id,issued_on,pdf,tenant_name_at_issue,paid_at_issue) VALUES($1,$2,$3,$4,$5)")
             .bind(id)
             .bind(today)
             .bind(pdf)
-            .bind(&d.tenant_name)
+            .bind(&d.tenant_name).bind(p.paid_to_date)
             .execute(&mut *tx)
             .await?;
     }
