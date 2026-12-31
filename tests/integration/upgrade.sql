@@ -61,4 +61,19 @@ BEGIN
  ASSERT EXISTS (SELECT FROM payment_receipt_ledger WHERE external_reference='ORDER-FINAL' AND paid_to_date=10500 AND NOT receipt_eligible);
 
 END $$;
+-- A version-8 refund has no verified date. The migration must preserve its
+-- allocation, receipt bytes and unknown date; it must not use the revision timestamp.
+INSERT INTO payments(due_id,external_reference,received_on,amount_cents)
+VALUES (2,'LEGACY-REFUND','2024-03-07',1500);
+INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason)
+SELECT id,2,2,1000,received_on,'refund','Legacy refund' FROM payments WHERE external_reference='LEGACY-REFUND';
+\i migrations/0012_payment_proration.sql
+DO $$
+BEGIN
+ ASSERT EXISTS (SELECT FROM payment_changes WHERE kind='refund' AND refund_on IS NULL AND refund_cents IS NULL);
+ ASSERT EXISTS (SELECT FROM allocated_payments WHERE external_reference='LEGACY-REFUND' AND amount_cents=1000 AND received_on='2024-03-07');
+ ASSERT EXISTS (SELECT FROM payments WHERE external_reference='LEGACY-REFUND' AND amount_cents=1500);
+ ASSERT NOT EXISTS (SELECT FROM leases WHERE partial_terms_known);
+ ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
+END $$;
 ROLLBACK;

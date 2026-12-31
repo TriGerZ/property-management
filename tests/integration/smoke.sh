@@ -515,16 +515,30 @@ pid=$(sql "SELECT id FROM payments WHERE external_reference='FIX-001'")
 change="/payments/$pid/corrections"
 post 400 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-02-12&retire_unpaid=true"
 [[ $(sql "SELECT count(*) FROM rent_ledger WHERE id=$dst") == 1 ]]
-post 400 "$change" "due_id=$src&revision=0&kind=refund&amount=41&reason=Excess"
+post 400 "$change" "due_id=$src&revision=0&kind=refund&amount=41&refund_on=2025-01-02&reason=Excess"
 move="due_id=$src&revision=0&kind=transfer&target=$dst&reason=Wrong+month"
 race "SELECT id FROM rent_dues WHERE id=$src FOR UPDATE" "$change" "$move" "$change" "$move"
 expect_race_pair '303,400'
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$src") == 0 ]]
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$dst") == 104000 ]]
 revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$pid")
-post 303 "$change" "due_id=$dst&revision=$revision&kind=refund&amount=40&reason=Confirmed+repayment"
+post 400 "$change" "due_id=$dst&revision=$revision&kind=refund&amount=40&reason=Missing+date"
+post 400 "$change" "due_id=$dst&revision=$revision&kind=refund&amount=40&refund_on=2024-02-02&reason=Before+credit"
+post 303 "$change" "due_id=$dst&revision=$revision&kind=refund&amount=40&refund_on=2025-01-02&reason=Confirmed+repayment"
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$dst") == 100000 ]]
 [[ $(sql "SELECT amount_cents FROM payments WHERE id=$pid") == 104000 ]]
+[[ $(sql "SELECT refund_on::text || chr(124) || refund_cents::text || chr(124) || received_on::text FROM payment_changes WHERE payment_id=$pid AND kind='refund'") == "2025-01-02|4000|2024-02-03" ]]
+[[ $(sql "SELECT received_on FROM payments WHERE id=$pid") == 2024-02-03 ]]
+get 200 "/rent/$dst"
+grep -Fq "Date réelle du remboursement : 02/01/2025" "$tmp/response"
+refunded_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$pid")
+post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=reverse&reason=Would+erase+refund"
+post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=correct&amount=0.01&received_on=2024-02-04&reason=Would+contradict+refund"
+post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=transfer&target=$src&reason=Would+move+refund"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$dst") == 100000 ]]
+get 200 "/rent/$dst"
+grep -Fq "Un remboursement est déjà enregistré" "$tmp/response"
+assert_absent 'name="kind" value="reverse"' "$tmp/response"
 post 303 "/receipts/$dst" ''
 post 400 "$change" "due_id=$dst&revision=0&kind=reverse&reason=Locked"
 post 303 /payments "due_id=$src&external_reference=FIX-002&amount=100&received_on=2024-02-03"
@@ -804,3 +818,31 @@ post 303 /leases "$import_exit&confirm_reconciliation=true&exit_key=$import_key"
 get 200 "/properties/$import_prop/rent?filter=reconciliation"
 grep -Fq 'Régularisation à vérifier' "$tmp/response"
 echo 'Historical tracking boundary survives protected departure.'
+
+# A contemporary partial boundary can propose terms, but cannot create a due
+# until confirmed; an amendment invalidates an already rendered proposal.
+post 303 /properties 'id=0&label=Proposal&address=Test&kind=Studio&rooms=1&surface=30&ownership=personal'
+proposal_prop=$(sql "SELECT id FROM properties WHERE label='Proposal'")
+current_day=$(sql "SELECT current_date")
+month_days=$(sql "SELECT extract(day FROM date_trunc('month',current_date)+interval '1 month - 1 day')::integer")
+proposal_terms="property_id=$proposal_prop&tenant_name=Proposal+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=0&rent=3100&charges=310&start_on=$current_day&end_on=$current_day"
+post 303 /leases "id=0&$proposal_terms"
+proposal_lease=$(sql "SELECT id FROM leases WHERE property_id=$proposal_prop")
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$proposal_lease") == 0 ]]
+get 200 "/properties/$proposal_prop/rent"
+grep -Fq "Proposition modifiable : 1 jour(s) sur $month_days" "$tmp/response"
+proposal_revision=$(sed -n 's/.*name="proposal_revision" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$proposal_revision" ]]
+[[ $(sql "SELECT partial_terms_known FROM leases WHERE id=$proposal_lease") == t ]]
+post 303 /leases "id=$proposal_lease&${proposal_terms/rent=3100/rent=3000}"
+[[ $(sql "SELECT partial_terms_known FROM leases WHERE id=$proposal_lease") == f ]]
+proposal_form="lease_id=$proposal_lease&start=$current_day&end=$current_day&due_on=$current_day&rent=100&charges=10&charge_type=provisions"
+post 400 /partial "$proposal_form&proposal_revision=$proposal_revision"
+assert_absent 'name="proposal_revision"' "$tmp/response"
+assert_absent 'name="rent" inputmode="decimal" required value="100"' "$tmp/response"
+get 200 "/properties/$proposal_prop/rent"
+assert_absent 'name="proposal_revision"' "$tmp/response"
+grep -Fq 'Les conditions applicables à cette période ne sont pas établies' "$tmp/response"
+post 303 /partial "$proposal_form"
+[[ $(sql "SELECT rent_cents+charges_cents FROM rent_dues WHERE lease_id=$proposal_lease AND cancelled_at IS NULL") == 11000 ]]
+echo 'Explicit proposal confirmation and stale amendment protection passed.'

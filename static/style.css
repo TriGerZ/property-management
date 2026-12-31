@@ -1210,3 +1210,6 @@ details[open]>*:last-child {
 .correction summary { cursor: pointer; padding-block: 0.6rem; }
 .correction form { display: grid; gap: 0.75rem; margin-block: 1.5rem; }
 .correction :is(label, select, input) { min-width: 0; max-width: 100%; }
+.correction-action { border-top: 1px solid var(--color-border); }
+.correction-action > summary { font-weight: 600; min-height: 44px; }
+.correction-action > form { margin-block: 0.5rem 1rem; }

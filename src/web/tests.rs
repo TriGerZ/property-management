@@ -893,6 +893,7 @@ async fn invalid_payment_amount_and_reference_fail_before_database_access() {
         rent: "0".into(),
         charges: "0".into(),
         charge_type: "flat".into(),
+        proposal_revision: None,
     };
     assert!(matches!(
         partial(State(pool), Form(partial_form)).await,
@@ -913,6 +914,7 @@ async fn unconfirmed_period_requires_an_explicit_valid_charge_mode_before_databa
             rent: "450".into(),
             charges: "50".into(),
             charge_type: invalid.into(),
+            proposal_revision: None,
         };
         assert!(matches!(
             partial(State(pool.clone()), Form(form)).await,
@@ -933,16 +935,63 @@ fn pending_period_form_has_no_implicit_charge_mode() {
         tenant_name: "Example tenant".into(),
         period_start: page.today,
         period_end: page.today,
+        rent_cents: 90_000,
+        charges_cents: 10_000,
+        due_on: page.today,
+        charge_type: Some("provisions".into()),
+        partial_terms_known: false,
+        lease_version: "test".into(),
+        lease_start: page.today,
+        lease_end: Some(page.today),
     });
     let html = page.render().unwrap();
     let (_, mode) = html
         .split_once("<select name=\"charge_type\" required>")
         .unwrap();
     let (options, _) = mode.split_once("</select>").unwrap();
-    assert!(options.starts_with("<option value=\"\" selected disabled>"));
+    assert!(
+        options
+            .trim_start()
+            .starts_with("<option value=\"\" selected disabled>")
+    );
     assert!(options.contains("<option value=\"provisions\">"));
     assert!(options.contains("<option value=\"flat\">"));
     assert_eq!(options.matches(" selected").count(), 1);
+    // A known interval uses actual calendar days and keeps the proposed inputs editable.
+    let m = &mut page.pending[0];
+    m.period_start = NaiveDate::from_ymd_opt(2024, 2, 15).unwrap();
+    m.period_end = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+    m.lease_start = m.period_start;
+    m.lease_end = None;
+    m.partial_terms_known = true;
+    m.due_on = NaiveDate::from_ymd_opt(2024, 2, 5).unwrap();
+    let proposal = m.proposal().unwrap();
+    assert_eq!(
+        (
+            proposal.days,
+            proposal.month_days,
+            proposal.rent,
+            proposal.charges
+        ),
+        (15, 29, 46552, 5172)
+    );
+    assert_eq!(proposal.due_on, m.period_start);
+    let html = page.render().unwrap();
+    assert!(html.contains("15 jour(s) sur 29"));
+    assert!(html.contains("value=\"provisions\" selected"));
+    assert!(html.contains("value=\"465,52\""));
+    let m = &mut page.pending[0];
+    // An uncovered fragment caused by another existing due is not a new whole month.
+    m.period_start = NaiveDate::from_ymd_opt(2024, 2, 16).unwrap();
+    assert!(m.proposal().is_none());
+    m.period_start = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    m.lease_start = m.period_start;
+    m.period_end = m.period_start;
+    let proposal = m.proposal().unwrap();
+    assert_eq!(
+        (proposal.days, proposal.month_days, proposal.rent),
+        (1, 31, 2903)
+    );
 }
 
 #[test]
@@ -1027,6 +1076,14 @@ fn dashboard_does_not_claim_everything_is_resolved_when_actions_remain() {
         tenant_name: "Example tenant".into(),
         period_start: page.today,
         period_end: page.today,
+        rent_cents: 90_000,
+        charges_cents: 10_000,
+        due_on: page.today,
+        charge_type: Some("provisions".into()),
+        partial_terms_known: false,
+        lease_version: "test".into(),
+        lease_start: page.today,
+        lease_end: Some(page.today),
     });
     let dashboard = page.render().unwrap();
     assert!(dashboard.contains("Périodes à confirmer"));

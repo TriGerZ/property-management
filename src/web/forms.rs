@@ -70,6 +70,17 @@ impl Draft {
             && self.value("start", "") == start.to_string()
             && self.value("end", "") == end.to_string()
     }
+    pub fn partial_proposal(
+        &self,
+        id: impl Borrow<i64>,
+        start: impl ToString,
+        end: impl ToString,
+        proposed: impl Borrow<bool>,
+        version: &str,
+    ) -> bool {
+        let expected = if *proposed.borrow() { version } else { "" };
+        self.partial(id, start, end) && self.value("proposal_revision", "") == expected
+    }
     pub fn correction(&self, id: impl Borrow<i64>, revision: impl Borrow<i64>, kind: &str) -> bool {
         // Never reapply values from a stale revision to a fresh revision.
         self.matches("correction", id)
@@ -339,6 +350,29 @@ mod tests {
             draft.retained("amount", "900", draft.correction(7_i64, 3_i64, "correct")),
             "invalide"
         );
+    }
+
+    #[test]
+    fn partial_recovery_never_reuses_stale_proposal_values() {
+        let fields = |revision: &str| {
+            Target::Partial.draft(
+                "Saisie invalide",
+                BTreeMap::from([
+                    ("lease_id".into(), "7".into()),
+                    ("start".into(), "2024-01-15".into()),
+                    ("end".into(), "2024-01-31".into()),
+                    ("proposal_revision".into(), revision.into()),
+                ]),
+            )
+        };
+        let matching = |draft: &Draft, proposed: bool, version: &str| {
+            draft.partial_proposal(7_i64, "2024-01-15", "2024-01-31", proposed, version)
+        };
+        assert!(matching(&fields("12"), true, "12"));
+        assert!(!matching(&fields("12"), true, "13"));
+        assert!(!matching(&fields("12"), false, "13"));
+        assert!(!matching(&fields(""), true, "13"));
+        assert!(matching(&fields(""), false, "13"));
     }
 
     #[test]

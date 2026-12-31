@@ -561,6 +561,10 @@ async fn save_lease(
     .bind(tracking_start_on)
     .execute(&mut *tx)
     .await?;
+    if f.id == 0 && !archived && financial_tracking {
+        sqlx::query("UPDATE leases SET partial_terms_known=start_on>=date_trunc('month',current_date)::date WHERE id=$1")
+            .bind(lease_id).execute(&mut *tx).await?;
+    }
     insert_months(&mut tx, Some(lease_id)).await?;
     tx.commit().await?;
     Ok(None)
@@ -598,6 +602,7 @@ pub struct PartialForm {
     rent: String,
     charges: String,
     charge_type: String,
+    proposal_revision: Option<String>,
 }
 pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> Result<Redirect> {
     if f.lease_id <= 0 || f.end < f.start {
@@ -610,10 +615,19 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
     // necessarily the current lease terms after a subsequent amendment.
     let charge_type = valid_charge_type(&f.charge_type)?;
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT id FROM leases WHERE id=$1 FOR UPDATE")
-        .bind(f.lease_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let (version, known): (String, bool) =
+        sqlx::query_as("SELECT xmin::text,partial_terms_known FROM leases WHERE id=$1 FOR UPDATE")
+            .bind(f.lease_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if f.proposal_revision
+        .as_ref()
+        .is_some_and(|draft| !known || draft != &version)
+    {
+        return Err(AppError::Invalid(
+            "Conditions du bail modifiées. Rechargez et vérifiez les montants de cette période.",
+        ));
+    }
     sqlx::query(
         "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
          SELECT m.lease_id,m.period_start,m.period_end,$4,$5,$6,$7
@@ -695,6 +709,54 @@ struct Pending {
     tenant_name: String,
     period_start: NaiveDate,
     period_end: NaiveDate,
+    rent_cents: i64,
+    charges_cents: i64,
+    due_on: NaiveDate,
+    charge_type: Option<String>,
+    partial_terms_known: bool,
+    lease_version: String,
+    lease_start: NaiveDate,
+    lease_end: Option<NaiveDate>,
+}
+struct PartialProposal<'a> {
+    rent: i64,
+    charges: i64,
+    due_on: NaiveDate,
+    charge_type: &'a str,
+    days: u32,
+    month_days: u32,
+}
+impl Pending {
+    fn proposal(&self) -> Option<PartialProposal<'_>> {
+        if !self.partial_terms_known {
+            return None;
+        }
+        let first = self.period_start.with_day(1)?;
+        let last = first
+            .checked_add_months(chrono::Months::new(1))?
+            .pred_opt()?;
+        // Never propose a second prorated amount for a gap left by an existing due.
+        if self.period_start != first.max(self.lease_start)
+            || self.period_end != last.min(self.lease_end.unwrap_or(last))
+            || self.period_end < self.period_start
+        {
+            return None;
+        }
+        let charge_type = valid_charge_type(self.charge_type.as_deref()?).ok()?;
+        let days = (self.period_end - self.period_start).num_days() as u32 + 1;
+        let month_days = last.day();
+        let rent = termination::prorate(self.rent_cents, days, month_days);
+        let charges = termination::prorate(self.charges_cents, days, month_days);
+        check_due(rent, charges).ok()?;
+        Some(PartialProposal {
+            rent,
+            charges,
+            due_on: self.due_on.max(self.period_start),
+            charge_type,
+            days,
+            month_days,
+        })
+    }
 }
 fn month_date(value: &str) -> Option<NaiveDate> {
     if value.len() != 7 {
@@ -1060,7 +1122,8 @@ async fn render_impl(
             schedule(&pool).await?;
         }
         pending = sqlx::query_as(
-            "SELECT m.*,p.label FROM pending_periods m JOIN properties p ON p.id=m.property_id
+            "SELECT m.*,p.label,l.charge_type,l.partial_terms_known,l.xmin::text AS lease_version,l.start_on AS lease_start,l.end_on AS lease_end
+             FROM pending_periods m JOIN properties p ON p.id=m.property_id JOIN leases l ON l.id=m.lease_id
              WHERE partial AND ($1::bigint IS NULL OR p.id=$1)
              ORDER BY m.period_start,p.label",
         )
