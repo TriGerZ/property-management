@@ -112,6 +112,6 @@ WITH table_contents(name, row_count, row_digests) AS (
         string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY version) FROM _sqlx_migrations t
 )
 SELECT name, row_count, encode(sha256(coalesce(row_digests, ''::bytea)), 'hex')
-FROM table_contents ORDER BY name;
+FROM table_contents ORDER BY name COLLATE "C";
 SELECT sequencename, last_value FROM pg_sequences
-WHERE schemaname = 'public' ORDER BY sequencename;
+WHERE schemaname = 'public' ORDER BY sequencename::text COLLATE "C";
