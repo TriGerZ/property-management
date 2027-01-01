@@ -1,6 +1,6 @@
 //! Recover known form submissions without changing error status or write guards.
 use super::{
-    AppError, Form, Html, PageQuery, PgPool, Result, State, Template, compliance,
+    AppError, Form, Html, PageQuery, PgPool, Result, State, Template, compliance, document_review,
     render_with_form_draft,
 };
 use axum::{
@@ -123,6 +123,7 @@ enum Target {
     Receipt(i64),
     PaymentReceipt(i64),
     PartialDelivery(i64),
+    DocumentReview(bool, i64),
 }
 
 fn rent_path(id: i64) -> String {
@@ -152,6 +153,10 @@ impl Target {
             ["", "receipts", n] => Some(Self::Receipt(id(n)?)),
             ["", "payment-receipts", n] => Some(Self::PaymentReceipt(id(n)?)),
             ["", "payment-receipts", n, "delivery"] => Some(Self::PartialDelivery(id(n)?)),
+            ["", "documents", "quittance", n, "correction"] => {
+                Some(Self::DocumentReview(false, id(n)?))
+            }
+            ["", "documents", "recu", n, "correction"] => Some(Self::DocumentReview(true, id(n)?)),
             _ => None,
         }
     }
@@ -196,6 +201,9 @@ impl Target {
             Self::Receipt(n) => ("receipt", n, rent_path(n)),
             Self::PaymentReceipt(n) => ("payment_receipt", n, "/rent".into()),
             Self::PartialDelivery(n) => ("partial_delivery", n, "/rent".into()),
+            Self::DocumentReview(partial, n) => {
+                ("document_review", n, document_review::path(partial, n))
+            }
         };
         Draft {
             message,
@@ -218,6 +226,9 @@ impl Target {
             Self::Review(n) => return compliance::review_with_draft(pool, n, draft).await,
             Self::BankCreate | Self::BankAction(_) => {
                 return super::bank_credits::page_with_draft(pool, draft).await;
+            }
+            Self::DocumentReview(partial, n) => {
+                return document_review::review_with_draft(pool, partial, n, draft).await;
             }
             _ => "due",
         };

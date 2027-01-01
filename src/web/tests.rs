@@ -2019,3 +2019,77 @@ fn unknown_deposit_task_never_claims_money_or_deadline_and_is_global() {
     assert!(task.secondary());
     assert!(task.title.contains("Dépôt historique à vérifier"));
 }
+
+#[test]
+fn document_review_tasks_remain_distinct_from_bank_and_deposit_actions() {
+    let mut page = example_page();
+    page.tasks.clear();
+    page.partial_receipt_tasks.clear();
+    assert!(page.all_actions_resolved());
+
+    page.unmatched_credits = 1;
+    page.deposit_tasks.push(compliance::DepositTask {
+        id: 123,
+        label: "Bien fictif".into(),
+        tenant_name: "Locataire fictif".into(),
+        follow_up: compliance::DepositFollowUp::Verify {
+            keys: page.today,
+            archive: false,
+        },
+    });
+    page.browse
+        .document_reviews
+        .push(document_review::ReviewState {
+            partial: false,
+            id: 456,
+            label: "Bien fictif".into(),
+            tenant: "Locataire fictif".into(),
+            period_start: page.today,
+            blocked: false,
+            rectification: "rectification_open".into(),
+            replacement_pending: false,
+        });
+    page.month_filter = "2024-01".into();
+    assert!(!page.all_actions_resolved());
+    assert!(page.document_reviewed(false, 456_i64));
+    assert!(!page.document_reviewed(true, 456_i64));
+    assert_eq!(page.rectification(false, 456_i64), "rectification_open");
+    assert_eq!(page.rectification(false, 789_i64), "");
+    let actions = page.action_items();
+    assert!(actions.iter().any(|a| a.href == "/bank-credits"));
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.href == "/leases/123/review#review-group-6")
+    );
+    let correction = actions
+        .iter()
+        .find(|a| a.href == "/documents/quittance/456/correction")
+        .unwrap();
+    assert_eq!(correction.label, "Suivre la rectification");
+    assert!(correction.title.contains("Document à rectifier"));
+
+    page.unmatched_credits = 0;
+    page.deposit_tasks.clear();
+    assert!(!page.all_actions_resolved());
+    page.browse.document_reviews[0].rectification = "rectification_resolved".into();
+    page.browse.document_reviews[0].replacement_pending = true;
+    let actions = page.action_items();
+    let correction = actions
+        .iter()
+        .find(|a| a.href == "/documents/quittance/456/correction")
+        .unwrap();
+    assert_eq!(correction.label, "Suivre la remise du rectificatif");
+    assert!(correction.title.contains("Rectificatif à remettre"));
+    page.browse.document_reviews[0].blocked = true;
+    assert!(page.all_actions_resolved());
+    assert!(
+        !page
+            .action_items()
+            .iter()
+            .any(|a| a.href == "/documents/quittance/456/correction")
+    );
+    page.browse.document_reviews[0].blocked = false;
+    page.browse.document_reviews[0].replacement_pending = false;
+    assert!(page.all_actions_resolved());
+}

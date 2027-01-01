@@ -97,4 +97,14 @@ BEGIN
  ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='NEW-STANDALONE' AND due_id IS NULL AND amount_cents=1000);
  ASSERT NOT EXISTS (SELECT FROM allocated_payments WHERE external_reference='NEW-STANDALONE');
 END $$;
+\i migrations/0016_document_reviews.sql
+DO $$
+BEGIN
+ ASSERT NOT EXISTS (SELECT FROM document_review_events);
+ ASSERT NOT EXISTS (SELECT FROM document_rectification_pdfs);
+ ASSERT EXISTS (SELECT FROM receipts WHERE due_id=1 AND pdf='archived');
+ ASSERT EXISTS (SELECT FROM receipt_requests WHERE due_id=1 AND delivered_on='2024-01-16' AND signed_confirmed AND channel='email');
+ ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='NEW-STANDALONE' AND due_id IS NULL AND amount_cents=1000);
+ ASSERT NOT EXISTS (SELECT FROM allocated_payments WHERE external_reference='NEW-STANDALONE');
+END $$;
 ROLLBACK;

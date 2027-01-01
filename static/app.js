@@ -215,3 +215,44 @@ if (propertyEditor) {
   propertyEditor.addEventListener("change", updatePropertyOwner);
   updatePropertyOwner();
 }
+
+
+// Archive the selected binary directly; no filename or executable inline
+// preview is accepted. Metadata belongs to the already verified review event.
+const rectificationUpload = document.querySelector("[data-rectification-upload]");
+if (rectificationUpload) {
+  rectificationUpload.addEventListener("submit", async event => {
+    event.preventDefault();
+    const fields = rectificationUpload.elements;
+    const message = rectificationUpload.querySelector("[data-upload-message]");
+    const button = rectificationUpload.querySelector("button");
+    const file = fields.pdf.files[0];
+    if (!file || file.size > 2 * 1024 * 1024 || !fields.verified.checked) {
+      message.textContent = "Sélectionnez un PDF vérifié de 2 Mio maximum.";
+      return;
+    }
+    const url = new URL(rectificationUpload.action);
+    url.searchParams.set("revision", fields.revision.value);
+    url.searchParams.set("verified", "yes");
+    button.disabled = true;
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/pdf" },
+        body: file,
+      });
+      if (response.ok && response.redirected) {
+        window.location.assign(response.url);
+        return;
+      }
+      if ([400, 413, 422].includes(response.status)) {
+        message.textContent = response.status === 413 ? "PDF trop volumineux." : (await response.text()).slice(0, 250);
+        button.disabled = false;
+      } else {
+        message.textContent = "Impossible de confirmer le résultat. Rechargez la page et vérifiez le justificatif avant de réessayer.";
+      }
+    } catch {
+      message.textContent = "Impossible de confirmer le résultat. Rechargez la page et vérifiez le justificatif avant de réessayer.";
+    }
+  });
+}

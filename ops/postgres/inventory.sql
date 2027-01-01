@@ -13,6 +13,7 @@ SELECT coalesce(count(*) > 0 AND bool_and(success) AND min(version)=1
     coalesce(max(version)>=11, false) AS has_deliveries,
     coalesce(max(version)>=13, false) AS has_terms,
     coalesce(max(version)>=14, false) AS has_due_snapshot_changes,
+    coalesce(max(version)>=16, false) AS has_document_reviews,
     coalesce(max(version),0) AS schema_version
 FROM _sqlx_migrations \gset
 \if :supported
@@ -25,7 +26,8 @@ WITH expected(name, introduced_in) AS (
     VALUES ('_sqlx_migrations',1),('properties',1),('leases',1),('rent_dues',1),
         ('payments',1),('receipts',1),('landlord',2),('payment_receipts',4),
         ('payment_changes',7),('lease_reviews',8),('receipt_requests',8),
-        ('payment_receipt_deliveries',11),('lease_term_history',13),('due_snapshot_changes',14)
+        ('payment_receipt_deliveries',11),('lease_term_history',13),('due_snapshot_changes',14),
+        ('document_review_events',16),('document_rectification_pdfs',16)
 ), actual(name) AS (
     SELECT tablename::text FROM pg_tables WHERE schemaname='public'
 )
@@ -59,6 +61,10 @@ WITH table_contents(name, rows) AS (
 \endif
 \if :has_due_snapshot_changes
     UNION ALL SELECT 'due_snapshot_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM due_snapshot_changes t
+\endif
+\if :has_document_reviews
+    UNION ALL SELECT 'document_review_events', jsonb_agg(to_jsonb(t) ORDER BY id) FROM document_review_events t
+    UNION ALL SELECT 'document_rectification_pdfs', jsonb_agg(to_jsonb(t) ORDER BY review_event_id) FROM document_rectification_pdfs t
 \endif
     UNION ALL SELECT '_sqlx_migrations', jsonb_agg(to_jsonb(t) ORDER BY version) FROM _sqlx_migrations t
 )

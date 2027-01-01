@@ -19,6 +19,7 @@ mod availability;
 pub mod bank_credits;
 pub mod compliance;
 pub mod delivery;
+pub mod document_review;
 pub mod due_amendments;
 mod dues;
 mod forms;
@@ -1034,6 +1035,7 @@ impl Page {
             && self.partial_receipt_tasks.is_empty()
             && self.deposit_tasks.is_empty()
             && self.unmatched_credits == 0
+            && !self.browse.document_reviews.iter().any(|r| r.pending())
     }
 
     // Inputs keep an ungrouped decimal representation, accepted by the cent parser.
@@ -1405,7 +1407,7 @@ async fn render_impl(
     } else {
         vec![]
     };
-    let partial_receipt_tasks = if section.is_empty() {
+    let mut partial_receipt_tasks = if section.is_empty() {
         sqlx::query_as::<_, Payment>(
             "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
@@ -1430,7 +1432,7 @@ async fn render_impl(
         vec![]
     };
     let RentSummary {
-        tasks,
+        mut tasks,
         expected,
         received,
         remaining,
@@ -1489,6 +1491,24 @@ async fn render_impl(
     } else {
         String::new()
     };
+    let document_reviews = if matches!(section, "" | "rent" | "documents" | "due") {
+        document_review::states(&pool).await?
+    } else {
+        vec![]
+    };
+    // A rectification has its own action; the original is not a new delivery task.
+    tasks.retain(|d| {
+        !d.issued
+            || d.reconciliation_required
+            || !document_reviews
+                .iter()
+                .any(|r| !r.partial && r.id == d.id && !r.rectification.is_empty())
+    });
+    partial_receipt_tasks.retain(|p| {
+        !document_reviews
+            .iter()
+            .any(|r| r.partial && r.id == p.payment_id && !r.rectification.is_empty())
+    });
     let browse = Browse {
         property_id: if id.is_some() { 0 } else { selected_property },
         search,
@@ -1497,6 +1517,7 @@ async fn render_impl(
         identity_pending,
         back_url,
         show_pending: q.pending == Some(1) || pending.len() <= 2 || form_draft.active(),
+        document_reviews,
     };
     let months = [
         "Janvier",
