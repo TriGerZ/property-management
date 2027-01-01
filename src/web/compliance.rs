@@ -2,7 +2,7 @@
 use super::forms::Draft;
 use super::{
     AppError, Form, Html, LeaseForm as Wizard, Path, PgPool, Redirect, Result, State, Template,
-    cents,
+    cents, required,
 };
 use chrono::NaiveDate;
 use property_management::obligations::*;
@@ -64,20 +64,13 @@ impl Terms {
         })
     }
 
-    pub fn financial(&self, kind: &str, mode: &str, base: i64, deposit: i64) -> Result<()> {
-        let Some(lease) = regime(kind, self.shared) else {
-            return Ok(());
-        };
-        if mode == "flat" && !lease.allows_flat_charges() {
+    pub fn charge_mode(&self, kind: &str, mode: &str) -> Result<()> {
+        if let Some(lease) = regime(kind, self.shared)
+            && mode == "flat"
+            && !lease.allows_flat_charges()
+        {
             return Err(AppError::Invalid(
                 "Forfait interdit en location nue hors colocation éligible. Choisissez les provisions.",
-            ));
-        }
-        // Even when the frequency is unknown the ordinary monthly cap is an upper bound.
-        let cap = lease.deposit_cap(base as u64, self.advance.unwrap_or(1) as u8);
-        if cap.is_some_and(|max| deposit as u64 > max) {
-            return Err(AppError::Invalid(
-                "Dépôt excessif hors charges : un mois en location nue, deux en meublé, aucun si paiement trimestriel à l’avance.",
             ));
         }
         Ok(())
@@ -97,6 +90,267 @@ impl Terms {
     }
 }
 
+/// Contract facts at the constitution of the deposit, not the current
+/// schedule. A missing advance frequency gives only an upper bound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DepositBasis {
+    pub rent: i64,
+    pub kind: String,
+    pub advance: Option<i16>,
+}
+
+impl DepositBasis {
+    pub fn declared(rent: i64, kind: &str, advance: Option<i16>) -> Self {
+        Self {
+            rent,
+            kind: kind.to_owned(),
+            advance,
+        }
+    }
+
+    pub fn stored(rent: Option<i64>, kind: Option<String>, advance: Option<i16>) -> Option<Self> {
+        rent.zip(kind).map(|(rent, kind)| Self {
+            rent,
+            kind,
+            advance,
+        })
+    }
+
+    pub fn from_form(f: &Wizard) -> Result<Option<Self>> {
+        if f.deposit_basis_rent.is_empty()
+            && f.deposit_basis_kind.is_empty()
+            && f.deposit_basis_advance.is_empty()
+        {
+            return Ok(None);
+        }
+        let rent = cents(&f.deposit_basis_rent)?;
+        if !matches!(
+            f.deposit_basis_kind.as_str(),
+            "empty" | "furnished" | "other"
+        ) {
+            return Err(AppError::Invalid(
+                "Précisez le type de bail à la constitution du dépôt.",
+            ));
+        }
+        let advance = match f.deposit_basis_advance.as_str() {
+            "" => None,
+            "1" | "2" | "3" => f.deposit_basis_advance.parse().ok(),
+            _ => {
+                return Err(AppError::Invalid(
+                    "Périodicité à la constitution du dépôt invalide.",
+                ));
+            }
+        };
+        Ok(Some(Self::declared(rent, &f.deposit_basis_kind, advance)))
+    }
+
+    pub fn preserve(known: Option<Self>, supplied: Option<Self>) -> Result<Option<Self>> {
+        match (known, supplied) {
+            (Some(mut known), Some(supplied)) => {
+                if known.rent != supplied.rent
+                    || known.kind != supplied.kind
+                    || known.advance.is_some()
+                        && supplied.advance.is_some()
+                        && known.advance != supplied.advance
+                {
+                    return Err(AppError::Invalid(
+                        "Les conditions d’origine du dépôt sont déjà enregistrées. Ne les remplacez pas par les conditions actuelles du bail.",
+                    ));
+                }
+                known.advance = known.advance.or(supplied.advance);
+                Ok(Some(known))
+            }
+            (Some(known), None) => Ok(Some(known)),
+            (None, supplied) => Ok(supplied),
+        }
+    }
+
+    fn cap(&self) -> Option<u64> {
+        regime(&self.kind, false)?.deposit_cap(self.rent as u64, self.advance.unwrap_or(1) as u8)
+    }
+
+    pub fn validate(&self, deposit: i64) -> Result<()> {
+        if self.cap().is_some_and(|max| deposit as u64 > max) {
+            return Err(AppError::Invalid(
+                "Dépôt excessif hors charges à la constitution : un mois en location nue, deux en meublé, aucun si paiement trimestriel à l’avance.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A correction is an explicit declaration that the recorded contract
+/// was wrong, not permission to change what the tenant actually paid.
+pub(super) struct DepositCorrection {
+    old: Option<DepositBasis>,
+    old_deposit: Option<i64>,
+    new: DepositBasis,
+    new_deposit: Option<i64>,
+    reason: String,
+}
+
+impl DepositCorrection {
+    pub fn parse(
+        f: &Wizard,
+        old: Option<&DepositBasis>,
+        old_deposit: Option<i64>,
+        deposit: Option<i64>,
+        supplied: Option<&DepositBasis>,
+        open_plan: bool,
+    ) -> Result<Option<Self>> {
+        match f.correct_deposit_basis.as_deref() {
+            None | Some("") if f.deposit_basis_correction_reason.trim().is_empty() => {
+                return Ok(None);
+            }
+            Some("yes") => {}
+            _ => {
+                return Err(AppError::Invalid(
+                    "Confirmez explicitement la rectification du dépôt.",
+                ));
+            }
+        }
+        if f.id == 0 || open_plan {
+            return Err(AppError::Invalid(
+                "Rectification réservée à un dépôt contractuel déjà déclaré.",
+            ));
+        }
+        let reason = required(&f.deposit_basis_correction_reason)?;
+        let basis = supplied.ok_or(AppError::Invalid(
+            "Renseignez les conditions d’origine vérifiées du dépôt.",
+        ))?;
+        if old == Some(basis) && old_deposit == deposit {
+            return Err(AppError::Invalid(
+                "Aucune rectification du dépôt à enregistrer.",
+            ));
+        }
+        Ok(Some(Self {
+            old: old.cloned(),
+            old_deposit,
+            new: basis.clone(),
+            new_deposit: deposit,
+            reason: reason.to_owned(),
+        }))
+    }
+
+    pub async fn record(
+        &self,
+        db: &mut sqlx::PgConnection,
+        lease_id: i64,
+        old_provisional: bool,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO lease_deposit_basis_changes(lease_id,old_rent_cents,old_kind,old_advance_months,old_deposit_cents,old_provisional,
+            new_rent_cents,new_kind,new_advance_months,new_deposit_cents,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+            .bind(lease_id).bind(self.old.as_ref().map(|basis| basis.rent)).bind(self.old.as_ref().map(|basis| basis.kind.as_str()))
+            .bind(self.old.as_ref().and_then(|basis| basis.advance)).bind(self.old_deposit).bind(old_provisional)
+            .bind(self.new.rent).bind(&self.new.kind).bind(self.new.advance).bind(self.new_deposit).bind(&self.reason)
+            .execute(db).await?;
+        Ok(())
+    }
+}
+
+/// Existing unchanged declarations are historical facts, not a new
+/// collection. In particular a rent reduction does not reduce a deposit.
+/// Never use the proposed/current rent or regime to validate an edited deposit.
+pub(super) fn validate_deposit_change(
+    old: Option<i64>,
+    deposit: Option<i64>,
+    creating: bool,
+    basis: Option<&DepositBasis>,
+    verified_correction: bool,
+) -> Result<()> {
+    if !creating && old == deposit {
+        return Ok(());
+    }
+    let Some(deposit) = deposit.filter(|amount| *amount > 0) else {
+        return Ok(());
+    };
+    if let Some(basis) = basis {
+        if basis.cap().is_none() && !creating && !verified_correction {
+            return Err(AppError::Invalid(
+                "Régime d’origine particulier : documentez le contrôle manuel dans le motif de la rectification.",
+            ));
+        }
+        return basis.validate(deposit);
+    }
+    if !creating {
+        return Err(AppError::Invalid(
+            "Renseignez les conditions d’origine vérifiées du dépôt avant de rectifier son montant.",
+        ));
+    }
+    // A historical import with a later tracking boundary has no verified
+    // initial terms. Do not invent them; the review asks for verification.
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct DepositBasisChange {
+    old_rent_cents: Option<i64>,
+    old_kind: Option<String>,
+    old_advance_months: Option<i16>,
+    old_deposit_cents: Option<i64>,
+    old_provisional: bool,
+    new_rent_cents: i64,
+    new_kind: String,
+    new_advance_months: Option<i16>,
+    new_deposit_cents: Option<i64>,
+    reason: String,
+    changed_on: NaiveDate,
+}
+
+impl DepositBasisChange {
+    fn label(
+        rent: Option<i64>,
+        kind: Option<&str>,
+        advance: Option<i16>,
+        deposit: Option<i64>,
+    ) -> String {
+        let money = |amount: Option<i64>| {
+            amount
+                .map(crate::receipt::money)
+                .unwrap_or_else(|| "Inconnu".into())
+        };
+        let kind = match kind {
+            Some("empty") => "Location nue",
+            Some("furnished") => "Location meublée",
+            Some("other") => "Autre régime",
+            _ => "Régime inconnu",
+        };
+        let period = match advance {
+            Some(1) => "mensuelle",
+            Some(2) => "bimestrielle",
+            Some(3) => "trimestrielle",
+            _ => "inconnue",
+        };
+        format!(
+            "Loyer HC : {} · {} · Périodicité {} · Dépôt contractuel : {}",
+            money(rent),
+            kind,
+            period,
+            money(deposit)
+        )
+    }
+    fn before(&self) -> String {
+        let mut label = Self::label(
+            self.old_rent_cents,
+            self.old_kind.as_deref(),
+            self.old_advance_months,
+            self.old_deposit_cents,
+        );
+        if self.old_provisional {
+            label.push_str(" · Conditions précédemment provisoires");
+        }
+        label
+    }
+    fn after(&self) -> String {
+        Self::label(
+            Some(self.new_rent_cents),
+            Some(&self.new_kind),
+            self.new_advance_months,
+            self.new_deposit_cents,
+        )
+    }
+}
+
 type Facts = BTreeMap<String, String>;
 
 #[derive(sqlx::FromRow)]
@@ -110,6 +364,10 @@ struct Contract {
     charge_type: String,
     rent_cents: Option<i64>,
     deposit_cents: Option<i64>,
+    deposit_basis_rent_cents: Option<i64>,
+    deposit_basis_kind: Option<String>,
+    deposit_basis_advance_months: Option<i16>,
+    deposit_basis_provisional: bool,
     qualifying_share: bool,
     advance_months: Option<i16>,
     signed_on: Option<NaiveDate>,
@@ -121,7 +379,7 @@ struct Contract {
 }
 
 async fn contract(db: &mut sqlx::PgConnection, id: i64) -> Result<Contract> {
-    Ok(sqlx::query_as("SELECT l.id,l.property_id,l.tenant_name,p.label property_label,p.ownership property_ownership,coalesce(l.kind,'') kind,coalesce(charge_type,'') charge_type,rent_cents,deposit_cents,qualifying_share,advance_months,signed_on,energy_class,
+    Ok(sqlx::query_as("SELECT l.id,l.property_id,l.tenant_name,p.label property_label,p.ownership property_ownership,coalesce(l.kind,'') kind,coalesce(charge_type,'') charge_type,rent_cents,deposit_cents,deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,deposit_basis_provisional,qualifying_share,advance_months,signed_on,energy_class,
     coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today,l.keys_returned_on,l.start_on FROM leases l JOIN properties p ON p.id=l.property_id WHERE l.id=$1")
         .bind(id).fetch_one(db).await?)
 }
@@ -157,6 +415,11 @@ pub(super) async fn review_with_draft(pool: PgPool, id: i64, draft: Draft) -> Re
         }
     }
     page.draft = draft;
+    page.deposit_basis_changes = sqlx::query_as(
+        "SELECT old_rent_cents,old_kind,old_advance_months,old_deposit_cents,old_provisional,
+         new_rent_cents,new_kind,new_advance_months,new_deposit_cents,reason,recorded_at::date changed_on
+         FROM lease_deposit_basis_changes WHERE lease_id=$1 ORDER BY id DESC"
+    ).bind(id).fetch_all(&mut *db).await?;
     Ok(Html(page.render()?))
 }
 
@@ -354,6 +617,7 @@ struct ReviewPage {
     lease: Contract,
     groups: Vec<Group>,
     draft: Draft,
+    deposit_basis_changes: Vec<DepositBasisChange>,
 }
 
 #[derive(Default)]
@@ -516,17 +780,74 @@ impl<'a> Section<'a> {
     }
 }
 
+fn deposit_discrepancy(lease: &Contract, facts: &Facts) -> Option<&'static str> {
+    let contractual = lease.deposit_cents?;
+    let received = cents(facts.get("received")?).ok()?;
+    (contractual != received).then_some("Le dépôt contractuel et le montant réellement reçu déclaré diffèrent. Vérifiez les justificatifs ; aucune déclaration de mouvement n’a été modifiée.")
+}
+
+fn manual_deposit_notes(lease: &Contract, facts: &Facts) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(contractual) = lease.deposit_cents {
+        notes.push(format!(
+            "Dépôt contractuel déclaré : {}.",
+            crate::receipt::money(contractual)
+        ));
+    }
+    if let Some(received) = facts.get("received").and_then(|value| cents(value).ok()) {
+        notes.push(format!(
+            "Montant reçu déclaré précédemment : {}.",
+            crate::receipt::money(received)
+        ));
+    }
+    if let Some(note) = deposit_discrepancy(lease, facts) {
+        notes.push(note.into());
+    }
+    if facts
+        .get("deposit_state")
+        .is_some_and(|state| state == "returned")
+    {
+        notes.push("Restitution déclarée précédemment ; vérifiez les justificatifs sans présumer du solde ni du délai applicable.".into());
+        if let Some(amount) = facts
+            .get("deposit_returned_amount")
+            .and_then(|value| cents(value).ok())
+        {
+            notes.push(format!(
+                "Montant de restitution déclaré précédemment : {}.",
+                crate::receipt::money(amount)
+            ));
+        }
+        if let Some(day) = facts
+            .get("deposit_returned_on")
+            .and_then(|value| date(value).ok().flatten())
+        {
+            notes.push(format!(
+                "Date de restitution déclarée précédemment : {}.",
+                day.format("%d/%m/%Y")
+            ));
+        }
+        if let Some(reference) = facts
+            .get("deposit_reference")
+            .filter(|value| !value.trim().is_empty())
+        {
+            notes.push(format!("Justificatif déclaré précédemment : {reference}."));
+        }
+    }
+    notes
+}
+
 fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
     let Some(kind) = regime(&lease.kind, lease.qualifying_share) else {
+        let mut notes =
+            vec!["Vérification manuelle nécessaire. Aucun calcul de droit commun appliqué.".into()];
+        notes.extend(manual_deposit_notes(&lease, facts));
         return Ok(ReviewPage {
             lease,
             draft: Draft::default(),
+            deposit_basis_changes: vec![],
             groups: vec![Group {
                 title: "Régime particulier ou inconnu",
-                notes: vec![
-                    "Vérification manuelle nécessaire. Aucun calcul de droit commun appliqué."
-                        .into(),
-                ],
+                notes,
                 ..Group::default()
             }],
         });
@@ -538,14 +859,40 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         label: lease.energy_class.clone(),
     };
     let mut entry = Section::new(facts, "Contrat et pièce principale");
-    if let (Some(rent), Some(deposit)) = (lease.rent_cents, lease.deposit_cents) {
-        if let Err(AppError::Invalid(message)) =
-            terms.financial(&lease.kind, &lease.charge_type, rent, deposit)
-        {
+    if let Err(AppError::Invalid(message)) = terms.charge_mode(&lease.kind, &lease.charge_type) {
+        entry.priority(message);
+    }
+    let basis = DepositBasis::stored(
+        lease.deposit_basis_rent_cents,
+        lease.deposit_basis_kind.clone(),
+        lease.deposit_basis_advance_months,
+    );
+    if let (Some(basis), Some(deposit)) = (&basis, lease.deposit_cents) {
+        let basis_label = if lease.deposit_basis_provisional && lease.start_on > lease.today {
+            "Loyer hors charges proposé à la constitution du dépôt (signature non confirmée)"
+        } else {
+            "Loyer hors charges d’origine déclaré pour le dépôt"
+        };
+        entry.note(format!(
+            "{basis_label} : {}.",
+            crate::receipt::money(basis.rent)
+        ));
+        if let Err(AppError::Invalid(message)) = basis.validate(deposit) {
             entry.priority(message);
         }
+        if basis.cap().is_none() || basis.advance.is_none() {
+            entry.note(
+                "Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt.",
+            );
+        }
     } else {
-        entry.note("Loyer ou dépôt à vérifier.");
+        if lease.rent_cents.is_none() || lease.deposit_cents.is_none() {
+            entry.note("Loyer ou dépôt à vérifier.");
+        }
+        entry.note("Conditions d’origine du dépôt ou montant à vérifier à partir du bail. Le loyer actuel ne permet pas de confirmer son plafond.");
+    }
+    if let Some(note) = deposit_discrepancy(&lease, facts) {
+        entry.note(note);
     }
     if terms.advance.is_none() {
         entry.note("Périodicité de paiement à vérifier.");
@@ -623,6 +970,7 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         lease,
         groups,
         draft: Draft::default(),
+        deposit_basis_changes: vec![],
     })
 }
 
@@ -1278,6 +1626,10 @@ mod tests {
             charge_type: "provisions".into(),
             rent_cents: Some(90000),
             deposit_cents: Some(90000),
+            deposit_basis_rent_cents: Some(90000),
+            deposit_basis_kind: Some(kind.into()),
+            deposit_basis_advance_months: Some(1),
+            deposit_basis_provisional: false,
             qualifying_share: false,
             advance_months: Some(1),
             signed_on: date("2026-10-01").unwrap(),
@@ -1335,19 +1687,31 @@ mod tests {
         };
         let terms = Terms::parse(&f).unwrap();
         assert!(terms.energy("empty").is_err());
-        assert!(terms.financial("empty", "flat", 90000, 0).is_err());
+        assert!(terms.charge_mode("empty", "flat").is_err());
         assert!(
-            terms
-                .financial("empty", "provisions", 90000, 90001)
+            DepositBasis::declared(90000, "empty", terms.advance)
+                .validate(90001)
                 .is_err()
         );
-        assert!(terms.financial("furnished", "flat", 90000, 180000).is_ok());
-        assert!(terms.financial("furnished", "flat", 90000, 180001).is_err());
+        assert!(
+            DepositBasis::declared(90000, "furnished", terms.advance)
+                .validate(180000)
+                .is_ok()
+        );
+        assert!(
+            DepositBasis::declared(90000, "furnished", terms.advance)
+                .validate(180001)
+                .is_err()
+        );
         f.qualifying_share = "yes".into();
         f.advance_months = "3".into();
         let shared = Terms::parse(&f).unwrap();
-        assert!(shared.financial("empty", "flat", 90000, 0).is_ok());
-        assert!(shared.financial("empty", "flat", 90000, 1).is_err());
+        assert!(shared.charge_mode("empty", "flat").is_ok());
+        assert!(
+            DepositBasis::declared(90000, "empty", shared.advance)
+                .validate(1)
+                .is_err()
+        );
         f.kind = "furnished".into();
         assert!(Terms::parse(&f).is_err());
         f.qualifying_share.clear();
@@ -1356,6 +1720,203 @@ mod tests {
         f.energy_class.clear();
         f.advance_months = "0".into();
         assert!(Terms::parse(&f).is_err());
+    }
+
+    #[test]
+    fn deposit_validation_uses_original_terms_not_amended_rent() {
+        let original = DepositBasis::declared(90_000, "empty", Some(1));
+        assert!(validate_deposit_change(None, Some(90_000), true, Some(&original), false).is_ok());
+        assert!(validate_deposit_change(None, Some(90_001), true, Some(&original), false).is_err());
+        assert!(
+            validate_deposit_change(Some(90_000), Some(90_000), false, Some(&original), false)
+                .is_ok()
+        );
+        // A subsequent furnished classification must not raise the old cap.
+        assert!(
+            validate_deposit_change(Some(90_000), Some(100_000), false, Some(&original), true)
+                .is_err()
+        );
+        assert!(
+            validate_deposit_change(Some(90_000), Some(85_000), false, Some(&original), true)
+                .is_ok()
+        );
+        assert!(validate_deposit_change(Some(90_000), Some(90_000), false, None, false).is_ok());
+        assert!(validate_deposit_change(Some(90_000), Some(89_000), false, None, true).is_err());
+        assert!(
+            DepositBasis::preserve(
+                Some(original.clone()),
+                Some(DepositBasis::declared(100_000, "empty", Some(1)))
+            )
+            .is_err()
+        );
+        assert!(
+            DepositBasis::preserve(
+                Some(original.clone()),
+                Some(DepositBasis::declared(90_000, "furnished", Some(1)))
+            )
+            .is_err()
+        );
+        assert!(
+            DepositBasis::preserve(
+                Some(original.clone()),
+                Some(DepositBasis::declared(90_000, "empty", Some(2)))
+            )
+            .is_err()
+        );
+        assert_eq!(
+            DepositBasis::preserve(Some(original.clone()), None).unwrap(),
+            Some(original.clone())
+        );
+        let unknown_period = DepositBasis::declared(90_000, "empty", None);
+        let quarterly = DepositBasis::declared(90_000, "empty", Some(3));
+        assert_eq!(
+            DepositBasis::preserve(Some(unknown_period), Some(quarterly.clone())).unwrap(),
+            Some(quarterly.clone())
+        );
+        assert!(quarterly.validate(1).is_err());
+    }
+
+    #[test]
+    fn deposit_correction_requires_explicit_verified_facts_and_reason() {
+        let old = DepositBasis::declared(90_000, "empty", Some(1));
+        let new = DepositBasis::declared(90_000, "furnished", Some(1));
+        let mut f = Wizard {
+            id: 8,
+            deposit_basis_correction_reason: "Verified original contract".into(),
+            ..Wizard::default()
+        };
+        assert!(
+            DepositCorrection::parse(
+                &f,
+                Some(&old),
+                Some(90_000),
+                Some(180_000),
+                Some(&new),
+                false
+            )
+            .is_err()
+        );
+        f.correct_deposit_basis = Some("yes".into());
+        f.deposit_basis_correction_reason.clear();
+        assert!(
+            DepositCorrection::parse(
+                &f,
+                Some(&old),
+                Some(90_000),
+                Some(180_000),
+                Some(&new),
+                false
+            )
+            .is_err()
+        );
+        f.deposit_basis_correction_reason = "Verified original contract".into();
+        assert!(
+            DepositCorrection::parse(&f, Some(&old), Some(90_000), Some(180_000), None, false)
+                .is_err()
+        );
+        assert!(
+            DepositCorrection::parse(
+                &f,
+                Some(&old),
+                Some(90_000),
+                Some(90_000),
+                Some(&old),
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            DepositCorrection::parse(
+                &f,
+                Some(&old),
+                Some(90_000),
+                Some(180_000),
+                Some(&new),
+                true
+            )
+            .is_err()
+        );
+        let change = DepositCorrection::parse(
+            &f,
+            Some(&old),
+            Some(90_000),
+            Some(180_000),
+            Some(&new),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(change.old.as_ref(), Some(&old));
+        assert_eq!(change.new, new);
+        assert!(
+            validate_deposit_change(Some(90_000), Some(180_000), false, Some(&change.new), true)
+                .is_ok()
+        );
+        let special = DepositBasis::declared(90_000, "other", None);
+        assert!(
+            validate_deposit_change(Some(90_000), Some(180_000), false, Some(&special), false)
+                .is_err()
+        );
+        assert!(
+            validate_deposit_change(Some(90_000), Some(180_000), false, Some(&special), true)
+                .is_ok()
+        );
+        assert!(validate_deposit_change(Some(90_000), Some(180_000), false, None, true).is_err());
+    }
+
+    #[test]
+    fn manual_regime_review_preserves_deposit_declarations_without_ordinary_calculation() {
+        let mut lease = example_contract("other");
+        lease.deposit_cents = Some(180_000);
+        let facts = Facts::from([
+            ("received".into(), "900".into()),
+            ("deposit_state".into(), "returned".into()),
+            ("deposit_returned_amount".into(), "900".into()),
+            ("deposit_returned_on".into(), "2026-12-10".into()),
+            ("deposit_reference".into(), "Fictional <transfer>".into()),
+        ]);
+        let html = build(lease, &facts).unwrap().render().unwrap();
+        for expected in [
+            "Vérification manuelle nécessaire",
+            "Dépôt contractuel déclaré : 1800,00 €",
+            "Montant reçu déclaré précédemment : 900,00 €",
+            "Le dépôt contractuel et le montant réellement reçu déclaré diffèrent",
+            "Montant de restitution déclaré précédemment : 900,00 €",
+            "Date de restitution déclarée précédemment : 10/12/2026",
+            "Fictional ",
+        ] {
+            assert!(html.contains(expected), "{expected}");
+        }
+        for absent in [
+            "Dépôt excessif",
+            "Date limite ordinaire",
+            "Fictional <transfer>",
+        ] {
+            assert!(!html.contains(absent), "{absent}");
+        }
+    }
+
+    #[test]
+    fn deposit_review_does_not_infer_a_cap_from_current_rent() {
+        let mut lease = example_contract("empty");
+        lease.rent_cents = Some(85_000);
+        let html = build(lease, &Facts::new()).unwrap().render().unwrap();
+        assert!(html.contains("Loyer hors charges d’origine déclaré pour le dépôt : 900,00 €"));
+        assert!(!html.contains("Dépôt excessif"));
+        let mut lease = example_contract("furnished");
+        lease.rent_cents = Some(110_000);
+        lease.deposit_basis_kind = Some("empty".into());
+        lease.deposit_cents = Some(90_001);
+        let html = build(lease, &Facts::new()).unwrap().render().unwrap();
+        assert!(html.contains("Dépôt excessif"));
+        let mut lease = example_contract("empty");
+        lease.deposit_basis_rent_cents = None;
+        lease.deposit_basis_kind = None;
+        lease.deposit_basis_advance_months = None;
+        lease.rent_cents = Some(85_000);
+        let html = build(lease, &Facts::new()).unwrap().render().unwrap();
+        assert!(html.contains("Conditions d’origine du dépôt ou montant à vérifier"));
+        assert!(!html.contains("Dépôt excessif"));
     }
 
     #[test]

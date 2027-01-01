@@ -274,6 +274,16 @@ pub struct LeaseForm {
     due_day: String,
     deposit: String,
     #[serde(default)]
+    deposit_basis_rent: String,
+    #[serde(default)]
+    deposit_basis_kind: String,
+    #[serde(default)]
+    deposit_basis_advance: String,
+    #[serde(default)]
+    correct_deposit_basis: Option<String>,
+    #[serde(default)]
+    deposit_basis_correction_reason: String,
+    #[serde(default)]
     departure_on: String,
     #[serde(default)]
     keys_returned_on: String,
@@ -487,6 +497,7 @@ async fn save_lease(
         at_step(check_due(rent, charges), LeaseStep::Financial)?;
     }
     let deposit = at_step(amount(&f.deposit), LeaseStep::Financial)?;
+    let supplied_basis = at_step(compliance::DepositBasis::from_form(f), LeaseStep::Financial)?;
     let charge_type = if f.charge_type.is_empty() {
         None
     } else {
@@ -579,15 +590,33 @@ async fn save_lease(
     let terms = at_step(compliance::Terms::parse(f), LeaseStep::Dates)?;
     // An explicitly recorded, already completed tenancy must not be rewritten
     // to pass today's prospective checks. Its review still reports discrepancies.
-    let existing_tracking = if f.id > 0 {
-        let (tracking, version): (bool, String) = sqlx::query_as(
-            "SELECT financial_tracking,xmin::text FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
+    #[derive(FromRow)]
+    struct ExistingDeposit {
+        financial_tracking: bool,
+        version: String,
+        deposit_cents: Option<i64>,
+        deposit_basis_rent_cents: Option<i64>,
+        deposit_basis_kind: Option<String>,
+        deposit_basis_advance_months: Option<i16>,
+        deposit_basis_provisional: bool,
+        start_on: NaiveDate,
+        rent_cents: Option<i64>,
+        initial_scheduled_rent: Option<i64>,
+        has_financial_history: bool,
+    }
+    let existing = if f.id > 0 {
+        let existing: ExistingDeposit = sqlx::query_as(
+            "SELECT financial_tracking,xmin::text version,deposit_cents,deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,deposit_basis_provisional,start_on,rent_cents,
+             (SELECT h.rent_cents FROM lease_term_history h WHERE lease_id=leases.id AND valid_until>$3 ORDER BY valid_until LIMIT 1) initial_scheduled_rent,
+             (EXISTS(SELECT FROM lease_term_history h WHERE lease_id=leases.id) OR EXISTS(SELECT FROM rent_dues d WHERE lease_id=leases.id)) has_financial_history
+             FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
         )
         .bind(f.id)
         .bind(f.property_id)
+        .bind(start)
         .fetch_one(&mut *tx)
         .await?;
-        if f.lease_version != version {
+        if f.lease_version != existing.version {
             return Err(LeaseSaveError::Validation(
                 AppError::Invalid(
                     "Ce bail a été modifié. Rechargez la fiche depuis Locations avant de reprendre cette saisie.",
@@ -601,10 +630,11 @@ async fn save_lease(
             "SELECT departure_on,keys_returned_on,(SELECT min(reconciliation_resolved_on) FROM rent_dues WHERE lease_id=leases.id AND reconciliation_required) FROM leases WHERE id=$1",
         ).bind(f.id).fetch_one(&mut *tx).await?;
         validate_reconciled_dates(dates, departure, keys_returned)?;
-        Some(tracking)
+        Some(existing)
     } else {
         None
     };
+    let existing_tracking = existing.as_ref().map(|lease| lease.financial_tracking);
     if f.id > 0
         && (!f.archived.is_empty()
             || !f.tracking_start_on.is_empty()
@@ -645,6 +675,146 @@ async fn save_lease(
     };
     let tracked = existing_tracking.unwrap_or(financial_tracking);
     validate_financial_tracking(tracked, rent, charges, deposit, charge_type, due_day)?;
+    // A future, not-yet-signed proposal is not evidence that a deposit
+    // has been constituted. Correct its initial terms until signing/start
+    // becomes effective, but never substitute a later scheduled rent.
+    let open_plan = existing.as_ref().is_some_and(|lease| {
+        // The provisional marker is evidence that a signature was not yet
+        // confirmed. Time passing over a proposed signature date is not a
+        // signing event.
+        lease.deposit_basis_provisional && lease.start_on > today
+    });
+    let effective = f
+        .terms_effective_on
+        .parse::<NaiveDate>()
+        .ok()
+        .filter(|day| day.day() == 1 && *day >= today.with_day(1).unwrap());
+    let old_deposit = existing.as_ref().and_then(|lease| lease.deposit_cents);
+    let old_basis = existing.as_ref().and_then(|lease| {
+        compliance::DepositBasis::stored(
+            lease.deposit_basis_rent_cents,
+            lease.deposit_basis_kind.clone(),
+            lease.deposit_basis_advance_months,
+        )
+    });
+    let correction = at_step(
+        compliance::DepositCorrection::parse(
+            f,
+            old_basis.as_ref(),
+            old_deposit,
+            deposit,
+            supplied_basis.as_ref(),
+            open_plan,
+        ),
+        LeaseStep::Financial,
+    )?;
+    if !archived && f.id > 0 && !open_plan && old_deposit != deposit && correction.is_none() {
+        return Err(LeaseSaveError::Validation(
+            AppError::Invalid(
+                "Pour rectifier le montant contractuel du dépôt, confirmez les conditions d’origine et indiquez le motif de la rectification.",
+            ),
+            LeaseStep::Financial,
+        ));
+    }
+    let signing_now = open_plan && terms.signed.is_some_and(|day| day <= today);
+    if signing_now && supplied_basis.is_none() {
+        return Err(LeaseSaveError::Validation(
+            AppError::Invalid(
+                "Pour confirmer la signature, renseignez les conditions d’origine vérifiées du contrat signé, indépendamment des nouvelles conditions de loyer.",
+            ),
+            LeaseStep::Financial,
+        ));
+    }
+    let initial_edit = f.terms_effective_on.is_empty() || effective.is_some_and(|day| day <= start);
+    // A still-future proposal without created dues or prior term history may
+    // be corrected directly. It has no earlier financial facts to archive.
+    let mut plan_rewrite = open_plan
+        && start > today
+        && initial_edit
+        && existing
+            .as_ref()
+            .is_some_and(|lease| !lease.has_financial_history);
+    if signing_now
+        && let (Some(signed_basis), Some(previous)) = (supplied_basis.as_ref(), existing.as_ref())
+    {
+        // Only rent and charges have an effective-date history. Do not
+        // accept a different original regime/frequency through the ordinary
+        // signing form: that requires a separately evidenced correction.
+        if signed_basis.kind != f.kind || signed_basis.advance != terms.advance {
+            return Err(LeaseSaveError::Validation(
+                AppError::Invalid(
+                    "Pour confirmer la signature, le type et la périodicité d’origine du dépôt doivent correspondre aux conditions du contrat signé.",
+                ),
+                LeaseStep::Financial,
+            ));
+        }
+        // A genuine rewrite of an uncontracted initial proposal may use
+        // the new rent. Otherwise verify the rent applicable at the start,
+        // never the latest future rent merely because the amounts match.
+        if !(plan_rewrite && Some(signed_basis.rent) == rent) {
+            let prior_rent = previous.initial_scheduled_rent.or(previous.rent_cents);
+            let already_scheduled = previous.initial_scheduled_rent == Some(signed_basis.rent)
+                && rent == previous.rent_cents;
+            let new_amendment = effective.is_some() && rent != previous.rent_cents;
+            if prior_rent != Some(signed_basis.rent)
+                || (Some(signed_basis.rent) != rent && !(already_scheduled || new_amendment))
+            {
+                return Err(LeaseSaveError::Validation(
+                    AppError::Invalid(
+                        "Confirmez d’abord les conditions initiales du bail signé, puis renseignez séparément leur changement effectif.",
+                    ),
+                    LeaseStep::Financial,
+                ));
+            }
+            // If signature and amendment coexist, retain the previous
+            // initial rent instead of treating the amendment as a draft edit.
+            plan_rewrite = false;
+        }
+    }
+    let initial_basis = if f.id == 0
+        && !archived
+        && (start >= today || tracking_start_on.is_none_or(|day| day == start))
+    {
+        rent.map(|rent| compliance::DepositBasis::declared(rent, &f.kind, terms.advance))
+    } else if let Some(previous) = existing.as_ref().filter(|_| open_plan) {
+        let initial_rent = if plan_rewrite
+            || rent != previous.rent_cents && effective.is_some_and(|day| day <= start)
+        {
+            rent
+        } else {
+            previous.initial_scheduled_rent.or(previous.rent_cents)
+        };
+        initial_rent.map(|rent| compliance::DepositBasis::declared(rent, &f.kind, terms.advance))
+    } else {
+        old_basis.clone()
+    };
+    let explicitly_verified = supplied_basis.is_some();
+    let deposit_basis = if correction.is_some() || signing_now {
+        supplied_basis
+    } else {
+        at_step(
+            compliance::DepositBasis::preserve(initial_basis, supplied_basis),
+            LeaseStep::Financial,
+        )?
+    };
+    let deposit_basis_provisional = (f.id == 0 || open_plan)
+        && !archived
+        && !explicitly_verified
+        && deposit_basis.is_some()
+        && start > today
+        && terms.signed.is_none_or(|day| day > today);
+    if !archived {
+        at_step(
+            compliance::validate_deposit_change(
+                old_deposit,
+                deposit,
+                f.id == 0 || open_plan,
+                deposit_basis.as_ref(),
+                correction.is_some(),
+            ),
+            LeaseStep::Financial,
+        )?;
+    }
     // Contact edits and closing an existing tenancy can retain legacy terms.
     // Reopening, extending or moving it must recheck the proposed conditions.
     type Previous = (
@@ -675,12 +845,7 @@ async fn save_lease(
         )
     {
         at_step(
-            terms.financial(
-                &f.kind,
-                charge_type.unwrap_or_default(),
-                rent.unwrap_or_default(),
-                deposit.unwrap_or_default(),
-            ),
+            terms.charge_mode(&f.kind, charge_type.unwrap_or_default()),
             LeaseStep::Financial,
         )?;
     }
@@ -696,7 +861,7 @@ async fn save_lease(
     if f.id > 0 {
         termination::adjust(&mut tx, f, start, end).await?;
     }
-    if f.id > 0 && tracked {
+    if f.id > 0 && tracked && !plan_rewrite {
         lease_terms::preserve_before_change(
             &mut tx,
             f,
@@ -745,7 +910,8 @@ async fn save_lease(
     sqlx::query(
         "UPDATE leases SET qualifying_share=$2, advance_months=$3, signed_on=$4, energy_class=$5,
         financial_tracking=CASE WHEN $6 THEN $7 ELSE financial_tracking END,
-        tracking_start_on=CASE WHEN $6 THEN $8 ELSE tracking_start_on END WHERE id=$1",
+        tracking_start_on=CASE WHEN $6 THEN $8 ELSE tracking_start_on END,
+        deposit_basis_rent_cents=$9, deposit_basis_kind=$10, deposit_basis_advance_months=$11, deposit_basis_provisional=$12 WHERE id=$1",
     )
     .bind(lease_id)
     .bind(terms.shared)
@@ -755,8 +921,23 @@ async fn save_lease(
     .bind(f.id == 0)
     .bind(financial_tracking)
     .bind(tracking_start_on)
+    .bind(deposit_basis.as_ref().map(|basis| basis.rent))
+    .bind(deposit_basis.as_ref().map(|basis| basis.kind.as_str()))
+    .bind(deposit_basis.as_ref().and_then(|basis| basis.advance))
+    .bind(deposit_basis_provisional)
     .execute(&mut *tx)
     .await?;
+    if let Some(correction) = correction {
+        correction
+            .record(
+                &mut tx,
+                lease_id,
+                existing
+                    .as_ref()
+                    .is_some_and(|lease| lease.deposit_basis_provisional),
+            )
+            .await?;
+    }
     if f.id == 0 && !archived && financial_tracking {
         sqlx::query("UPDATE leases SET partial_terms_known=start_on>=date_trunc('month',current_date)::date WHERE id=$1")
             .bind(lease_id).execute(&mut *tx).await?;
@@ -921,6 +1102,10 @@ struct Lease {
     charge_type: String,
     due_day: String,
     deposit: String,
+    deposit_basis_rent_cents: Option<i64>,
+    deposit_basis_kind: Option<String>,
+    deposit_basis_advance_months: Option<i16>,
+    deposit_plan_editable: bool,
     status: String,
     lease_version: String,
     terms_effective_on: String,
@@ -1059,6 +1244,21 @@ impl Page {
             charge_type: edit.charge_type.clone(),
             due_day: edit.due_day.clone(),
             deposit: edit.deposit.clone(),
+            deposit_basis_rent: edit
+                .deposit_basis_rent_cents
+                .filter(|_| !edit.deposit_plan_editable)
+                .map(|amount| self.money(amount))
+                .unwrap_or_default(),
+            deposit_basis_kind: edit
+                .deposit_basis_kind
+                .clone()
+                .filter(|_| !edit.deposit_plan_editable)
+                .unwrap_or_default(),
+            deposit_basis_advance: edit
+                .deposit_basis_advance_months
+                .filter(|_| !edit.deposit_plan_editable)
+                .map(|months| months.to_string())
+                .unwrap_or_default(),
             ..Default::default()
         }
     }
@@ -1386,6 +1586,8 @@ async fn render_impl(
              EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=leases.id AND d.reconciliation_required AND d.reconciliation_resolved_on IS NULL) reconciliation_required,
              rent_cents,charges_cents,
              coalesce(charge_type,'') charge_type,coalesce(due_day::text,'') due_day,
+             deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,
+             (deposit_basis_provisional AND start_on>current_date) AS deposit_plan_editable,
              coalesce(replace((deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
              CASE WHEN start_on>current_date THEN 'À venir' WHEN end_on<current_date THEN 'Terminé'
              ELSE 'En cours' END status,financial_tracking,

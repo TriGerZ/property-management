@@ -15,6 +15,7 @@ SELECT coalesce(count(*) > 0 AND bool_and(success) AND min(version)=1
     coalesce(max(version)>=14, false) AS has_due_snapshot_changes,
     coalesce(max(version)>=16, false) AS has_document_reviews,
     coalesce(max(version)>=18, false) AS has_receipt_request_changes,
+    coalesce(max(version)>=19, false) AS has_deposit_basis_changes,
     coalesce(max(version),0) AS schema_version
 FROM _sqlx_migrations \gset
 \if :supported
@@ -29,7 +30,7 @@ WITH expected(name, introduced_in) AS (
         ('payment_changes',7),('lease_reviews',8),('receipt_requests',8),
         ('payment_receipt_deliveries',11),('lease_term_history',13),('due_snapshot_changes',14),
         ('document_review_events',16),('document_rectification_pdfs',16),
-        ('receipt_request_changes',18)
+        ('receipt_request_changes',18),('lease_deposit_basis_changes',19)
 ), actual(name) AS (
     SELECT tablename::text FROM pg_tables WHERE schemaname='public'
 )
@@ -46,6 +47,7 @@ WITH table_contents(name, rows) AS (
 \if :has_landlord
     UNION ALL SELECT 'landlord', jsonb_agg(to_jsonb(t) ORDER BY singleton) FROM landlord t
 \endif
+    -- Migration 19 adds original deposit basis columns; the complete row hash preserves them.
     UNION ALL SELECT 'leases', jsonb_agg(to_jsonb(t) ORDER BY id) FROM leases t
     UNION ALL SELECT 'rent_dues', jsonb_agg(to_jsonb(t) ORDER BY id) FROM rent_dues t
     -- Migration 15 adds unmatched credit fields to payments and payment_changes;
@@ -72,6 +74,9 @@ WITH table_contents(name, rows) AS (
 \endif
 \if :has_receipt_request_changes
     UNION ALL SELECT 'receipt_request_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM receipt_request_changes t
+\endif
+\if :has_deposit_basis_changes
+    UNION ALL SELECT 'lease_deposit_basis_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM lease_deposit_basis_changes t
 \endif
     UNION ALL SELECT '_sqlx_migrations', jsonb_agg(to_jsonb(t) ORDER BY version) FROM _sqlx_migrations t
 )

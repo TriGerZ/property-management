@@ -26,10 +26,12 @@ BEGIN
 
     INSERT INTO leases(
         property_id,tenant_name,tenant_email,bank_reference,start_on,end_on,
-        rent_cents,charges_cents,kind,charge_type,due_day,deposit_cents
+        rent_cents,charges_cents,kind,charge_type,due_day,deposit_cents,advance_months,
+        deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months
     )
     SELECT p.id,v.tenant,v.email,v.reference,v.start_on,v.end_on,
-           v.rent,v.charges,v.kind,v.charge_type,v.due_day,v.deposit
+           v.rent,v.charges,v.kind,v.charge_type,v.due_day,v.deposit,1,
+           v.rent,v.kind,1
     FROM properties p JOIN (VALUES
         -- A change of tenant at a month boundary, with different rental amounts.
         ('Les Amandiers','Émilie Aurore','emilie@example.invalid','DEMO-AMANDIERS-PREVIOUS',

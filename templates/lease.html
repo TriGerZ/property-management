@@ -4,7 +4,7 @@
 {% else %}
 {% let selected=self.selected_window(l) %}
 <h2>{% if l.id==0 %}Nouveau bail{% else %}Modifier le bail{% endif %}</h2>
-<form id="wizard" class="panel form-panel" method="post" action="/leases" data-initial-step="{{ self.lease_step() }}" data-today="{{ today }}" data-archive-only="{% if l.id>0 && !edit.financial_tracking %}yes{% else %}no{% endif %}">
+<form id="wizard" class="panel form-panel" method="post" action="/leases" data-initial-step="{{ self.lease_step() }}" data-today="{{ today }}" data-deposit-plan="{% if edit.deposit_plan_editable %}yes{% else %}no{% endif %}" data-archive-only="{% if l.id>0 && !edit.financial_tracking %}yes{% else %}no{% endif %}">
 {% if !self.lease_error().is_empty() %}<div id="lease-error" class="lease-error" role="alert" tabindex="-1"><h3>Bail non enregistré</h3><p>{{ self.lease_error() }}</p><p>Vos informations ont été conservées. Corrigez la saisie puis réessayez.</p></div>{% endif %}
 <input type="hidden" name="property_id" value="{{ property.id }}"><input type="hidden" name="id" value="{{ l.id }}"><input type="hidden" name="lease_version" value="{{ l.lease_version }}">
 <section><h3>1 / 3 · Locataires</h3>
@@ -61,12 +61,32 @@
 <label>Charges (€)<input name="charges" inputmode="decimal" value="{{ l.charges }}"></label></div>
 <label>Mode de charges<select name="charge_type" aria-describedby="charge-mode-help"><option value="">Choisir</option><option value="provisions" {% if l.charge_type=="provisions" %}selected{% endif %}>Provisions</option><option value="flat" {% if l.charge_type=="flat" %}selected{% endif %}>Forfait</option></select><small id="charge-mode-help">Le forfait est réservé au meublé ou à une colocation nue éligible.</small></label>
 <div class="fields"><label>Jour d’échéance<input name="due_day" type="number" min="1" max="31" value="{{ l.due_day }}"></label>
-<label>Dépôt de garantie (€)<input name="deposit" inputmode="decimal" aria-describedby="deposit-help" value="{{ l.deposit }}"><small id="deposit-help">Hors charges : au plus un mois de loyer en location nue, deux en meublé ; aucun si loyer payé trimestriellement à l’avance.</small></label></div>
+<label>Dépôt de garantie (€)<input name="deposit" inputmode="decimal" aria-describedby="deposit-help" value="{{ l.deposit }}"><small id="deposit-help">Le plafond dépend des conditions d’origine du dépôt, pas du loyer révisé.</small></label></div>
+{% if edit.deposit_plan_editable %}
+<p class="callout">Conditions initiales proposées, signature non confirmée. Vous pouvez les corriger ; renseignez la date réelle de signature si le bail est déjà signé.</p>
+{% endif %}
+{% if !edit.deposit_plan_editable && edit.deposit_basis_rent_cents.is_some() %}
+{% let basis_rent=edit.deposit_basis_rent_cents.unwrap_or_default() %}
+<p>Conditions d’origine du dépôt enregistrées : {{ self.money(basis_rent) }} € hors charges · {% if edit.deposit_basis_kind.as_deref()==Some("empty") %}location nue{% else if edit.deposit_basis_kind.as_deref()==Some("furnished") %}location meublée{% else %}autre régime{% endif %}.</p>
+{% endif %}
+<details class="correction" id="deposit-basis-fields" {% if !self.lease_error().is_empty() || l.correct_deposit_basis.as_deref()==Some("yes") || (edit.deposit_basis_rent_cents.is_none() && !l.deposit_basis_rent.is_empty()) %}open{% endif %}>
+<summary>{% if l.id>0 && !edit.deposit_plan_editable %}Vérifier ou rectifier le dépôt contractuel{% else %}Conditions d’origine du dépôt (contrat signé ou bail ancien){% endif %}</summary>
+<p>Renseignez uniquement les informations vérifiées dans le contrat d’origine, pas les conditions du loyer révisé. {% if edit.deposit_plan_editable %}Lors de la confirmation de la signature, ces informations sont nécessaires, même si un changement de loyer est prévu.{% endif %}</p>
+<label>Loyer hors charges d’origine (€)<input name="deposit_basis_rent" inputmode="decimal" value="{{ l.deposit_basis_rent }}"></label>
+<label>Type de bail à la constitution du dépôt<select name="deposit_basis_kind"><option value="">Inconnu</option><option value="empty" {% if l.deposit_basis_kind=="empty" %}selected{% endif %}>Location nue</option><option value="furnished" {% if l.deposit_basis_kind=="furnished" %}selected{% endif %}>Location meublée</option><option value="other" {% if l.deposit_basis_kind=="other" %}selected{% endif %}>Autre régime</option></select></label>
+<label>Périodicité d’origine du dépôt<select name="deposit_basis_advance"><option value="">Inconnue</option><option value="1" {% if l.deposit_basis_advance=="1" %}selected{% endif %}>Chaque mois</option><option value="2" {% if l.deposit_basis_advance=="2" %}selected{% endif %}>Tous les deux mois</option><option value="3" {% if l.deposit_basis_advance=="3" %}selected{% endif %}>Chaque trimestre</option></select></label>
+{% if l.id>0 && !edit.deposit_plan_editable %}
+<label><input type="checkbox" name="correct_deposit_basis" value="yes" {% if l.correct_deposit_basis.as_deref()==Some("yes") %}checked{% endif %}>Je confirme une rectification des faits contractuels du dépôt, pas une révision du dépôt en cours de bail.</label>
+<label>Motif et justificatif de la rectification<input name="deposit_basis_correction_reason" maxlength="200" value="{{ l.deposit_basis_correction_reason }}"></label>
+<p class="muted small">L’historique avant/après sera conservé. Pour un régime particulier, décrivez le contrôle manuel et son justificatif. Le montant réellement reçu ou restitué reste indépendant.</p>
+{% endif %}
+</details>
+{% if l.id>0 && !edit.deposit_plan_editable %}<p class="muted small">Ne modifiez le montant contractuel que pour rectifier une erreur de saisie d’après le contrat, dans la section ci-dessus.</p>{% endif %}
 <label>Paiement du loyer à l’avance<select name="advance_months"><option value="">À vérifier</option>
 <option value="1" {% if l.advance_months=="1" %}selected{% endif %}>Chaque mois</option>
 <option value="2" {% if l.advance_months=="2" %}selected{% endif %}>Tous les deux mois</option>
 <option value="3" {% if l.advance_months=="3" %}selected{% endif %}>Chaque trimestre</option></select></label>
-<p>Ce choix contrôle le plafond du dépôt. Le suivi des loyers reste mensuel.</p>
+<p>Pour un nouveau contrat, cette périodicité sert aussi à établir les conditions d’origine du dépôt. Le suivi des loyers reste mensuel.</p>
 <p>Si le jour dépasse la durée du mois, le dernier jour s’applique. Les montants des échéances conservées restent inchangés.</p>
 <h3 id="monthly-total" hidden>Total mensuel · <output></output></h3></section>
 <section hidden><h3>Vérifier le bail</h3><div id="review"></div></section>
