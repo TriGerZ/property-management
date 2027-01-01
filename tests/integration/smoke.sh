@@ -2295,3 +2295,80 @@ assert_absent 'Date limite ordinaire' "$tmp/response"
 assert_absent 'Dépôt excessif' "$tmp/response"
 [[ $(sql "SELECT to_jsonb(r) FROM lease_reviews r WHERE lease_id=$correct_lease") == "$correct_facts_before" ]]
 echo 'Reasoned original deposit corrections preserve before/after evidence and real payment, receipt and deposit declarations.'
+
+# Unicode identifiers are legitimate identity data, not a document-format error.
+# Unsupported text must roll back issuance rather than silently alter the name.
+for unicode_case in supported unsupported; do
+  post 303 /properties "id=0&label=Unicode+receipt+$unicode_case&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal"
+  unicode_prop=$(sql "SELECT id FROM properties WHERE label='Unicode receipt $unicode_case'")
+  unicode_name='Nguyễn+Văn+An+et+Σοφία+Алексей'
+  if [[ "$unicode_case" == unsupported ]]; then unicode_name='李+Fictif'; fi
+  post 303 /leases "id=0&property_id=$unicode_prop&tenant_name=$unicode_name&tenant_email=&kind=empty&charge_type=provisions&due_day=5&advance_months=1&deposit=0&rent=100&charges=20&start_on=2024-06-01&end_on=2024-06-30&signed_on=2024-05-01&tracking_mode=start"
+  unicode_due=$(sql "SELECT d.id FROM rent_dues d JOIN leases l ON l.id=d.lease_id WHERE l.property_id=$unicode_prop")
+  post 303 "/rent/$unicode_due/identity" "ownership=personal&tenant_name=$unicode_name&tenant_address=Dvořák+Fictif&rental_address=Jose%CC%81+Fictif&owner_name=Łukasz+Żółć&owner_address=Adresse+fictive"
+  post 303 /payments "due_id=$unicode_due&external_reference=UNICODE-$unicode_case-PART&amount=40&received_on=2024-06-05"
+  unicode_payment=$(sql "SELECT id FROM payments WHERE due_id=$unicode_due")
+  if [[ "$unicode_case" == supported ]]; then
+    post 303 "/payment-receipts/$unicode_payment" ''
+    get 200 "/payment-receipts/$unicode_payment"
+    cp "$tmp/response" "$tmp/unicode-partial.pdf"
+    pdftotext -layout "$tmp/unicode-partial.pdf" "$tmp/unicode-partial.txt"
+    grep -Fq 'REÇU DE PAIEMENT PARTIEL' "$tmp/unicode-partial.txt"
+    grep -Fq 'Ce versement reçu : 40,00 €' "$tmp/unicode-partial.txt"
+  else
+    post 400 "/payment-receipts/$unicode_payment" ''
+    grep -Fq 'caractères non pris en charge' "$tmp/response"
+    [[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$unicode_payment") == 0 ]]
+    [[ $(sql "SELECT count(*) FROM payment_receipt_deliveries WHERE payment_id=$unicode_payment") == 0 ]]
+  fi
+  post 303 /payments "due_id=$unicode_due&external_reference=UNICODE-$unicode_case-FINAL&amount=80&received_on=2024-06-07"
+  if [[ "$unicode_case" == supported ]]; then
+    post 303 "/receipts/$unicode_due" ''
+    get 200 "/receipts/$unicode_due"
+    cp "$tmp/response" "$tmp/unicode-full.pdf"
+    pdftotext -layout "$tmp/unicode-full.pdf" "$tmp/unicode-full.txt"
+    grep -Fq 'QUITTANCE DE LOYER' "$tmp/unicode-full.txt"
+    grep -Fq 'Loyer hors charges : 100,00 €' "$tmp/unicode-full.txt"
+    grep -Fq 'Provision pour charges : 20,00 €' "$tmp/unicode-full.txt"
+    grep -Fq 'Total reçu : 120,00 €' "$tmp/unicode-full.txt"
+    for document in partial full; do
+      for field in 'Łukasz Żółć' 'Nguyễn Văn An et Σοφία Алексей' 'Dvořák Fictif' 'José Fictif' 'Période : du 01/06/2024 au 30/06/2024'; do
+        grep -Fq "$field" "$tmp/unicode-$document.txt"
+      done
+      pdffonts "$tmp/unicode-$document.pdf" | awk 'NR > 2 { if ($(NF-4) != "yes" || $(NF-3) != "yes" || $(NF-2) != "yes") exit 1; n++ } END { if (n != 2) exit 1 }'
+    done
+    get 200 "/payment-receipts/$unicode_payment"
+    cmp "$tmp/unicode-partial.pdf" "$tmp/response"
+    # The canonical equivalence of printed accents is not a database rewrite.
+    [[ $(sql "SELECT rental_address FROM rent_dues WHERE id=$unicode_due") == $'Jose\u0301 Fictif' ]]
+  else
+    post 400 "/receipts/$unicode_due" ''
+    grep -Fq 'caractères non pris en charge' "$tmp/response"
+    [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$unicode_due") == 0 ]]
+    [[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$unicode_due") == 0 ]]
+    [[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$unicode_payment") == 0 ]]
+    [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$unicode_due") == 12000 ]]
+  fi
+done
+echo 'Unicode receipt extraction, font embedding, archived bytes and rejection without issuance passed.'
+# Long, valid field lengths must not silently lose identity text at a page break.
+printf -v wide_identity '%0200d' 0
+wide_identity=${wide_identity//0/W}
+post 303 /properties 'id=0&label=Long+receipt+fixture&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+wide_property=$(sql "SELECT id FROM properties WHERE label='Long receipt fixture'")
+post 303 /leases "id=0&property_id=$wide_property&tenant_name=$wide_identity&tenant_email=&kind=empty&charge_type=provisions&due_day=5&advance_months=1&deposit=0&rent=100&charges=20&start_on=2024-06-01&end_on=2024-06-30&signed_on=2024-05-01&tracking_mode=start"
+wide_due=$(sql "SELECT d.id FROM rent_dues d JOIN leases l ON l.id=d.lease_id WHERE l.property_id=$wide_property")
+post 303 "/rent/$wide_due/identity" "ownership=personal&tenant_name=$wide_identity&tenant_address=$wide_identity&rental_address=$wide_identity&owner_name=$wide_identity&owner_address=$wide_identity"
+post 303 /payments "due_id=$wide_due&external_reference=LONG-UNICODE-PART&amount=40&received_on=2024-06-05"
+wide_payment=$(sql "SELECT id FROM payments WHERE due_id=$wide_due")
+post 303 "/payment-receipts/$wide_payment" ''
+get 200 "/payment-receipts/$wide_payment"
+pdftotext -layout "$tmp/response" "$tmp/wide-partial.txt"
+[[ $(tr -cd W < "$tmp/wide-partial.txt" | wc -c) == 1000 ]]
+grep -Fq 'Signature du bailleur ou de son mandataire :' "$tmp/wide-partial.txt"
+post 303 /payments "due_id=$wide_due&external_reference=LONG-UNICODE-FINAL&amount=80&received_on=2024-06-07"
+post 303 "/receipts/$wide_due" ''
+get 200 "/receipts/$wide_due"
+pdftotext -layout "$tmp/response" "$tmp/wide-full.txt"
+[[ $(tr -cd W < "$tmp/wide-full.txt" | wc -c) == 1000 ]]
+grep -Fq 'Signature du bailleur ou de son mandataire :' "$tmp/wide-full.txt"

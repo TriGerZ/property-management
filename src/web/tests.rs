@@ -1307,20 +1307,7 @@ async fn malformed_property_routes_return_not_found_without_database_access() {
 }
 
 fn assert_pdf_fields(pdf: &[u8], fields: &[&str]) {
-    let content = String::from_utf8_lossy(pdf).to_ascii_lowercase();
-    for field in fields {
-        let hex = encoding_rs::WINDOWS_1252
-            .encode(field)
-            .0
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        assert!(
-            content.contains(&hex)
-                || content.contains(&format!("({})", field.to_ascii_lowercase())),
-            "missing printed field: {field}"
-        );
-    }
+    receipt::assert_pdf_fields(pdf, fields);
 }
 
 #[test]

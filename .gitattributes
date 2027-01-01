@@ -1,1 +1,6 @@
 * text=auto eol=lf
+
+# Preserve vendored font bytes exactly.
+fonts/*.ttf binary
+# Keep the upstream license text verbatim, including its trailing space.
+fonts/OFL-NotoSans.txt whitespace=-blank-at-eol

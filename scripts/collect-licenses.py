@@ -118,6 +118,11 @@ def collect(messages, root, registry, sysroot, destination):
     }
     destination.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(root / "LICENSE", destination / "LICENSE")
+    # The receipt fonts are application resources rather than Cargo packages.
+    font_notices = destination / "receipt-fonts"
+    font_notices.mkdir()
+    for name in ("OFL-NotoSans.txt", "README.md"):
+        shutil.copyfile(root / "fonts" / name, font_notices / name)
     rows = ["package\tversion\tSPDX expression\tcrate checksum (Cargo.lock)\tnotice files"]
     for manifest in release_packages(messages, root, registry):
         package = read_toml(manifest)["package"]

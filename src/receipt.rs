@@ -1,5 +1,6 @@
 //! Deterministic French rent receipt PDFs. Issued bytes are archived unchanged.
-use encoding_rs::WINDOWS_1252;
+mod font;
+use font::Font;
 use pdf_writer::{Content, Name, Pdf, Rect, Ref, Str};
 
 pub struct Receipt<'a> {
@@ -136,44 +137,43 @@ fn money_words(cents: u64) -> String {
     result
 }
 
-// Conservative Helvetica width estimates in thousandths of an em. Keep every
-// line within the A4 content width, including long names and unbroken words.
-fn glyph_width(ch: char) -> usize {
-    match ch {
-        ' ' | '.' | ',' | ':' | ';' | '!' | '\'' | 'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' => 450,
-        'm' | 'w' | 'M' | 'W' | 'Œ' | 'œ' | 'Æ' | 'æ' | '@' | '—' | '…' => 1000,
-        ch if ch.is_uppercase() => 850,
-        ch if ch.is_alphabetic() || ch.is_ascii_digit() => 700,
-        _ => 1000,
-    }
-}
-fn text_lines(text: &str, width: usize) -> Vec<String> {
+// Keep wrapping within the available A4 width using the actual font advances.
+// Ordinary ASCII whitespace may separate words; NBSP remains a distinct scalar.
+fn text_lines(text: &str, font: &Font, size: f32) -> Result<Vec<String>, &'static str> {
+    let normalized = font::normalized(text)?;
+    let width = font.max_units(486.0, size);
+    let space = font.width(' ')?;
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut used = 0;
-    for word in text.split_whitespace() {
-        let word_width = word.chars().map(glyph_width).sum::<usize>();
-        if !current.is_empty() && used + glyph_width(' ') + word_width > width {
+    for word in normalized.split(' ').filter(|word| !word.is_empty()) {
+        let word_width = word
+            .chars()
+            .try_fold(0, |sum, ch| -> Result<u32, &'static str> {
+                Ok(sum + font.width(ch)?)
+            })?;
+        if !current.is_empty() && used + space + word_width > width {
             lines.push(std::mem::take(&mut current));
             used = 0;
         }
         if !current.is_empty() {
             current.push(' ');
-            used += glyph_width(' ');
+            used += space;
         }
         for ch in word.chars() {
-            if used + glyph_width(ch) > width {
+            let advance = font.width(ch)?;
+            if used + advance > width {
                 lines.push(std::mem::take(&mut current));
                 used = 0;
             }
             current.push(ch);
-            used += glyph_width(ch);
+            used += advance;
         }
     }
     if !current.is_empty() {
         lines.push(current);
     }
-    lines
+    Ok(lines)
 }
 
 struct Line {
@@ -181,20 +181,96 @@ struct Line {
     size: f32,
     bold: bool,
     gap: f32,
+    keep_next: bool,
 }
 
 fn block(lines: &mut Vec<Line>, text: &str, bold: bool, gap: f32) {
-    for line in text_lines(text, 46_000) {
-        lines.push(Line {
-            text: line,
-            size: 10.5,
-            bold,
-            gap: 0.0,
-        });
+    lines.push(Line {
+        text: text.into(),
+        size: 10.5,
+        bold,
+        gap,
+        // Keep short bold section labels with the following content.
+        keep_next: bold && gap <= 12.0,
+    });
+}
+
+struct PositionedLine {
+    text: String,
+    size: f32,
+    bold: bool,
+    y: f32,
+}
+
+fn layout(
+    lines: &[Line],
+    header_count: usize,
+    regular: &Font,
+    bold: &Font,
+) -> Result<Vec<Vec<PositionedLine>>, &'static str> {
+    const TOP: f32 = 790.0;
+    const BOTTOM: f32 = 45.0;
+    let font = |line: &Line| if line.bold { bold } else { regular };
+    let wrapped: Vec<Vec<String>> = lines
+        .iter()
+        .map(|line| text_lines(&line.text, font(line), line.size))
+        .collect::<Result<_, _>>()?;
+    let height = |index: usize| {
+        font(&lines[index]).line_advance(lines[index].size) * wrapped[index].len() as f32
+            + lines[index].gap
+    };
+    let append =
+        |page: &mut Vec<PositionedLine>, y: &mut f32, index: usize| -> Result<(), &'static str> {
+            let line = &lines[index];
+            for text in &wrapped[index] {
+                font(line).check_bounds(text, line.size, 48.0, *y)?;
+                page.push(PositionedLine {
+                    text: text.clone(),
+                    size: line.size,
+                    bold: line.bold,
+                    y: *y,
+                });
+                *y -= font(line).line_advance(line.size);
+            }
+            *y -= line.gap;
+            Ok(())
+        };
+    let header = |page: &mut Vec<PositionedLine>, y: &mut f32| -> Result<(), &'static str> {
+        for index in 0..header_count {
+            append(page, y, index)?;
+        }
+        Ok(())
+    };
+    let mut pages = Vec::new();
+    let mut page = Vec::new();
+    let mut y = TOP;
+    header(&mut page, &mut y)?;
+    let mut index = header_count;
+    while index < lines.len() {
+        // Keep each complete field, title/value cluster and signature space
+        // together. Repeat the document type, watermark and period on overflow.
+        let mut end = index + 1;
+        while end < lines.len() && lines[end - 1].keep_next {
+            end += 1;
+        }
+        let required = (index..end).map(height).sum::<f32>();
+        if y - required < BOTTOM {
+            pages.push(std::mem::take(&mut page));
+            y = TOP;
+            header(&mut page, &mut y)?;
+        }
+        if y - required < BOTTOM {
+            return Err(
+                "Texte trop long pour le document. Conservez les coordonnées exactes et établissez-le hors application.",
+            );
+        }
+        for item in index..end {
+            append(&mut page, &mut y, item)?;
+        }
+        index = end;
     }
-    if let Some(last) = lines.last_mut() {
-        last.gap = gap;
-    }
+    pages.push(page);
+    Ok(pages)
 }
 
 pub struct PartialSettlement {
@@ -260,6 +336,7 @@ fn render(r: &Receipt<'_>, partial: Option<PartialSettlement>) -> Result<Vec<u8>
         size: 22.0,
         bold: true,
         gap: 8.0,
+        keep_next: true,
     }];
     if r.demo {
         block(&mut lines, "DÉMONSTRATION - DOCUMENT FICTIF", true, 6.0);
@@ -270,6 +347,7 @@ fn render(r: &Receipt<'_>, partial: Option<PartialSettlement>) -> Result<Vec<u8>
         true,
         12.0,
     );
+    let header_count = lines.len();
     block(&mut lines, "BAILLEUR", true, 1.0);
     block(&mut lines, r.landlord, false, 1.0);
     block(&mut lines, r.landlord_address, false, 8.0);
@@ -389,6 +467,10 @@ fn render(r: &Receipt<'_>, partial: Option<PartialSettlement>) -> Result<Vec<u8>
         false,
         10.0,
     );
+    // Keep place/date adjacent to the signature and its reserved space.
+    if let Some(last) = lines.last_mut() {
+        last.keep_next = true;
+    }
     block(
         &mut lines,
         "Signature du bailleur ou de son mandataire :",
@@ -406,49 +488,128 @@ fn render(r: &Receipt<'_>, partial: Option<PartialSettlement>) -> Result<Vec<u8>
         0.0,
     );
 
+    let regular = Font::new(false)?;
+    let bold = Font::new(true)?;
+    let layout = layout(&lines, header_count, &regular, &bold)?;
     let mut pdf = Pdf::new();
     let catalog = Ref::new(1);
     let pages = Ref::new(2);
-    let page = Ref::new(3);
-    let font = Ref::new(4);
-    let bold_font = Ref::new(5);
-    let stream = Ref::new(6);
+    let regular_ref = Ref::new(3);
+    let bold_ref = Ref::new(9);
+    let regular_encoding = regular.embed(
+        &mut pdf,
+        3,
+        layout
+            .iter()
+            .flatten()
+            .filter(|line| !line.bold)
+            .map(|line| line.text.as_str()),
+    )?;
+    let bold_encoding = bold.embed(
+        &mut pdf,
+        9,
+        layout
+            .iter()
+            .flatten()
+            .filter(|line| line.bold)
+            .map(|line| line.text.as_str()),
+    )?;
+    let count = i32::try_from(layout.len()).map_err(|_| "Document trop long")?;
     pdf.catalog(catalog).pages(pages);
-    pdf.pages(pages).kids([page]).count(1);
-    pdf.page(page)
-        .media_box(Rect::new(0.0, 0.0, 595.0, 842.0))
-        .parent(pages)
-        .contents(stream)
-        .resources()
-        .fonts()
-        .pair(Name(b"F1"), font)
-        .pair(Name(b"F2"), bold_font);
-    pdf.type1_font(font)
-        .base_font(Name(b"Helvetica"))
-        .encoding_predefined(Name(b"WinAnsiEncoding"));
-    pdf.type1_font(bold_font)
-        .base_font(Name(b"Helvetica-Bold"))
-        .encoding_predefined(Name(b"WinAnsiEncoding"));
-    let mut content = Content::new();
-    let mut y = 790.0;
-    for line in &lines {
-        if y < 45.0 {
-            return Err("Texte trop long pour la quittance");
+    pdf.pages(pages)
+        .kids((0..count).map(|index| Ref::new(15 + index * 2)))
+        .count(count);
+    for (index, lines) in (0..count).zip(&layout) {
+        let page = Ref::new(15 + index * 2);
+        let stream = Ref::new(16 + index * 2);
+        pdf.page(page)
+            .media_box(Rect::new(0.0, 0.0, 595.0, 842.0))
+            .parent(pages)
+            .contents(stream)
+            .resources()
+            .fonts()
+            .pair(Name(b"F1"), regular_ref)
+            .pair(Name(b"F2"), bold_ref);
+        let mut content = Content::new();
+        for line in lines {
+            let encoding = if line.bold {
+                &bold_encoding
+            } else {
+                &regular_encoding
+            };
+            let encoded = encoding.encode(&line.text)?;
+            content
+                .begin_text()
+                .set_font(Name(if line.bold { b"F2" } else { b"F1" }), line.size)
+                .next_line(48.0, line.y)
+                .show(Str(&encoded))
+                .end_text();
         }
-        let (encoded, _, errors) = WINDOWS_1252.encode(&line.text);
-        if errors {
-            return Err("Caractères non pris en charge dans la quittance");
-        }
-        content
-            .begin_text()
-            .set_font(Name(if line.bold { b"F2" } else { b"F1" }), line.size)
-            .next_line(48.0, y)
-            .show(Str(&encoded))
-            .end_text();
-        y -= line.size + 3.5 + line.gap;
+        pdf.stream(stream, &content.finish());
     }
-    pdf.stream(stream, &content.finish());
     Ok(pdf.finish())
+}
+
+#[cfg(test)]
+fn pdf_contains_field(pdf: &[u8], field: &str) -> bool {
+    // Decode the generated CMaps, then verify actual page text using the
+    // corresponding font encoding. Integration tests additionally use Poppler.
+    let content = String::from_utf8_lossy(pdf);
+    for (name, font) in [("PMRegularUnicode", "/F1 "), ("PMBoldUnicode", "/F2 ")] {
+        let (_, cmap) = content.split_once(&format!("/CMapName /{name}")).unwrap();
+        let (cmap, _) = cmap.split_once("endcmap").unwrap();
+        let mut mapping = std::collections::BTreeMap::new();
+        for line in cmap.lines() {
+            let parts: Vec<_> = line.split_whitespace().collect();
+            if parts.len() != 2 || !parts.iter().all(|p| p.starts_with('<') && p.ends_with('>')) {
+                continue;
+            }
+            let Ok(cid) = u16::from_str_radix(parts[0].trim_matches(['<', '>']), 16) else {
+                continue;
+            };
+            let Ok(scalar) = u32::from_str_radix(parts[1].trim_matches(['<', '>']), 16) else {
+                continue;
+            };
+            if let Some(ch) = char::from_u32(scalar) {
+                mapping.insert(ch, cid);
+            }
+        }
+        let encoded: Option<Vec<_>> = field
+            .chars()
+            .map(|ch| mapping.get(&ch).map(|id| id.to_be_bytes()))
+            .collect();
+        if let Some(encoded) = encoded {
+            let encoded: Vec<_> = encoded.into_iter().flatten().collect();
+            let mut operand = Content::new();
+            operand.show(Str(&encoded));
+            let operand = operand.finish();
+            if content
+                .split("BT\n")
+                .skip(1)
+                .filter_map(|s| s.split_once("ET\n").map(|(text, _)| text))
+                .any(|text| {
+                    text.starts_with(font)
+                        && text
+                            .as_bytes()
+                            .windows(operand.len())
+                            .any(|window| window == operand.as_slice())
+                })
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+pub(crate) fn assert_pdf_fields(pdf: &[u8], fields: &[&str]) {
+    for field in fields {
+        assert!(
+            pdf_contains_field(pdf, field),
+            "missing printed field: {field}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -480,34 +641,24 @@ mod tests {
         if let Ok(path) = std::env::var("RECEIPT_TEST_OUT") {
             std::fs::write(path, &pdf).unwrap();
         }
-        let content = String::from_utf8_lossy(&pdf).to_ascii_lowercase();
-        for field in [
-            "SCI Imaginaire",
-            "1 place Imaginaire, Ville-Rêve",
-            "Alix Mirage et Camille Songe",
-            "7 allée des Nuages, Ville-Rêve",
-            "Période : du 01/01/2027 au 31/01/2027",
-            "Loyer hors charges : 900,00 €",
-            "Provision pour charges : 100,00 €",
-            "Total reçu : 1000,00 €",
-            "En lettres : mille euros",
-            "Date du dernier paiement : 05/01/2027",
-            "Établi à Ville-Rêve, le 07/01/2027",
-            "Signature du bailleur ou de son mandataire :",
-            "DÉMONSTRATION - DOCUMENT FICTIF",
-        ] {
-            let hex = WINDOWS_1252
-                .encode(field)
-                .0
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
-            let literal = format!("({})", field.to_ascii_lowercase());
-            assert!(
-                content.contains(&hex) || content.contains(&literal),
-                "missing {field}"
-            );
-        }
+        assert_pdf_fields(
+            &pdf,
+            &[
+                "SCI Imaginaire",
+                "1 place Imaginaire, Ville-Rêve",
+                "Alix Mirage et Camille Songe",
+                "7 allée des Nuages, Ville-Rêve",
+                "Période : du 01/01/2027 au 31/01/2027",
+                "Loyer hors charges : 900,00 €",
+                "Provision pour charges : 100,00 €",
+                "Total reçu : 1000,00 €",
+                "En lettres : mille euros",
+                "Date du dernier paiement : 05/01/2027",
+                "Établi à Ville-Rêve, le 07/01/2027",
+                "Signature du bailleur ou de son mandataire :",
+                "DÉMONSTRATION - DOCUMENT FICTIF",
+            ],
+        );
     }
     #[test]
     fn partial_receipt_is_not_a_full_rent_receipt() {
@@ -519,26 +670,16 @@ mod tests {
             },
         )
         .unwrap();
-        let content = String::from_utf8_lossy(&pdf).to_ascii_lowercase();
-        for field in [
-            "REÇU DE PAIEMENT PARTIEL",
-            "Ce versement reçu : 200,00 €",
-            "Cumul reçu après ce versement : 600,00 €",
-            "Solde après ce versement : 400,00 €",
-            "En lettres : deux cents euros",
-        ] {
-            let hex = WINDOWS_1252
-                .encode(field)
-                .0
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
-            assert!(
-                content.contains(&hex)
-                    || content.contains(&format!("({})", field.to_ascii_lowercase())),
-                "missing {field}"
-            );
-        }
+        assert_pdf_fields(
+            &pdf,
+            &[
+                "REÇU DE PAIEMENT PARTIEL",
+                "Ce versement reçu : 200,00 €",
+                "Cumul reçu après ce versement : 600,00 €",
+                "Solde après ce versement : 400,00 €",
+                "En lettres : deux cents euros",
+            ],
+        );
         if let Ok(path) = std::env::var("PARTIAL_RECEIPT_TEST_OUT") {
             std::fs::write(path, pdf).unwrap();
         }
@@ -569,27 +710,119 @@ mod tests {
     }
     #[test]
     fn long_fields_are_wrapped_without_truncating_and_real_documents_are_not_demo() {
-        let field = "W".repeat(160);
-        let lines = text_lines(&field, 46_000);
+        let field = "W".repeat(200);
+        let font = Font::new(false).unwrap();
+        let lines = text_lines(&field, &font, 10.5).unwrap();
         assert!(lines.len() > 1);
         assert_eq!(lines.concat(), field);
-        assert!(
-            lines
-                .iter()
-                .all(|line| line.chars().map(glyph_width).sum::<usize>() <= 46_000)
-        );
         let mut r = example();
         r.demo = false;
+        let address = "W".repeat(500);
+        r.landlord = &field;
+        r.tenant = &field;
+        r.landlord_address = &address;
+        r.tenant_postal_address = &address;
+        r.address = &address;
+        let city = "W".repeat(100);
+        r.issued_at = &city;
         let pdf = generate(&r).unwrap();
-        let content = String::from_utf8_lossy(&pdf).to_ascii_lowercase();
-        let watermark = WINDOWS_1252
-            .encode("DÉMONSTRATION - DOCUMENT FICTIF")
-            .0
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        assert!(!content.contains(&watermark));
-        assert!(!content.contains("document fictif"));
+        assert!(!pdf_contains_field(&pdf, "DÉMONSTRATION - DOCUMENT FICTIF"));
+        assert_pdf_fields(
+            &pdf,
+            &[
+                "QUITTANCE DE LOYER",
+                "Signature du bailleur ou de son mandataire :",
+            ],
+        );
+        if let Ok(path) = std::env::var("LONG_RECEIPT_TEST_OUT") {
+            std::fs::write(path, pdf).unwrap();
+        }
+        let partial = generate_partial(
+            &r,
+            PartialSettlement {
+                payment_cents: 20_000,
+                paid_to_date_cents: 60_000,
+            },
+        )
+        .unwrap();
+        assert_pdf_fields(
+            &partial,
+            &[
+                "REÇU DE PAIEMENT PARTIEL",
+                "Signature du bailleur ou de son mandataire :",
+            ],
+        );
+        if let Ok(path) = std::env::var("LONG_PARTIAL_TEST_OUT") {
+            std::fs::write(path, partial).unwrap();
+        }
+    }
+
+    #[test]
+    fn unicode_identity_is_rendered_without_losing_scalars() {
+        let mut r = example();
+        r.landlord = "Łukasz Żółć";
+        r.tenant = "Nguyễn Văn An et Σοφία Алексей";
+        r.landlord_address = "Dvořák A B A\u{00a0}B";
+        r.issued_at = "Jose\u{0301}";
+        let full = generate(&r).unwrap();
+        let partial = generate_partial(
+            &r,
+            PartialSettlement {
+                payment_cents: 20_000,
+                paid_to_date_cents: 60_000,
+            },
+        )
+        .unwrap();
+        for pdf in [&full, &partial] {
+            assert_pdf_fields(
+                pdf,
+                &[
+                    r.landlord,
+                    r.tenant,
+                    r.landlord_address,
+                    "Établi à José, le 07/01/2027",
+                ],
+            );
+            assert!(pdf.len() < 200_000);
+        }
+        r.issued_at = "José";
+        assert_eq!(generate(&r).unwrap(), full);
+        for (variable, pdf) in [
+            ("UNICODE_RECEIPT_TEST_OUT", full),
+            ("UNICODE_PARTIAL_TEST_OUT", partial),
+        ] {
+            if let Ok(path) = std::env::var(variable) {
+                std::fs::write(path, pdf).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_characters_fail_in_both_document_types() {
+        for text in [
+            "李",
+            "محمد",
+            "A\u{202e}",
+            "A\u{200b}",
+            "a\u{0338}",
+            "A\u{fe0f}",
+            "A\u{000b}B",
+        ] {
+            let mut r = example();
+            r.tenant = text;
+            assert!(generate(&r).is_err(), "{text:?}");
+            assert!(
+                generate_partial(
+                    &r,
+                    PartialSettlement {
+                        payment_cents: 20_000,
+                        paid_to_date_cents: 60_000
+                    }
+                )
+                .is_err(),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

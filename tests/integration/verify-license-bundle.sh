@@ -9,6 +9,10 @@ test "$(wc -l < rust-packages.tsv)" -gt 1
 grep -q '^axum[[:space:]]' rust-packages.tsv
 grep -q '^sqlx[[:space:]]' rust-packages.tsv
 grep -q '^pdf-writer[[:space:]]' rust-packages.tsv
+test -s receipt-fonts/README.md
+test -s receipt-fonts/OFL-NotoSans.txt
+grep -Fq 'SIL OPEN FONT LICENSE' receipt-fonts/OFL-NotoSans.txt
+grep -Fq 'Noto Project Authors' receipt-fonts/OFL-NotoSans.txt
 
 # Check inventory counts, not merely whether a directory has one remaining file.
 tail -n +2 rust-packages.tsv | while IFS="$(printf '\t')" read -r name version _declared _checksum count; do

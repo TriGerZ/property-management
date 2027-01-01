@@ -11,6 +11,10 @@
 !static/style.css
 !static/identity-mark.svg
 !migrations/*.sql
+!fonts/NotoSans-Regular.ttf
+!fonts/NotoSans-Bold.ttf
+!fonts/OFL-NotoSans.txt
+!fonts/README.md
 !scripts/collect-licenses.py
 
 # Keep secrets and common document formats excluded even within source paths.
