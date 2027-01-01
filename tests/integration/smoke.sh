@@ -2315,6 +2315,60 @@ grep -Fq 'Final factual verification' "$tmp/response"
 assert_absent 'Date limite ordinaire' "$tmp/response"
 assert_absent 'Dépôt excessif' "$tmp/response"
 [[ $(sql "SELECT to_jsonb(r) FROM lease_reviews r WHERE lease_id=$correct_lease") == "$correct_facts_before" ]]
+# Even an explicit correction reason cannot turn the manual view into a
+# writable review or replace the independently recorded completed repayment.
+manual_returned_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$correct_lease")
+assert_absent 'Enregistrer le contrôle' "$tmp/response"
+post_review 400 "/leases/$correct_lease/review" "revision=$manual_returned_revision&lease_keys_on=2024-01-31&deposit_correction_reason=Fictional+attempt"
+grep -Fq 'Ce régime nécessite une vérification manuelle. Aucun contrôle ne peut être enregistré.' "$tmp/response"
+grep -Fq 'Montant de restitution déclaré précédemment : 900,00 €' "$tmp/response"
+assert_absent 'Enregistrer le contrôle' "$tmp/response"
+[[ $(sql "SELECT to_jsonb(r) FROM lease_reviews r WHERE lease_id=$correct_lease") == "$correct_facts_before" ]]
+
+# A supported, verified pending deposit becomes manual on reclassification.
+# Directly submitting the manual page's hidden controls must not append an
+# empty review that hides the factual receipt and pending state when returning
+# to the ordinary regime. Ordinary explicit clearing remains permitted.
+post 303 /properties 'id=0&label=Manual+review+fixture&address=Fictional+address&kind=Studio&rooms=1&surface=30&ownership=personal'
+manual_prop=$(sql "SELECT id FROM properties WHERE label='Manual review fixture'")
+manual_terms="property_id=$manual_prop&tenant_name=Fictional+manual+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=5&advance_months=1&deposit=900&rent=900&charges=60&start_on=2024-01-01&end_on=2024-01-31&signed_on=2023-12-01"
+post 303 /leases "id=0&$manual_terms&tracking_mode=start"
+manual_lease=$(sql "SELECT id FROM leases WHERE property_id=$manual_prop")
+manual_edit="id=$manual_lease&$manual_terms&keys_returned_on=2024-01-31"
+post 303 /leases "$manual_edit"
+post_review 303 "/leases/$manual_lease/review" 'revision=0&lease_keys_on=2024-01-31&leaving=yes&same=yes&received=900&deductions=0&deposit_state=pending'
+manual_review=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$manual_lease")
+manual_facts=$(sql "SELECT to_jsonb(r) FROM lease_reviews r WHERE id=$manual_review")
+manual_due=$(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE lease_id=$manual_lease")
+get 200 /
+grep -Fq 'Dépôt à restituer · Manual review fixture' "$tmp/response"
+post 303 /leases "${manual_edit/kind=empty/kind=other}"
+get 200 "/leases/$manual_lease/review"
+grep -Fq 'Vérification manuelle nécessaire' "$tmp/response"
+grep -Fq 'Montant reçu déclaré précédemment : 900,00 €' "$tmp/response"
+assert_absent 'Enregistrer le contrôle' "$tmp/response"
+post_review 400 "/leases/$manual_lease/review" "revision=$manual_review&lease_keys_on=2024-01-31"
+grep -Fq 'Ce régime nécessite une vérification manuelle. Aucun contrôle ne peut être enregistré.' "$tmp/response"
+grep -Fq 'Montant reçu déclaré précédemment : 900,00 €' "$tmp/response"
+assert_absent 'Enregistrer le contrôle' "$tmp/response"
+[[ $(sql "SELECT count(*) FROM lease_reviews WHERE lease_id=$manual_lease") == 1 ]]
+[[ $(sql "SELECT to_jsonb(r) FROM lease_reviews r WHERE id=$manual_review") == "$manual_facts" ]]
+post 303 /leases "$manual_edit"
+get 200 "/leases/$manual_lease/review"
+grep -Fq 'name="received" value="900"' "$tmp/response"
+grep -Fq 'Solde déclaré restant dû' "$tmp/response"
+get 200 /
+grep -Fq 'Dépôt à restituer · Manual review fixture' "$tmp/response"
+[[ $(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE lease_id=$manual_lease") == "$manual_due" ]]
+[[ $(sql "SELECT count(*) FROM payments p JOIN rent_dues d ON d.id=p.due_id WHERE d.lease_id=$manual_lease") == 0 ]]
+post_review 303 "/leases/$manual_lease/review" "revision=$manual_review&lease_keys_on=2024-01-31&leaving=yes&same=&received=&deductions=&deposit_state="
+[[ $(sql "SELECT count(*) FROM lease_reviews WHERE lease_id=$manual_lease") == 2 ]]
+[[ $(sql "SELECT facts->>'received' FROM lease_reviews WHERE lease_id=$manual_lease ORDER BY id DESC LIMIT 1") == '' ]]
+[[ $(sql "SELECT to_jsonb(r) FROM lease_reviews r WHERE id=$manual_review") == "$manual_facts" ]]
+get 200 /
+grep -Fq 'Dépôt à vérifier · Manual review fixture' "$tmp/response"
+assert_absent 'Dépôt à restituer · Manual review fixture' "$tmp/response"
+echo 'Unsupported reviews remain read-only; active deposit evidence survives a return to ordinary review, and explicit clearing remains possible.'
 echo 'Reasoned original deposit corrections preserve before/after evidence and real payment, receipt and deposit declarations.'
 
 # Unicode identifiers are legitimate identity data, not a document-format error.

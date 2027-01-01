@@ -482,6 +482,13 @@ pub async fn save(
             "Conditions du bail modifiées ou entrées en vigueur. Rechargez le contrôle.",
         ));
     }
+    // The manual review has no editable questions. An empty submission from
+    // that read-only page must not replace the active factual review.
+    if regime(&lease.kind, lease.qualifying_share).is_none() {
+        return Err(AppError::Invalid(
+            "Ce régime nécessite une vérification manuelle. Aucun contrôle ne peut être enregistré.",
+        ));
+    }
     let keys_on = lease
         .keys_returned_on
         .map(|day| day.to_string())
