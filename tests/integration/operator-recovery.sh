@@ -59,10 +59,68 @@ if BACKUP_RECIPIENT=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF "${op[@]}" save "$l
   echo 'Unknown GnuPG recipient unexpectedly succeeded.' >&2; exit 1
 fi
 [[ -z "$(ls -A "$BACKUP_DIR")" ]]
+"${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/original"
+cmp "$2" "$sandbox/original"
+grep -Fxq 'inventory_format|2' "$sandbox/original"
+
+# Only enlarge the isolated legacy clone, never the source HTTP/browser fixture.
+# 65 valid 2 MiB PDFs have 130 MiB raw bytes and >256 MiB in JSONB's hex
+# encoding. The old whole-table JSONB array could not represent this archive.
+# Add whitespace before an actual generated PDF's final startxref marker;
+# its original cross-reference offsets, contents and final marker are intact.
+legacy_sql <<'SQL'
+WITH original AS (
+    SELECT due_id,pdf,position(convert_to('startxref','UTF8') IN pdf) AS marker
+    FROM receipts ORDER BY due_id LIMIT 1
+), padded AS (
+    SELECT due_id,substring(pdf FROM 1 FOR marker-1)
+        || convert_to(repeat(' ',2097152-octet_length(pdf)), 'UTF8')
+        || substring(pdf FROM marker) AS pdf
+    FROM original WHERE marker > octet_length(pdf)-64 AND marker > 0
+), events AS (
+    INSERT INTO document_review_events(receipt_due_id,kind,reason,evidence_on,evidence_reference)
+    SELECT due_id,CASE WHEN n%2=1 THEN 'rectification_open' ELSE 'rectification_resolved' END,
+        'Fictional large inventory fixture',
+        CASE WHEN n%2=0 THEN DATE '2024-01-05' END,
+        CASE WHEN n%2=0 THEN 'Fictional archived correction ' || n END
+    FROM padded CROSS JOIN generate_series(1,130) n ORDER BY n
+    RETURNING id,kind
+)
+INSERT INTO document_rectification_pdfs(review_event_id,pdf)
+SELECT id,pdf FROM events CROSS JOIN padded WHERE kind='rectification_resolved';
+SQL
+[[ "$(legacy_sql -c "SELECT count(*) FROM document_rectification_pdfs p JOIN document_review_events e ON e.id=p.review_event_id WHERE e.reason='Fictional large inventory fixture' AND octet_length(pdf)=2097152")" == 65 ]]
+legacy_sql -c "SELECT review_event_id,encode(sha256(pdf),'hex') FROM document_rectification_pdfs ORDER BY review_event_id" > "$sandbox/original-rectification-hashes"
+"${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/before"
+grep -Fxq 'inventory_format|2' "$sandbox/before"
+large_count=$(legacy_sql -c 'SELECT count(*) FROM document_rectification_pdfs')
+grep -Eq "^document_rectification_pdfs\|$large_count\|[0-9a-f]{64}$" "$sandbox/before"
+
+# The inventory must distinguish same-length byte corruption, a metadata-only
+# change and a missing row. Roll each change back in its own session; mutations
+# must not alter other table fingerprints or the subsequent encrypted archive.
+for mutation in \
+  'UPDATE document_rectification_pdfs SET pdf=set_byte(pdf,100,get_byte(pdf,100)#1)' \
+  "UPDATE document_rectification_pdfs SET archived_at=archived_at+interval '1 second'" \
+  'DELETE FROM document_rectification_pdfs'; do
+  {
+    printf 'BEGIN;\n%s WHERE review_event_id=(SELECT max(review_event_id) FROM document_rectification_pdfs);\n' "$mutation"
+    cat ops/postgres/inventory.sql
+    printf 'ROLLBACK;\n'
+  } | legacy_sql > "$sandbox/changed"
+  if cmp -s "$sandbox/before" "$sandbox/changed"; then
+    echo 'Document row mutation escaped inventory verification.' >&2; exit 1
+  fi
+  cmp <(grep -v '^document_rectification_pdfs|' "$sandbox/before") \
+    <(grep -v '^document_rectification_pdfs|' "$sandbox/changed")
+  expected_count=$large_count
+  if [[ "$mutation" == DELETE* ]]; then expected_count=$((large_count-1)); fi
+  grep -Eq "^document_rectification_pdfs\|$expected_count\|[0-9a-f]{64}$" "$sandbox/changed"
+done
+"${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/after-mutations"
+cmp "$sandbox/before" "$sandbox/after-mutations"
 archive=$("${op[@]}" save "$legacy_project" --legacy)
 [[ -s "$archive" && "$archive" == "$BACKUP_DIR/"*.dump.gpg ]]
-"${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/before"
-cmp "$2" "$sandbox/before"
 grep -Eq '^lease_term_history\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^due_snapshot_changes\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^document_review_events\|[1-9][0-9]*\|' "$sandbox/before"
@@ -79,8 +137,11 @@ recovered=$("${op[@]}" restore "$archive")
 stack=(docker compose -p "$recovered" -f compose.yml)
 "${stack[@]}" up -d --wait db
 "${op[@]}" inventory "$recovered" > "$sandbox/after"
-cmp "$2" "$sandbox/after"
+cmp "$sandbox/before" "$sandbox/after"
 target=$("${stack[@]}" ps -q db)
+docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 \
+  -c "SELECT review_event_id,encode(sha256(pdf),'hex') FROM document_rectification_pdfs ORDER BY review_event_id" > "$sandbox/restored-rectification-hashes"
+cmp "$sandbox/original-rectification-hashes" "$sandbox/restored-rectification-hashes"
 docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE due_snapshot_changes RENAME TO missing_due_snapshot_changes'
 if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-amendments" 2>&1; then
   echo 'Missing due amendment inventory table accepted.' >&2; exit 1
@@ -95,12 +156,12 @@ for relation in document_review_events document_rectification_pdfs receipt_reque
   docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "ALTER TABLE missing_$relation RENAME TO $relation"
 done
 "${op[@]}" inventory "$recovered" > "$sandbox/after-document-check"
-cmp "$2" "$sandbox/after-document-check"
+cmp "$sandbox/before" "$sandbox/after-document-check"
 archive2=$("${op[@]}" save "$recovered")
 [[ "$archive" != "$archive2" && -s "$archive2" ]]
 "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/unchanged"
-cmp "$2" "$sandbox/unchanged"
-echo 'Encrypted legacy upgrade and restricted-owner backup passed without changing the source.'
+cmp "$sandbox/before" "$sandbox/unchanged"
+echo 'Encrypted legacy upgrade, large PDF archive integrity and restricted-owner backup passed without changing the source.'
 
 # Reuse a real PDF from the synthetic current fixture to exercise a historical
 # archive without inventing a new receipt during migration.
