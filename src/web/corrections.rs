@@ -373,6 +373,78 @@ mod tests {
     }
 
     #[test]
+    fn refunded_credit_only_offers_further_verified_refund_without_hiding_adjacent_actions() {
+        let mut page = super::super::tests::example_page();
+        page.section = "due".into();
+        page.dues[0].paid = 110_000;
+        let day = page.payments[0].received_on;
+        page.payments[0].amount_cents = 60_000;
+        page.payments[0].receipt_eligible = false;
+        let mut adjacent = page.payments[0].clone();
+        adjacent.payment_id = 8;
+        adjacent.amount_cents = 50_000;
+        adjacent.external_reference = "EXAMPLE-002".into();
+        page.payments.push(adjacent);
+        page.review.refunded_payments = vec![7];
+        page.review.changes.push(Change {
+            payment_id: 7,
+            external_reference: "EXAMPLE-001".into(),
+            previous_amount: 80_000,
+            kind: "refund".into(),
+            reason: "Fictional actual refund".into(),
+            from_due: Some(12),
+            due_id: Some(12),
+            amount_cents: 60_000,
+            received_on: day,
+            changed_on: day.succ_opt().unwrap(),
+            refund_on: day.succ_opt(),
+            refund_cents: Some(20_000),
+        });
+        page.review.targets.push(Target {
+            id: 20,
+            version: "20:42:0:0".into(),
+            label: "Other fictional property".into(),
+            tenant_name: "Other fictional tenant".into(),
+            period_start: day,
+            period_end: day,
+            balance: 100_000,
+        });
+        fn actions(html: &str, id: i64) -> Vec<&str> {
+            html.split(&format!("action=\"/payments/{id}/corrections"))
+                .skip(1)
+                .map(|form| {
+                    form.split_once("</form>")
+                        .unwrap()
+                        .0
+                        .split_once("name=\"kind\" value=\"")
+                        .unwrap()
+                        .1
+                        .split('"')
+                        .next()
+                        .unwrap()
+                })
+                .collect()
+        }
+        let html = askama::Template::render(&page).unwrap();
+        assert_eq!(actions(&html, 7), ["refund"]);
+        assert!(html.contains("Un remboursement est déjà enregistré pour ce versement"));
+        assert_eq!(
+            actions(&html, 8),
+            ["correct", "transfer", "unmatch", "refund", "reverse"]
+        );
+        // Once the remaining allocation settles the due exactly, even the
+        // refunded credit's further-refund form must no longer appear.
+        page.dues[0].paid = page.dues[0].expected;
+        page.payments[1].amount_cents = 34_000;
+        let settled = askama::Template::render(&page).unwrap();
+        assert!(actions(&settled, 7).is_empty());
+        assert_eq!(
+            actions(&settled, 8),
+            ["correct", "transfer", "unmatch", "reverse"]
+        );
+    }
+
+    #[test]
     fn corrections_preserve_bank_dates_and_bound_refunds_to_the_actual_excess() {
         let day = NaiveDate::from_ymd_opt(2024, 4, 9).unwrap();
         let today = day.succ_opt().unwrap();

@@ -869,39 +869,20 @@ async fn save_lease(
     if signing_now
         && let (Some(signed_basis), Some(previous)) = (supplied_basis.as_ref(), existing.as_ref())
     {
-        // Only rent and charges have an effective-date history. Do not
-        // accept a different original regime/frequency through the ordinary
-        // signing form: that requires a separately evidenced correction.
-        if signed_basis.kind != f.kind || signed_basis.advance != terms.advance {
-            return Err(LeaseSaveError::Validation(
-                AppError::Invalid(
-                    "Pour confirmer la signature, le type et la périodicité d’origine du dépôt doivent correspondre aux conditions du contrat signé.",
-                ),
-                LeaseStep::Financial,
-            ));
-        }
-        // A genuine rewrite of an uncontracted initial proposal may use
-        // the new rent. Otherwise verify the rent applicable at the start,
-        // never the latest future rent merely because the amounts match.
-        if !(plan_rewrite && Some(signed_basis.rent) == rent) {
-            let prior_rent = previous.initial_scheduled_rent.or(previous.rent_cents);
-            let already_scheduled = previous.initial_scheduled_rent == Some(signed_basis.rent)
-                && rent == previous.rent_cents;
-            let new_amendment = effective.is_some() && rent != previous.rent_cents;
-            if prior_rent != Some(signed_basis.rent)
-                || (Some(signed_basis.rent) != rent && !(already_scheduled || new_amendment))
-            {
-                return Err(LeaseSaveError::Validation(
-                    AppError::Invalid(
-                        "Confirmez d’abord les conditions initiales du bail signé, puis renseignez séparément leur changement effectif.",
-                    ),
-                    LeaseStep::Financial,
-                ));
-            }
-            // If signature and amendment coexist, retain the previous
-            // initial rent instead of treating the amendment as a draft edit.
-            plan_rewrite = false;
-        }
+        plan_rewrite = at_step(
+            signed_basis.signing_plan_rewrite(
+                &f.kind,
+                terms.advance,
+                compliance::SigningRent {
+                    proposed: rent,
+                    previous: previous.rent_cents,
+                    initial_scheduled: previous.initial_scheduled_rent,
+                    plan_rewrite,
+                    effective: effective.is_some(),
+                },
+            ),
+            LeaseStep::Financial,
+        )?;
     }
     let initial_basis = if f.id == 0
         && !archived
@@ -2333,6 +2314,20 @@ struct PartialCredit {
     receipt_issued: bool,
 }
 
+impl PartialCredit {
+    fn validate_new_receipt(&self, final_issued: bool) -> Result<()> {
+        if final_issued || !self.receipt_eligible {
+            return Err(AppError::Invalid(
+                "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",
+            ));
+        }
+        if self.receipt_refund_prefix {
+            return Err(AppError::Invalid(MANUAL_PARTIAL_RECEIPT));
+        }
+        Ok(())
+    }
+}
+
 pub async fn issue_payment_receipt(
     State(pool): State<PgPool>,
     Path(id): Path<i64>,
@@ -2359,14 +2354,7 @@ pub async fn issue_payment_receipt(
     .await?;
     if !p.receipt_issued {
         issuance.verify(&mut tx, due_id).await?;
-        if final_issued || !p.receipt_eligible {
-            return Err(AppError::Invalid(
-                "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",
-            ));
-        }
-        if p.receipt_refund_prefix {
-            return Err(AppError::Invalid(MANUAL_PARTIAL_RECEIPT));
-        }
+        p.validate_new_receipt(final_issued)?;
         let d = receipt_data(&mut tx, due_id).await?;
         let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
             .fetch_one(&mut *tx)

@@ -62,6 +62,11 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "/payment-receipts/$refund_candidate?version=$refund_version"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/tests.rs",
+          "anchor": "fn new_partial_receipt_server_policy_rejects_refund_prefix_but_accepts_clean_eligible_credit()"
         }
       ]
     },
@@ -90,6 +95,16 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "Original tenant"
+        },
+        {
+          "suite": "unit",
+          "file": "src/receipt.rs",
+          "anchor": "fn rejects_incomplete_identity()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/receipt.rs",
+          "anchor": "fn both_document_types_label_only_the_recorded_charge_mode()"
         }
       ]
     },
@@ -200,6 +215,11 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "le type et la périodicité"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/compliance.rs",
+          "anchor": "fn signing_rejects_later_rent_and_mismatched_regime_or_frequency_as_original_basis()"
         }
       ],
       "application_policy": "Existing unchanged deposits are preserved as declarations. A factual correction of contractual deposit/basis requires an observed lease row version, verified original terms and reason with immutable before/after evidence; particular regimes require documented manual verification. Missing original evidence is not inferred from current rent or regime. ANIL: https://www.anil.org/votre-besoin/gerer-un-bien/bailleur/gestion-de-la-location/"
@@ -360,6 +380,11 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "72 mois"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/compliance.rs",
+          "anchor": "fn historical_lessor_declaration_is_independent_of_current_property_ownership()"
         }
       ]
     },

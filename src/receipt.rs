@@ -704,10 +704,81 @@ mod tests {
 
     #[test]
     fn rejects_incomplete_identity() {
-        let mut r = example();
-        r.landlord_address = "";
-        assert!(generate(&r).is_err());
+        let settlement = || PartialSettlement {
+            payment_cents: 20_000,
+            paid_to_date_cents: 40_000,
+        };
+        assert!(generate(&example()).is_ok());
+        assert!(generate_partial(&example(), settlement()).is_ok());
+        // Every required field is independently missing while all other
+        // document facts and the settlement remain valid.
+        type InvalidateField = fn(&mut Receipt<'static>, &'static str);
+        let fields: [(&str, InvalidateField); 10] = [
+            ("landlord", |r, value| r.landlord = value),
+            ("landlord_address", |r, value| r.landlord_address = value),
+            ("tenant", |r, value| r.tenant = value),
+            ("tenant_postal_address", |r, value| {
+                r.tenant_postal_address = value
+            }),
+            ("address", |r, value| r.address = value),
+            ("period_start", |r, value| r.period_start = value),
+            ("period_end", |r, value| r.period_end = value),
+            ("paid_on", |r, value| r.paid_on = value),
+            ("issued_on", |r, value| r.issued_on = value),
+            ("issued_at", |r, value| r.issued_at = value),
+        ];
+        for (field, invalidate) in fields {
+            for missing in ["", " \t\n"] {
+                let mut r = example();
+                invalidate(&mut r, missing);
+                assert!(
+                    generate(&r).is_err(),
+                    "full receipt accepted missing {field}: {missing:?}"
+                );
+                assert!(
+                    generate_partial(&r, settlement()).is_err(),
+                    "partial receipt accepted missing {field}: {missing:?}"
+                );
+            }
+        }
     }
+
+    #[test]
+    fn both_document_types_label_only_the_recorded_charge_mode() {
+        let labels = [
+            "Provision pour charges : 100,00 €",
+            "Forfait de charges : 100,00 €",
+            "Charges : 100,00 €",
+        ];
+        for (mode, expected) in [
+            ("provisions", labels[0]),
+            ("flat", labels[1]),
+            ("", labels[2]),
+        ] {
+            let mut r = example();
+            r.charge_type = mode;
+            for pdf in [
+                generate(&r).unwrap(),
+                generate_partial(
+                    &r,
+                    PartialSettlement {
+                        payment_cents: 20_000,
+                        paid_to_date_cents: 40_000,
+                    },
+                )
+                .unwrap(),
+            ] {
+                assert_pdf_fields(&pdf, &[expected]);
+                for absent in labels.into_iter().filter(|label| *label != expected) {
+                    assert!(
+                        !pdf_contains_field(&pdf, absent),
+                        "{mode:?} incorrectly printed {absent}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn long_fields_are_wrapped_without_truncating_and_real_documents_are_not_demo() {
         let field = "W".repeat(200);
