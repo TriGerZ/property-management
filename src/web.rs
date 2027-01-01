@@ -69,8 +69,19 @@ pub async fn script() -> impl IntoResponse {
         include_str!("../static/app.js"),
     )
 }
+const STALE_PROFILE: &str = "Les paramètres du bailleur ont changé ou le formulaire n’est plus valide. Les coordonnées enregistrées sont affichées. Vérifiez-les puis refaites vos modifications.";
+const STALE_PROPERTY: &str = "Ce bien a changé ou le formulaire n’est plus valide. Les informations enregistrées sont affichées. Vérifiez-les puis refaites vos modifications.";
+
+fn valid_row_version(version: &str) -> bool {
+    version
+        .parse::<u32>()
+        .is_ok_and(|value| value > 0 && value.to_string() == version)
+}
+
 #[derive(Default, FromRow, Deserialize)]
 pub struct Profile {
+    #[serde(default)]
+    profile_version: String,
     name: String,
     address: String,
     email: String,
@@ -79,27 +90,55 @@ pub struct Profile {
     receipt_city: String,
 }
 impl Profile {
+    fn observed_version(&self) -> &str {
+        if self.profile_version.is_empty() {
+            "new"
+        } else {
+            &self.profile_version
+        }
+    }
+
     fn receipt_city_missing(&self) -> bool {
         self.receipt_city.trim().is_empty()
     }
 }
 pub async fn settings(State(pool): State<PgPool>, Form(f): Form<Profile>) -> Result<Redirect> {
-    sqlx::query(
+    let name = required(&f.name)?;
+    let address = bounded_text(&f.address, 200)?;
+    let email = bounded_text(&f.email, 254)?;
+    let phone = bounded_text(&f.phone, 200)?;
+    let receipt_city = bounded_text(&f.receipt_city, 100)?;
+    // The singleton unique key serializes initial inserts; a concurrent winner
+    // must not be overwritten. For edits PostgreSQL rechecks the observed xmin
+    // predicate after acquiring the existing row lock.
+    let statement = if f.profile_version == "new" {
         "INSERT INTO landlord(name,address,email,phone,receipt_city) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(singleton) DO UPDATE SET name=$1,address=$2,email=$3,phone=$4,receipt_city=$5",
-    )
-    .bind(required(&f.name)?)
-    .bind(bounded_text(&f.address, 200)?)
-    .bind(bounded_text(&f.email, 254)?)
-    .bind(bounded_text(&f.phone, 200)?)
-    .bind(bounded_text(&f.receipt_city, 100)?)
-    .execute(&pool)
-    .await?;
+         ON CONFLICT(singleton) DO NOTHING"
+    } else if valid_row_version(&f.profile_version) {
+        "UPDATE landlord SET name=$1,address=$2,email=$3,phone=$4,receipt_city=$5 WHERE xmin::text=$6"
+    } else {
+        return Err(AppError::Invalid(STALE_PROFILE));
+    };
+    let query = sqlx::query(statement)
+        .bind(name)
+        .bind(address)
+        .bind(email)
+        .bind(phone)
+        .bind(receipt_city);
+    let query = if f.profile_version == "new" {
+        query
+    } else {
+        query.bind(&f.profile_version)
+    };
+    if query.execute(&pool).await?.rows_affected() != 1 {
+        return Err(AppError::Invalid(STALE_PROFILE));
+    }
     Ok(Redirect::to("/settings?saved"))
 }
 #[derive(Default, FromRow)]
 pub struct Property {
     id: i64,
+    property_version: String,
     label: String,
     address: String,
     kind: String,
@@ -116,6 +155,8 @@ pub struct Property {
 #[derive(Deserialize)]
 pub struct PropertyForm {
     id: i64,
+    #[serde(default)]
+    property_version: String,
     label: String,
     address: String,
     kind: String,
@@ -166,6 +207,9 @@ pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -
         required(f.landlord_name.as_deref().unwrap_or_default())?;
         required(f.landlord_address.as_deref().unwrap_or_default())?;
     }
+    if f.id > 0 && !valid_row_version(&f.property_version) {
+        return Err(AppError::Invalid(STALE_PROPERTY));
+    }
     // Serialize the duplicate check with property edits/creation. An exact
     // normalized name/address match is a warning, not a uniqueness constraint:
     // separate units may share the same street address and display name.
@@ -176,6 +220,18 @@ pub async fn property(State(pool): State<PgPool>, Form(f): Form<PropertyForm>) -
     sqlx::query("SELECT singleton FROM landlord FOR UPDATE")
         .execute(&mut *tx)
         .await?;
+    if f.id > 0 {
+        let observed = sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM properties WHERE id=$1 FOR UPDATE",
+        )
+        .bind(f.id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::Missing)?;
+        if observed != f.property_version {
+            return Err(AppError::Invalid(STALE_PROPERTY));
+        }
+    }
     let matching_id = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM properties WHERE id<>$1 AND lower(trim(label))=lower($2)
          AND lower(trim(address))=lower($3)
@@ -1631,7 +1687,7 @@ async fn render_impl(
     due_id: Option<i64>,
     mut q: PageQuery,
     lease_draft: Option<(LeaseForm, String, usize)>,
-    form_draft: forms::Draft,
+    mut form_draft: forms::Draft,
 ) -> Result<Html<String>> {
     let rent_return = if section == "due" {
         let context = navigation::RentReturn::from_query(&q);
@@ -1676,7 +1732,7 @@ async fn render_impl(
     }
     .to_owned();
     let page_number = q.page.unwrap_or(1);
-    let profile = sqlx::query_as::<_, Profile>("SELECT * FROM landlord")
+    let profile = sqlx::query_as::<_, Profile>("SELECT *,xmin::text profile_version FROM landlord")
         .fetch_optional(&pool)
         .await?
         .unwrap_or_default();
@@ -1686,7 +1742,7 @@ async fn render_impl(
         vec![]
     } else {
         sqlx::query_as::<_, Property>(
-            concat!("SELECT p.id,p.label,p.address,p.kind,coalesce(p.surface::text,'') surface,
+            concat!("SELECT p.id,p.xmin::text property_version,p.label,p.address,p.kind,coalesce(p.surface::text,'') surface,
              coalesce(p.rooms::text,'') rooms,p.ownership,p.landlord_name,p.landlord_address,p.use_profile,
              active.id IS NOT NULL occupied,coalesce(active.tenant_name,'') tenant_name,
              coalesce(active.rent_cents+active.charges_cents,0)::bigint current_amount
@@ -1708,6 +1764,26 @@ async fn render_impl(
     };
     if id.is_none() && scope.is_some_and(|key| !properties.iter().any(|p| p.id == key)) {
         return Err(AppError::Missing);
+    }
+    // Recovery may load a newer row than the POST observed (including a
+    // validation failure concurrent with an edit). Never attach the fresh
+    // revision to stale editable values.
+    if section == "settings" {
+        form_draft.discard_if_stale(
+            "settings",
+            0,
+            "profile_version",
+            profile.observed_version(),
+            STALE_PROFILE,
+        );
+    } else if section == "edit" {
+        form_draft.discard_if_stale(
+            "property",
+            property.id,
+            "property_version",
+            &property.property_version,
+            STALE_PROPERTY,
+        );
     }
     let property_count = properties.len();
     let vacant = properties.iter().filter(|p| !p.occupied).count();

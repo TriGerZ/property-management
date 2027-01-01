@@ -11,6 +11,7 @@
 <form action="/properties" method="post">
 <input type="hidden" name="confirm_duplicate" value="{{ matching_id }}">
 <input type="hidden" name="id" value="{{ form.id }}">
+{% if form.id>0 %}<input type="hidden" name="property_version" value="{{ form.property_version }}">{% endif %}
 <input type="hidden" name="label" value="{{ form.label }}">
 <input type="hidden" name="address" value="{{ form.address }}">
 <input type="hidden" name="kind" value="{{ form.kind }}">

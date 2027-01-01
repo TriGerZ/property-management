@@ -943,6 +943,40 @@ async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
     }
 }
 
+#[test]
+fn owner_editor_versions_are_canonical_and_rendered() {
+    assert!(valid_row_version("2"));
+    assert!(valid_row_version("4294967295"));
+    for value in ["", "new", "0", "02", "+2", "2x", "4294967296", " 2"] {
+        assert!(!valid_row_version(value));
+    }
+    let mut page = example_page();
+    page.section = "settings".into();
+    page.profile = Profile::default();
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("name=\"profile_version\" value=\"new\"")
+    );
+    page.profile.profile_version = "123".into();
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("name=\"profile_version\" value=\"123\"")
+    );
+    page.section = "edit".into();
+    page.property = Property {
+        id: 8,
+        property_version: "456".into(),
+        ..Property::default()
+    };
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("name=\"property_version\" value=\"456\"")
+    );
+}
+
 #[tokio::test]
 async fn invalid_profile_and_property_landlord_fail_before_database_access() {
     let pool = closed_pool().await;
@@ -952,6 +986,7 @@ async fn invalid_profile_and_property_landlord_fail_before_database_access() {
     ));
     let property_form = || PropertyForm {
         id: 0,
+        property_version: String::new(),
         label: "Example property".into(),
         address: "Example address".into(),
         kind: "Apartment".into(),
@@ -1494,7 +1529,7 @@ async fn real_router_serves_assets_probes_and_rejects_bad_routes_and_forms() {
         ),
         (
             "/settings",
-            "name=Example&address=&email=&phone=",
+            "name=Example&address=&email=&phone=&profile_version=new",
             StatusCode::SERVICE_UNAVAILABLE,
         ),
         (
@@ -1581,7 +1616,7 @@ async fn ledger_routes_report_unavailable_storage_without_acknowledging_writes()
         (
             "/properties",
             Some(
-                "id=1&label=Test&address=Test&kind=Studio&rooms=1&surface=30&ownership=sci&use_profile=false&landlord_name=Test&landlord_address=Test",
+                "id=1&label=Test&address=Test&kind=Studio&rooms=1&surface=30&ownership=sci&use_profile=false&landlord_name=Test&landlord_address=Test&property_version=123",
             ),
         ),
         (
