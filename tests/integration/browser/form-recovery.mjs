@@ -101,6 +101,28 @@ export async function checkFormRecovery(browser, base, checkAccessibility) {
     assert.equal(await payment.locator("[name=external_reference]").inputValue(), reference);
     assert.match(await page.locator("#form-error").textContent(), /existe déjà/);
 
+    // Keep this form open while another tab records a genuine credit. A stale
+    // submit must refocus the error, reset the obsolete inputs, and expose the
+    // fresh balance/version instead of silently resubmitting those old values.
+    const observed = await payment.locator("[name=due_version]").inputValue();
+    const due = await payment.locator("[name=due_id]").inputValue();
+    const concurrent = await page.request.post(new URL("/payments", base).href, {
+      form: { due_id: due, due_version: observed, amount: "1",
+        received_on: enteredDate, external_reference: "CONCURRENT-FICTIVE-CREDIT" },
+      headers: { Origin: base.origin }, maxRedirects: 0,
+    });
+    assert.equal(concurrent.status(), 303);
+    await payment.locator("[name=amount]").fill("12345.67");
+    await payment.locator("[name=external_reference]").fill("STALE-FICTIVE-CREDIT");
+    await reject(payment.getByRole("button", { name: "Confirmer le paiement" }), 400);
+    assert.match(await page.locator("#form-error").textContent(), /L’échéance a changé/);
+    assert.notEqual(await payment.locator("[name=amount]").inputValue(), "12345.67");
+    assert.equal(await payment.locator("[name=external_reference]").inputValue(), "");
+    assert.notEqual(await payment.locator("[name=due_version]").inputValue(), observed);
+    assert.equal(await page.locator(".movement-row").filter({ hasText: "STALE-FICTIVE-CREDIT" }).count(), 0);
+    assert.equal(await page.locator(".movement-row").filter({ hasText: "CONCURRENT-FICTIVE-CREDIT" }).count(), 1);
+    await checkAccessibility(page, "stale payment after another confirmed credit");
+
     const propertyRent = await page.getByRole("link", { name: "Loyers du bien" }).getAttribute("href");
     const locations = propertyRent.replace(/\/rent$/, "/leases");
     await page.goto(new URL(locations, base).href);

@@ -181,11 +181,14 @@ struct Target {
 
 impl Target {
     fn reference(&self) -> String {
-        format!("{}:{}:{}", self.id, self.version, self.balance)
+        format!("{}:{}", self.version, self.balance)
     }
 }
 
-const TARGET_QUERY: &str = "SELECT d.id,d.xmin::text AS version,l.label,l.tenant_name,
+const TARGET_QUERY: &str = concat!(
+    "SELECT d.id,",
+    super::due_amendments::due_version_sql!(),
+    " AS version,l.label,l.tenant_name,
     l.period_start,l.period_end,l.expected-l.paid AS balance,
     d.ownership,d.owner_name,d.owner_address
     FROM rent_dues d JOIN rent_ledger l ON d.id=l.id
@@ -193,7 +196,8 @@ const TARGET_QUERY: &str = "SELECT d.id,d.xmin::text AS version,l.label,l.tenant
         AND trim(coalesce(d.owner_address,''))<>'' AND NOT l.issued
         AND NOT d.reconciliation_required AND l.paid<l.expected
         AND ($1::bigint IS NULL OR d.id=$1)
-    ORDER BY l.period_start DESC,l.id";
+    ORDER BY l.period_start DESC,l.id"
+);
 
 #[derive(FromRow)]
 struct Change {
@@ -503,7 +507,7 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         Target {
             id,
-            version: "123".into(),
+            version: format!("{id}:123:0:0"),
             label: format!("Target-{id}"),
             tenant_name: "Fictitious tenant".into(),
             period_start: day,
@@ -529,7 +533,7 @@ mod tests {
         assert!(unknown.pending());
         assert!(!example_credit(3, None, Some(3), 1000).pending());
         assert!(!example_credit(3, None, None, 0).pending());
-        assert_eq!(correct.reference(), "3:123:10000");
+        assert_eq!(correct.reference(), "3:123:0:0:10000");
         assert_eq!(target_id(&correct.reference()).unwrap(), 3);
         assert!(target_id("invalid").is_err());
         assert!(target_id("0:123:10000").is_err());

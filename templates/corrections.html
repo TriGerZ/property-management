@@ -4,7 +4,7 @@
   <p>Choisissez une action. La référence bancaire reste réservée. Aucune opération bancaire ne sera effectuée. Les versements couverts par un reçu sont protégés.</p>
   {% if review.has_refund(tx.payment_id) %}<p>Un remboursement est déjà enregistré pour ce versement. Une rectification distincte est nécessaire pour modifier les autres données sans effacer le flux bancaire réel.</p>{% endif %}
   {% for action in ["correct","transfer","unmatch","refund","reverse"] %}
-  {% let retained=draft.correction(tx.payment_id, tx.revision, action) %}
+  {% let retained=draft.correction_observed(tx.payment_id, tx.revision, action, review.amendments.version()) %}
   {% if (*action=="refund" || !review.has_refund(tx.payment_id)) && (*action!="refund" || d.balance()<0) && (*action!="transfer" || !review.targets.is_empty()) %}
   <details class="correction-action" name="correction-{{ tx.payment_id }}" {% if retained %}open{% endif %}>
     <summary>{% if *action=="correct" %}Rectifier le montant ou la date{% else if *action=="transfer" %}Réaffecter à une autre échéance{% else if *action=="unmatch" %}Remettre le virement à rapprocher{% else if *action=="refund" %}Enregistrer un remboursement effectué{% else %}Annuler une saisie erronée{% endif %}</summary>
@@ -17,12 +17,14 @@
       <label>Montant corrigé (€)<input name="amount" inputmode="decimal" required value="{{ draft.retained("amount", self.money(tx.amount_cents), retained) }}"></label>
       <label>Date de réception corrigée<input name="received_on" type="date" required value="{{ draft.retained("received_on", tx.received_on, retained) }}" max="{{ today }}"></label>
       {% else if *action=="transfer" %}
+      <input type="hidden" name="source_version" value="{{ review.amendments.version() }}">
       <p>Le versement entier de {{ self.display_money(tx.amount_cents) }} € sera retiré de cette échéance et affecté à la destination. Le solde indiqué est celui d'avant le transfert (négatif = trop-perçu).</p>
       <label>Nouvelle échéance du même bailleur<select name="target" required>
         <option value="">Choisir une échéance</option>
-        {% for t in review.targets %}<option value="{{ t.id }}" {% if draft.retained("target", "", retained)==t.id.to_string() %}selected{% endif %}>{{ t.label }} · {{ t.tenant_name }} · {{ t.period_start.format("%d/%m/%Y") }} – {{ t.period_end.format("%d/%m/%Y") }} · solde {{ self.display_money(t.balance) }} € · n° {{ t.id }}</option>{% endfor %}
+        {% for t in review.targets %}<option value="{{ t.reference() }}" {% if draft.retained("target", "", retained)==t.reference() %}selected{% endif %}>{{ t.label }} · {{ t.tenant_name }} · {{ t.period_start.format("%d/%m/%Y") }} – {{ t.period_end.format("%d/%m/%Y") }} · solde {{ self.display_money(t.balance) }} € · n° {{ t.id }}</option>{% endfor %}
       </select></label>
       {% else if *action=="unmatch" %}
+      <input type="hidden" name="source_version" value="{{ review.amendments.version() }}">
       <p>Le crédit réel de {{ self.display_money(tx.amount_cents) }} € ne sera plus affecté à cette échéance. Il restera dans « Virements à rapprocher », avec sa référence, sa date et son montant inchangés. Aucun remboursement ni annulation bancaire.</p>
       {% else if *action=="refund" %}
       <p>Trop-perçu actuel : {{ self.display_money(-d.balance()) }} €. Le montant remboursé ne peut pas dépasser non plus le versement de {{ self.display_money(tx.amount_cents) }} €. Saisissez une opération bancaire déjà effectuée, pas un remboursement à venir.</p>

@@ -69,9 +69,18 @@ lease_version_data() {
   fi
   printf '%s' "$data"
 }
+payment_version_data() {
+  local route="$1" data="$2" key
+  if [[ "$route" == /payments && "$data" =~ (^|\&)due_id=([0-9]+)($|\&) && "$data" != *due_version=* ]]; then
+    key=${BASH_REMATCH[2]}
+    data+="&due_version=$(due_version "$key")"
+  fi
+  printf '%s' "$data"
+}
 post() {
   local expected="$1" route="$2" data="$3" actual
   data=$(lease_version_data "$route" "$data")
+  data=$(payment_version_data "$route" "$data")
   actual="$(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$data" "$base$route")"
   if [[ "$actual" != "$expected" ]]; then
     printf 'Expected %s, got %s for %s\n' "$expected" "$actual" "$route" >&2
@@ -89,6 +98,13 @@ get() {
 }
 due_version() {
   sql "SELECT concat(d.id,':',d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) FROM rent_dues d WHERE d.id=$1"
+}
+
+bank_target() {
+  transfer_target "$1"
+}
+transfer_target() {
+  printf '%s:%s' "$(due_version "$1")" "$(sql "SELECT expected-paid FROM rent_ledger WHERE id=$1")"
 }
 
 wait_for_sql() {
@@ -117,6 +133,8 @@ race() {
   local lock="$1" first_route="$2" first_data="$3" second_route="$4" second_data="$5" first_pid second_pid
   first_data=$(lease_version_data "$first_route" "$first_data")
   second_data=$(lease_version_data "$second_route" "$second_data")
+  first_data=$(payment_version_data "$first_route" "$first_data")
+  second_data=$(payment_version_data "$second_route" "$second_data")
   start_lock "$lock"
   request -sS -o "$tmp/race-first-body" -w '%{http_code}' -H "Origin: $base" -d "$first_data" "$base$first_route" >"$tmp/race-first-status" &
   first_pid=$!
@@ -550,7 +568,7 @@ change="/payments/$pid/corrections"
 post 400 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-02-12&retire_unpaid=true"
 [[ $(sql "SELECT count(*) FROM rent_ledger WHERE id=$dst") == 1 ]]
 post 400 "$change" "due_id=$src&revision=0&kind=refund&amount=41&refund_on=2025-01-02&reason=Excess"
-move="due_id=$src&revision=0&kind=transfer&target=$dst&reason=Wrong+month"
+move="due_id=$src&revision=0&kind=transfer&source_version=$(due_version "$src")&target=$(transfer_target "$dst")&reason=Wrong+month"
 race "SELECT id FROM rent_dues WHERE id=$src FOR UPDATE" "$change" "$move" "$change" "$move"
 expect_race_pair '303,400'
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$src") == 0 ]]
@@ -566,10 +584,10 @@ post 303 "$change" "due_id=$dst&revision=$revision&kind=refund&amount=40&refund_
 get 200 "/rent/$dst"
 grep -Fq "Date réelle du remboursement : 02/01/2025" "$tmp/response"
 refunded_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$pid")
-post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=unmatch&reason=Would+detach+refund"
+post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=unmatch&source_version=$(due_version "$dst")&reason=Would+detach+refund"
 post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=reverse&reason=Would+erase+refund"
 post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=correct&amount=0.01&received_on=2024-02-04&reason=Would+contradict+refund"
-post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=transfer&target=$src&reason=Would+move+refund"
+post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=transfer&source_version=$(due_version "$dst")&target=$(transfer_target "$src")&reason=Would+move+refund"
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$dst") == 100000 ]]
 get 200 "/rent/$dst"
 grep -Fq "Un remboursement est déjà enregistré" "$tmp/response"
@@ -611,7 +629,7 @@ sci=$(sql "SELECT id FROM rent_ledger WHERE property_id=$prop AND period_start='
 personal=$(sql "SELECT id FROM rent_ledger WHERE property_id=$prop AND period_start='2024-04-01'")
 post 303 /payments "due_id=$personal&external_reference=SEPARATE&amount=100&received_on=2024-04-01"
 credit_id=$(sql "SELECT id FROM payments WHERE external_reference='SEPARATE'")
-post 400 "/payments/$credit_id/corrections" "due_id=$personal&revision=0&kind=transfer&target=$sci&reason=Cross-owner"
+post 400 "/payments/$credit_id/corrections" "due_id=$personal&revision=0&kind=transfer&source_version=$(due_version "$personal")&target=$(transfer_target "$sci")&reason=Cross-owner"
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$sci") == 0 ]]
 
 # Simulate an unverified pre-upgrade identity and confirm it exactly once.
@@ -771,7 +789,7 @@ protected_http_operations() {
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/rent/$nov/identity" 'ownership=personal&tenant_name=Example&tenant_address=Test&rental_address=Flat&owner_name=Owner&owner_address=Office'
   grep -Fq 'Décompte initial protégé' "$tmp/response"
-  post 400 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=unmatch&reason=Invalid"
+  post 400 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=unmatch&source_version=$(due_version "$nov")&reason=Invalid"
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=reverse&reason=Invalid"
   grep -Fq 'Décompte initial protégé' "$tmp/response"
@@ -961,7 +979,7 @@ post 303 /payments "due_id=$audit_src&external_reference=AUDIT-REFUND&amount=50&
 audit_move_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-MOVE'")
 audit_refund_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-REFUND'")
 post 303 "/payments/$audit_refund_payment/corrections" "due_id=$audit_src&revision=0&kind=refund&amount=50&refund_on=2024-01-03&reason=Real+refund"
-post 303 "/payments/$audit_move_payment/corrections" "due_id=$audit_src&revision=0&kind=transfer&target=$audit_target&reason=Wrong+due"
+post 303 "/payments/$audit_move_payment/corrections" "due_id=$audit_src&revision=0&kind=transfer&source_version=$(due_version "$audit_src")&target=$(transfer_target "$audit_target")&reason=Wrong+due"
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$audit_src") == 0 ]]
 audit_amend_version=$(due_version "$audit_src")
 post 400 "/rent/$audit_src/amendment" "kind=identity&version=$audit_amend_version&reason=Protected+history&ownership=sci&tenant_name=Archive+audit&tenant_address=Audit+history+address&rental_address=Audit+history+address&owner_name=New+profile&owner_address=Changed+address"
@@ -1216,9 +1234,6 @@ bank_jan=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property AND 
 bank_feb=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property AND period_start='2024-02-01'")
 bank_mar=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property AND period_start='2024-03-01'")
 bank_apr=$(sql "SELECT id FROM rent_ledger WHERE property_id=$bank_property AND period_start='2024-04-01'")
-bank_target() {
-  sql "SELECT d.id || ':' || d.xmin::text || ':' || (l.expected-l.paid)::text FROM rent_dues d JOIN rent_ledger l ON d.id=l.id WHERE d.id=$1"
-}
 post 409 /payments "due_id=$bank_jan&external_reference=BANK-PENDING&amount=90&received_on=2024-01-05"
 # An unknown owner can remain pending or be verified explicitly; no inference
 # from the credit amount or current profile. Correct the bank evidence first.
@@ -1255,7 +1270,7 @@ fi
 post 400 "/receipts/$bank_matched_due?version=$bank_old_issue_version" ''
 [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$bank_matched_due") == 0 ]]
 post 303 "/receipts/$bank_matched_due" ''
-post 400 "/payments/$bank_id/corrections" "due_id=$bank_matched_due&revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_id")&kind=unmatch&reason=Issued"
+post 400 "/payments/$bank_id/corrections" "due_id=$bank_matched_due&revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_id")&kind=unmatch&source_version=$(due_version "$bank_matched_due")&reason=Issued"
 request -fsS "$base/receipts/$bank_matched_due" -o "$tmp/bank-original.pdf"
 post 303 /bank-credits 'external_reference=BANK-POST-RECEIPT&amount=50&received_on=2024-01-08&bank_source=Fictional+statement'
 bank_after=$(sql "SELECT id FROM payments WHERE external_reference='BANK-POST-RECEIPT'")
@@ -1285,7 +1300,7 @@ post 400 "/rent/$bank_mar/amendment" "kind=identity&version=$bank_amend_version&
 post 303 /payments "due_id=$bank_apr&external_reference=BANK-PARTIAL&amount=10&received_on=2024-04-05"
 bank_partial=$(sql "SELECT id FROM payments WHERE external_reference='BANK-PARTIAL'")
 post 303 "/payment-receipts/$bank_partial" ''
-post 400 "/payments/$bank_partial/corrections" "due_id=$bank_apr&revision=0&kind=unmatch&reason=Issued+partial"
+post 400 "/payments/$bank_partial/corrections" "due_id=$bank_apr&revision=0&kind=unmatch&source_version=$(due_version "$bank_apr")&reason=Issued+partial"
 post 303 /bank-credits 'external_reference=BANK-BACKDATED&amount=20&received_on=2024-04-01&bank_source=Fictional+statement'
 bank_back=$(sql "SELECT id FROM payments WHERE external_reference='BANK-BACKDATED'")
 post 400 "/bank-credits/$bank_back" "revision=0&kind=allocate&target=$(bank_target "$bank_apr")&confirm_owner=yes&reason=Protected+prefix"
@@ -1307,6 +1322,11 @@ bank_refundable=$(sql "SELECT id FROM payments WHERE external_reference='BANK-RE
 bank_stale_target=$(bank_target "$bank_apr")
 post 303 /payments "due_id=$bank_apr&external_reference=BANK-BALANCE-CHANGED&amount=1&received_on=2024-04-06"
 post 400 "/bank-credits/$bank_refundable" "revision=0&kind=allocate&target=$bank_stale_target&confirm_owner=yes&reason=Stale+balance"
+# Same-balance chronology corrections also invalidate a standalone match.
+bank_stale_target=$(bank_target "$bank_apr")
+bank_balance_credit=$(sql "SELECT id FROM payments WHERE external_reference='BANK-BALANCE-CHANGED'")
+post 303 "/payments/$bank_balance_credit/corrections" "due_id=$bank_apr&revision=0&kind=correct&amount=1&received_on=2024-04-07&reason=Verified+date"
+post 400 "/bank-credits/$bank_refundable" "revision=0&kind=allocate&target=$bank_stale_target&confirm_owner=yes&reason=Stale+chronology"
 post 303 "/bank-credits/$bank_refundable" "revision=0&kind=allocate&target=$(bank_target "$bank_apr")&confirm_owner=yes&reason=Verified+statement"
 post 303 /payments "due_id=$bank_apr&external_reference=BANK-OVERPAID&amount=100&received_on=2024-04-07"
 bank_refund_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_refundable")
@@ -1332,7 +1352,7 @@ post 303 /bank-credits 'external_reference=BANK-AUDIT&amount=20&received_on=2024
 bank_archive_payment=$(sql "SELECT id FROM payments WHERE external_reference='BANK-AUDIT'")
 post 303 "/bank-credits/$bank_archive_payment" "revision=0&kind=allocate&target=$(bank_target "$bank_archive_due")&confirm_owner=yes&reason=Verified+statement"
 bank_archive_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_archive_payment")
-post 303 "/payments/$bank_archive_payment/corrections" "due_id=$bank_archive_due&revision=$bank_archive_revision&kind=transfer&target=$bank_mar&reason=Wrong+due"
+post 303 "/payments/$bank_archive_payment/corrections" "due_id=$bank_archive_due&revision=$bank_archive_revision&kind=transfer&source_version=$(due_version "$bank_archive_due")&target=$(transfer_target "$bank_mar")&reason=Wrong+due"
 bank_archive_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_archive_payment")
 post 303 "/payments/$bank_archive_payment/corrections" "due_id=$bank_mar&revision=$bank_archive_revision&kind=reverse&reason=Erroneous+credit"
 [[ $(sql "SELECT original_ownership IS NULL AND verified_ownership='personal' AND verified_owner_name='Fictional bank owner' AND last_kind='reverse' FROM bank_credit_states WHERE id=$bank_archive_payment") == t ]]
@@ -1350,7 +1370,7 @@ grep -Fq 'Annulation de saisie' "$tmp/response"
 get 200 /bank-credits
 grep -Fq 'BANK-POST-RECEIPT' "$tmp/response"
 # Whichever entry point wins the unique reference, only one original credit is stored.
-request -sS -o "$tmp/bank-direct-race-body" -w '%{http_code}' -H "Origin: $base" -d "due_id=$bank_sci&external_reference=BANK-CROSS-RACE&amount=10&received_on=2024-01-05" "$base/payments" > "$tmp/bank-direct-race-status" &
+request -sS -o "$tmp/bank-direct-race-body" -w '%{http_code}' -H "Origin: $base" -d "due_id=$bank_sci&external_reference=BANK-CROSS-RACE&amount=10&received_on=2024-01-05&due_version=$(due_version "$bank_sci")" "$base/payments" > "$tmp/bank-direct-race-status" &
 bank_direct_pid=$!
 request -sS -o "$tmp/bank-unmatched-race-body" -w '%{http_code}' -H "Origin: $base" -d 'external_reference=BANK-CROSS-RACE&amount=10&received_on=2024-01-05&bank_source=Fictional' "$base/bank-credits" > "$tmp/bank-unmatched-race-status" &
 bank_unmatched_pid=$!
@@ -1383,10 +1403,10 @@ post 303 "/payments/$released/corrections" "due_id=$release_apr&revision=0&kind=
 release_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$released")
 get 200 "/rent/$release_apr"
 grep -Fq 'Remettre le virement à rapprocher' "$tmp/response"
-post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=0&kind=unmatch&reason=Stale"
-post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&amount=5&reason=Invalid"
-post 303 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&reason=Wrong+period"
-post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&reason=Replay"
+post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=0&kind=unmatch&source_version=$(due_version "$release_apr")&reason=Stale"
+post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&source_version=$(due_version "$release_apr")&amount=5&reason=Invalid"
+post 303 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&source_version=$(due_version "$release_apr")&reason=Wrong+period"
+post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&source_version=$(due_version "$release_apr")&reason=Replay"
 [[ $(sql "SELECT due_id=$release_apr AND amount_cents=3500 AND received_on='2024-02-02' FROM payments WHERE id=$released") == t ]]
 [[ $(sql "SELECT due_id IS NULL AND amount_cents=4000 AND received_on='2024-02-03' AND original_source IS NULL AND bank_source IS NULL AND verified_ownership IS NULL FROM bank_credit_states WHERE id=$released") == t ]]
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$release_apr") == 0 ]]
@@ -1408,7 +1428,7 @@ post 303 "/bank-credits/$released" "revision=$release_revision&kind=allocate&tar
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='RELEASE-DIRECT'") == 1 ]]
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$release_jan") == 4000 ]]
 release_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$released")
-post 303 "/payments/$released/corrections" "due_id=$release_jan&revision=$release_revision&kind=unmatch&reason=Recheck+period"
+post 303 "/payments/$released/corrections" "due_id=$release_jan&revision=$release_revision&kind=unmatch&source_version=$(due_version "$release_jan")&reason=Recheck+period"
 [[ $(sql "SELECT due_id IS NULL AND verified_ownership='personal' AND original_source IS NULL AND amount_cents=4000 FROM bank_credit_states WHERE id=$released") == t ]]
 # Retire the now-unpaid original April due, preserving its full credit history.
 post 200 /leases "id=$release_lease&$release_terms&end_on=2024-03-31"
@@ -1419,7 +1439,7 @@ get 200 "/leases/$release_lease/financial-history"
 grep -Fq 'RELEASE-DIRECT' "$tmp/response"
 grep -Fq 'Remis à rapprocher' "$tmp/response"
 [[ $(sql "SELECT count(*) FROM rent_ledger WHERE id=$release_apr") == 0 ]]
-post 404 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&reason=Retired"
+post 404 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&source_version=$(due_version "$release_apr")&reason=Retired"
 
 # A standalone credit can match, release and match again repeatedly. Its
 # independently verified receiving owner cannot be overwritten by later edits.
@@ -1427,7 +1447,7 @@ post 303 /bank-credits 'external_reference=RELEASE-STANDALONE&amount=60&received
 standalone=$(sql "SELECT id FROM payments WHERE external_reference='RELEASE-STANDALONE'")
 post 303 "/bank-credits/$standalone" "revision=0&kind=allocate&target=$(bank_target "$release_feb")&confirm_owner=yes&reason=Verified"
 standalone_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$standalone")
-release_form="due_id=$release_feb&revision=$standalone_revision&kind=unmatch&reason=Wrong+period"
+release_form="due_id=$release_feb&revision=$standalone_revision&kind=unmatch&source_version=$(due_version "$release_feb")&reason=Wrong+period"
 race "SELECT id FROM rent_dues WHERE id=$release_feb FOR UPDATE" "/payments/$standalone/corrections" "$release_form" "/payments/$standalone/corrections" "$release_form"
 expect_race_pair 303,400
 [[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$standalone AND kind='unmatch'") == 1 ]]
@@ -1436,7 +1456,7 @@ post 400 "/bank-credits/$standalone" "revision=$standalone_revision&kind=correct
 post 400 "/bank-credits/$standalone" "revision=$standalone_revision&kind=allocate&target=$(bank_target "$bank_sci")&confirm_owner=yes&reason=Different+owner"
 post 303 "/bank-credits/$standalone" "revision=$standalone_revision&kind=allocate&target=$(bank_target "$release_mar")&confirm_owner=yes&reason=Corrected"
 standalone_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$standalone")
-post 303 "/payments/$standalone/corrections" "due_id=$release_mar&revision=$standalone_revision&kind=unmatch&reason=Recheck"
+post 303 "/payments/$standalone/corrections" "due_id=$release_mar&revision=$standalone_revision&kind=unmatch&source_version=$(due_version "$release_mar")&reason=Recheck"
 standalone_revision=$(sql "SELECT revision FROM bank_credit_states WHERE id=$standalone")
 post 303 "/bank-credits/$standalone" "revision=$standalone_revision&kind=allocate&target=$(bank_target "$release_feb")&confirm_owner=yes&reason=Verified+again"
 [[ $(sql "SELECT count(*) FROM bank_credit_states WHERE id=$standalone AND due_id=$release_feb AND amount_cents=6000 AND received_on='2024-02-01' AND verified_ownership='personal' AND verified_owner_name='Fictional bank owner' AND original_ownership IS NULL") == 1 ]]
@@ -1600,3 +1620,92 @@ assert_absent 'method="post"' "$tmp/response"
 held_revision=$(document_revision "/documents/recu/$nov_payment/correction" || true)
 post 400 "/documents/recu/$nov_payment/correction" "revision=$held_revision&kind=rectification_open&reason=Blocked"
 echo 'Handover corrections, external rectification declarations, immutable PDF and protected periods passed.'
+
+# A payment must attest the due and credit history actually displayed by its form.
+# Stale forms cannot assign money to a corrected owner or reuse an earlier balance.
+post 303 /properties 'id=0&label=Stale+financial+fixture&address=4+rue+Fictive&kind=Studio&rooms=1&surface=30&ownership=personal'
+stale_prop=$(sql "SELECT id FROM properties WHERE label='Stale financial fixture'")
+post 303 /leases "id=0&property_id=$stale_prop&tenant_name=Stale+fixture+tenant&tenant_email=&kind=empty&start_on=2024-01-01&end_on=2024-04-30&tracking_mode=start&rent=100&charges=20&charge_type=provisions&due_day=5&deposit=0"
+stale_lease=$(sql "SELECT id FROM leases WHERE property_id=$stale_prop")
+stale_jan=$(sql "SELECT id FROM rent_dues WHERE lease_id=$stale_lease AND period_start='2024-01-01'")
+stale_feb=$(sql "SELECT id FROM rent_dues WHERE lease_id=$stale_lease AND period_start='2024-02-01'")
+stale_mar=$(sql "SELECT id FROM rent_dues WHERE lease_id=$stale_lease AND period_start='2024-03-01'")
+stale_apr=$(sql "SELECT id FROM rent_dues WHERE lease_id=$stale_lease AND period_start='2024-04-01'")
+stale_parties='ownership=personal&tenant_name=Stale+tenant&tenant_address=Fictitious+address&rental_address=Fictitious+address&owner_name=Fictitious+owner&owner_address=Fictitious+owner+address'
+for due in "$stale_jan" "$stale_feb" "$stale_mar" "$stale_apr"; do
+  post 303 "/rent/$due/identity" "$stale_parties"
+done
+stale_version=$(due_version "$stale_jan")
+get 200 "/rent/$stale_jan"
+grep -Fq "name=\"due_version\" value=\"$stale_version\"" "$tmp/response"
+stale_credit="due_id=$stale_jan&external_reference=STALE-FINANCIAL-1&amount=120&received_on=2024-01-05"
+# Bypass the test convenience helper: a missing version is never authorized.
+[[ $(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$stale_credit" "$base/payments") == 400 ]]
+post 400 /payments "$stale_credit&due_version="
+post 303 "/rent/$stale_jan/amendment" "kind=terms&version=$stale_version&rent=125&charges=25&charge_type=provisions&due_on=2024-01-05&reason=Revised"
+post 400 /payments "$stale_credit&due_version=$stale_version"
+grep -Fq "L’échéance a changé." "$tmp/response"
+assert_absent 'value="STALE-FINANCIAL-1"' "$tmp/response"
+grep -Fq 'name="amount" required inputmode="decimal" value="150,00"' "$tmp/response"
+stale_version=$(due_version "$stale_jan")
+post 303 "/rent/$stale_jan/amendment" "kind=identity&version=$stale_version&reason=Verified+identity&${stale_parties/Stale+tenant/Corrected+tenant}"
+post 400 /payments "$stale_credit&due_version=$stale_version"
+[[ $(sql "SELECT count(*) FROM payments WHERE due_id=$stale_jan") == 0 ]]
+stale_version=$(due_version "$stale_jan")
+post 303 /payments "$stale_credit&due_version=$stale_version"
+# Same reference remains a duplicate, even if its old token is no longer current.
+post 409 /payments "$stale_credit&due_version=$stale_version"
+post 400 /payments "${stale_credit/STALE-FINANCIAL-1/STALE-FINANCIAL-2}&due_version=$stale_version"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$stale_jan") == 12000 ]]
+post 303 /payments "${stale_credit/STALE-FINANCIAL-1/STALE-FINANCIAL-2}"
+# A fresh confirmed real overpayment remains representable.
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$stale_jan") == 24000 ]]
+
+# Concurrent distinct references from the same observation: only one entry fits
+# that snapshot; the other operator must recheck the new balance.
+stale_feb_version=$(due_version "$stale_feb")
+race "SELECT id FROM rent_dues WHERE id=$stale_feb FOR UPDATE" /payments "due_id=$stale_feb&external_reference=STALE-RACE-1&amount=40&received_on=2024-02-05&due_version=$stale_feb_version" /payments "due_id=$stale_feb&external_reference=STALE-RACE-2&amount=40&received_on=2024-02-05&due_version=$stale_feb_version"
+expect_race_pair 303,400
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$stale_feb") == 4000 ]]
+
+# Reallocation checks both observed dues, including same-balance revisions on
+# the target, and forces a fresh selection after a stale target rejection.
+stale_move_payment=$(sql "SELECT id FROM payments WHERE external_reference='STALE-FINANCIAL-1'")
+stale_move_path="/payments/$stale_move_payment/corrections"
+stale_source=$(due_version "$stale_jan")
+stale_target=$(transfer_target "$stale_mar")
+get 200 "/rent/$stale_jan"
+grep -Fq "name=\"source_version\" value=\"$stale_source\"" "$tmp/response"
+grep -Fq "value=\"$stale_target\"" "$tmp/response"
+move_form="due_id=$stale_jan&revision=0&kind=transfer&source_version=$stale_source&target=$stale_target&reason=Verified+move"
+post 400 "$stale_move_path" "due_id=$stale_jan&revision=0&kind=transfer&target=$stale_target&reason=Missing+source+version"
+post 400 "$stale_move_path" "due_id=$stale_jan&revision=0&kind=transfer&source_version=$stale_source&target=$stale_mar&reason=Unversioned+target"
+post 303 "/rent/$stale_mar/amendment" "kind=identity&version=$(due_version "$stale_mar")&reason=Tenant+correction&${stale_parties/Stale+tenant/Target+tenant}"
+post 400 "$stale_move_path" "$move_form"
+grep -Fq "L’échéance de destination a changé." "$tmp/response"
+assert_absent "value=\"$stale_target\"" "$tmp/response"
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$stale_move_payment") == 0 ]]
+
+post 303 /payments "due_id=$stale_mar&external_reference=STALE-TARGET-CREDIT&amount=10&received_on=2024-03-05"
+stale_other_payment=$(sql "SELECT id FROM payments WHERE external_reference='STALE-TARGET-CREDIT'")
+stale_target=$(transfer_target "$stale_mar")
+move_form="due_id=$stale_jan&revision=0&kind=transfer&source_version=$stale_source&target=$stale_target&reason=Verified+move"
+post 303 "/payments/$stale_other_payment/corrections" "due_id=$stale_mar&revision=0&kind=correct&amount=10&received_on=2024-03-06&reason=Corrected+date"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$stale_mar") == 1000 ]]
+post 400 "$stale_move_path" "$move_form"
+assert_absent "value=\"$stale_target\"" "$tmp/response"
+
+# A source-side change, even without modifying the transferred payment itself,
+# also invalidates the rendered reconciliation form.
+stale_target=$(transfer_target "$stale_mar")
+move_form="due_id=$stale_jan&revision=0&kind=transfer&source_version=$stale_source&target=$stale_target&reason=Verified+move"
+post 303 "/rent/$stale_jan/amendment" "kind=identity&version=$stale_source&reason=Typo&${stale_parties/Stale+tenant/Source+tenant}"
+post 400 "$stale_move_path" "$move_form"
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$stale_move_payment") == 0 ]]
+post 400 "$stale_move_path" "due_id=$stale_jan&revision=0&kind=unmatch&source_version=$stale_source&reason=Stale+release"
+post 303 "$stale_move_path" "due_id=$stale_jan&revision=0&kind=transfer&source_version=$(due_version "$stale_jan")&target=$(transfer_target "$stale_mar")&reason=Verified+move"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$stale_jan") == 12000 ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$stale_mar") == 13000 ]]
+[[ $(sql "SELECT due_id FROM payments WHERE id=$stale_move_payment") == "$stale_jan" ]]
+[[ $(sql "SELECT due_id FROM allocated_payments WHERE id=$stale_move_payment") == "$stale_mar" ]]
+echo 'Observed payment and reallocation snapshots reject stale submits, preserve duplicate handling and support fresh real overpayments.'
