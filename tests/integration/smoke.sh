@@ -103,6 +103,13 @@ post_request() {
   local expected="$1" due="$2" data="$3"
   post "$expected" "/rent/$due/request" "$data&request_revision=$(request_revision "$due")"
 }
+partial_delivery_revision() {
+  sql "SELECT concat(ledger.payment_id,':',ledger.due_id,':',coalesce(delivery.xmin::text,'-'),':',ledger.final_receipt_issued::text) FROM payment_receipt_ledger ledger LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE ledger.payment_id=$1"
+}
+post_partial_delivery() {
+  local expected="$1" payment="$2" data="$3"
+  post "$expected" "/payment-receipts/$payment/delivery" "$data&delivery_revision=$(partial_delivery_revision "$payment")"
+}
 due_version() {
   sql "SELECT concat(d.id,':',d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) FROM rent_dues d WHERE d.id=$1"
 }
@@ -279,10 +286,30 @@ get 200 '/?month=2020-01'
 grep -q 'Reçu à remettre' "$tmp/response"
 today=$(sql 'SELECT current_date')
 partial_delivery="delivered_on=$today&channel=email&signed=yes"
-post 400 /payment-receipts/1/delivery "$partial_delivery&consent=no"
-post 400 /payment-receipts/1/delivery "${partial_delivery/signed=yes/signed=}&consent=yes"
-post 303 /payment-receipts/1/delivery "$partial_delivery&consent=yes"
+# Missing, wrong, and obsolete observations cannot record a declaration.
 post 400 /payment-receipts/1/delivery "$partial_delivery&consent=yes"
+post_partial_delivery 400 1 "$partial_delivery&consent=no"
+post_partial_delivery 400 1 "${partial_delivery/signed=yes/signed=}&consent=yes"
+partial_initial=$(partial_delivery_revision 1)
+get 200 /rent/1
+grep -Fq 'name="delivery_revision" value="'"$partial_initial"'"' "$tmp/response"
+post_partial_delivery 303 1 'consent=no&delivered_on=&channel='
+[[ $(partial_delivery_revision 1) != "$partial_initial" ]]
+post 400 /payment-receipts/1/delivery "delivery_revision=$partial_initial&consent=yes&delivered_on=&channel="
+post_partial_delivery 303 1 'consent=yes&delivered_on=&channel='
+partial_old_consent=$(partial_delivery_revision 1)
+post_partial_delivery 303 1 'consent=no&delivered_on=&channel='
+post 400 /payment-receipts/1/delivery "delivery_revision=$partial_old_consent&consent=yes&delivered_on=&channel="
+post 400 /payment-receipts/1/delivery "delivery_revision=$partial_old_consent&$partial_delivery&consent=yes"
+grep -Fq 'Le suivi de la remise du reçu a changé.' "$tmp/response"
+[[ $(sql "SELECT NOT email_agreed AND delivered_on IS NULL FROM payment_receipt_deliveries WHERE payment_id=1") == t ]]
+# Even returning to the earlier consent value (ABA) cannot revive the old form.
+post_partial_delivery 303 1 'consent=yes&delivered_on=&channel='
+post 400 /payment-receipts/1/delivery "delivery_revision=$partial_old_consent&$partial_delivery&consent=yes"
+partial_fresh=$(partial_delivery_revision 1)
+race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /payment-receipts/1/delivery "delivery_revision=$partial_fresh&$partial_delivery&consent=yes" /payment-receipts/1/delivery "delivery_revision=$partial_fresh&$partial_delivery&consent=yes"
+expect_race_pair '303,400'
+post_partial_delivery 400 1 "$partial_delivery&consent=yes"
 [[ $(sql "SELECT count(*) FROM payment_receipt_deliveries WHERE payment_id=1 AND signed_confirmed AND channel='email' AND email_agreed") == 1 ]]
 get 200 '/?month=2020-01'
 if grep -q 'Reçu à remettre' "$tmp/response"; then
@@ -610,6 +637,7 @@ post 303 /payments "due_id=$src&external_reference=FIX-003&amount=500&received_o
 part=$(sql "SELECT id FROM payments WHERE external_reference='FIX-003'")
 post 303 "/payments/$part/corrections" "due_id=$src&revision=0&kind=correct&amount=600&received_on=2024-02-04&reason=Bank+statement"
 post 303 "/payment-receipts/$part" ''
+part_pre_final=$(partial_delivery_revision "$part")
 [[ $(sql "SELECT paid_at_issue FROM payment_receipts WHERE payment_id=$part") == 60000 ]]
 post 400 /payments "due_id=$src&external_reference=FIX-BACKDATED&amount=400&received_on=2024-02-03"
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='FIX-BACKDATED'") == 0 ]]
@@ -649,9 +677,24 @@ post 303 "/rent/$personal/identity" "$identity"
 post 400 "/rent/$personal/identity" "$identity"
 post 303 "/payment-receipts/$credit_id" ''
 [[ $(sql "SELECT tenant_name_at_issue FROM payment_receipts WHERE payment_id=$credit_id") == 'Historical tenant' ]]
+# An imported partial PDF may have no tracking row. First declaration creates
+# one and invalidates the historical no-row observation even if no consent is recorded.
+sql "DELETE FROM payment_receipt_deliveries WHERE payment_id=$credit_id"
+legacy_partial_revision=$(partial_delivery_revision "$credit_id")
+[[ "$legacy_partial_revision" == *:-:false ]]
+get 200 "/rent/$personal"
+grep -Fq 'name="delivery_revision" value="'"$legacy_partial_revision"'"' "$tmp/response"
+legacy_partial_data="delivery_revision=$legacy_partial_revision&consent=no&delivered_on=&channel="
+race "SELECT id FROM rent_dues WHERE id=$personal FOR UPDATE" "/payment-receipts/$credit_id/delivery" "$legacy_partial_data" "/payment-receipts/$credit_id/delivery" "$legacy_partial_data"
+expect_race_pair '303,400'
+post 400 "/payment-receipts/$credit_id/delivery" "delivery_revision=$legacy_partial_revision&$partial_delivery&consent=yes"
+[[ $(sql "SELECT NOT email_agreed AND delivered_on IS NULL FROM payment_receipt_deliveries WHERE payment_id=$credit_id") == t ]]
 
 # An issued period is immutable even when a lease closure is requested.
-post 303 "/payment-receipts/$part/delivery" "consent=no&delivered_on=$today&channel=paper&signed=yes"
+# An earlier tab may not attest a handover after final issuance changed the action.
+post 400 "/payment-receipts/$part/delivery" "delivery_revision=$part_pre_final&consent=no&delivered_on=$today&channel=paper&signed=yes"
+grep -Fq 'Le suivi de la remise du reçu a changé.' "$tmp/response"
+post_partial_delivery 303 "$part" "consent=no&delivered_on=$today&channel=paper&signed=yes"
 get 200 "/receipts/$src"
 cp "$tmp/response" "$tmp/pre-exit.pdf"
 post 400 /leases "id=$lid&$terms&start_on=2024-01-01&end_on=2024-02-15"
@@ -1522,6 +1565,10 @@ partial_review=/documents/recu/1/correction
 partial_revision=$(document_revision "$partial_review")
 post 303 "$partial_review" "revision=$partial_revision&kind=delivery&reason=Erreur+historique&consent=no&channel=&delivered_on=&signed="
 [[ $(sql "SELECT count(*) FROM document_review_events WHERE payment_receipt_id=1 AND old_delivered_on IS NOT NULL AND new_delivered_on IS NULL") == 1 ]]
+# Even an observed current token cannot bypass the reasoned correction workflow.
+post_partial_delivery 400 1 "$partial_delivery&consent=yes"
+grep -Fq 'Consultez la correction du document' "$tmp/response"
+[[ $(sql "SELECT NOT email_agreed AND delivered_on IS NULL FROM payment_receipt_deliveries WHERE payment_id=1") == t ]]
 get 200 '/?month=2020-01'
 assert_absent 'Reçu à remettre · Appartement test' "$tmp/response"
 request -fsS "$base/payment-receipts/1" -o "$tmp/original-partial-after-correction.pdf"

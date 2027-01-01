@@ -296,10 +296,39 @@ pub(super) async fn request_changes(
     .await?)
 }
 
+// Read the token with the visible declaration on every page and again under
+// the due lock. A legacy archive without a tracking row is not a blank row.
+// A final quittance also changes which handover actions are available.
+macro_rules! partial_delivery_revision_sql {
+    () => {
+        "concat(ledger.payment_id,':',ledger.due_id,':',coalesce(delivery.xmin::text,'-'),':',ledger.final_receipt_issued::text)"
+    };
+}
+pub(super) use partial_delivery_revision_sql;
+
+#[derive(Deserialize)]
+pub struct PartialDelivery {
+    #[serde(default)]
+    delivery_revision: String,
+    #[serde(flatten)]
+    handover: Handover,
+}
+
+impl PartialDelivery {
+    fn verify(&self, revision: &str) -> Result<()> {
+        if self.delivery_revision != revision || revision.is_empty() {
+            return Err(AppError::Invalid(
+                "Le suivi de la remise du reçu a changé. Vérifiez les informations actuelles avant de recommencer.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub async fn partial_delivery(
     State(pool): State<PgPool>,
     Path(id): Path<i64>,
-    Form(f): Form<Handover>,
+    Form(f): Form<PartialDelivery>,
 ) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
     let due_id: i64 = sqlx::query_scalar("SELECT due_id FROM allocated_payments WHERE id=$1")
@@ -311,10 +340,22 @@ pub async fn partial_delivery(
     super::document_review::guard_standard(&mut tx, true, id).await?;
     // Recheck the archive against the locked due: an unissued or reallocated
     // payment cannot acquire a delivery record for the wrong document.
-    let (today, issued_on): (NaiveDate, NaiveDate) = sqlx::query_as(
-        "SELECT current_date,r.issued_on FROM payment_receipts r JOIN allocated_payments p ON p.id=r.payment_id WHERE r.payment_id=$1 AND p.due_id=$2",
-    ).bind(id).bind(due_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Invalid("Générez le reçu avant de renseigner sa remise."))?;
-    let d = f.validate(today, Some(issued_on), None)?;
+    let (today, issued_on, revision): (NaiveDate, NaiveDate, String) = sqlx::query_as(concat!(
+        "SELECT current_date,r.issued_on,",
+        partial_delivery_revision_sql!(),
+        " FROM payment_receipt_ledger ledger JOIN payment_receipts r USING(payment_id)
+         LEFT JOIN payment_receipt_deliveries delivery USING(payment_id)
+         WHERE ledger.payment_id=$1 AND ledger.due_id=$2"
+    ))
+    .bind(id)
+    .bind(due_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::Invalid(
+        "Générez le reçu avant de renseigner sa remise.",
+    ))?;
+    f.verify(&revision)?;
+    let d = f.handover.validate(today, Some(issued_on), None)?;
     if final_issued && d.delivered.is_none() {
         return Err(AppError::Invalid(
             "Ce reçu a été remplacé par la quittance. Renseignez uniquement une remise réellement effectuée.",
@@ -386,6 +427,31 @@ mod tests {
         state.delivery_tracked = false;
         f.requested_on = today.to_string();
         assert!(f.validate(&state).is_err());
+    }
+
+    #[test]
+    fn partial_delivery_rejects_missing_or_stale_observation() {
+        let mut f = PartialDelivery {
+            delivery_revision: "7:12:-:false".into(),
+            handover: Handover {
+                requested_on: String::new(),
+                consent: "yes".into(),
+                delivered_on: String::new(),
+                channel: String::new(),
+                signed: None,
+            },
+        };
+        assert!(f.verify("7:12:-:false").is_ok());
+        assert!(f.verify("7:12:8:false").is_err()); // First tracking row.
+        assert!(f.verify("8:12:-:false").is_err()); // Another receipt.
+        assert!(f.verify("7:13:-:false").is_err()); // Another due.
+        assert!(f.verify("7:12:-:true").is_err()); // Final receipt issued.
+        f.delivery_revision = "7:12:8:false".into();
+        assert!(f.verify("7:12:8:false").is_ok());
+        assert!(f.verify("7:12:9:false").is_err()); // Another declaration, even equal facts.
+        f.delivery_revision.clear();
+        assert!(f.verify("7:12:8:false").is_err());
+        assert!(f.verify("").is_err());
     }
 
     #[test]

@@ -173,6 +173,42 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   assert.equal(await partialDelivery.locator('[name="channel"]').inputValue(), "email");
   assert.equal(await partialDelivery.locator('[name="delivered_on"]').inputValue(), partialDate);
   assert.equal(await partialDelivery.locator('[name="signed"]').inputValue(), "yes");
+  // A fresh tab withdraws an erroneous email-consent declaration while the
+  // first tab still has a signed email handover ready to submit.
+  await partialDelivery.locator('[name="channel"]').selectOption("");
+  await partialDelivery.locator('[name="delivered_on"]').fill("");
+  await partialDelivery.locator('[name="signed"]').selectOption("");
+  await partialDelivery.locator('[name="consent"]').selectOption("yes");
+  await partialDelivery.getByRole("button", { name: "Enregistrer le suivi du reçu" }).click();
+  const staleRevision = await partialDelivery.locator('[name="delivery_revision"]').inputValue();
+  assert.equal(await partialDelivery.locator('[name="consent"]').inputValue(), "yes");
+  await partialDelivery.locator('[name="channel"]').selectOption("email");
+  await partialDelivery.locator('[name="delivered_on"]').fill(partialDate);
+  await partialDelivery.locator('[name="signed"]').selectOption("yes");
+  const otherTab = await page.context().newPage();
+  try {
+    await otherTab.goto(page.url());
+    const otherDelivery = otherTab.locator("details[id^=payment-delivery-]");
+    assert.equal(await otherDelivery.locator('[name="delivery_revision"]').inputValue(), staleRevision);
+    await otherDelivery.locator('[name="consent"]').selectOption("no");
+    const saved = otherTab.waitForResponse(response => response.request().method() === "POST");
+    await otherDelivery.getByRole("button", { name: "Enregistrer le suivi du reçu" }).click();
+    assert.equal((await saved).status(), 303);
+    assert.notEqual(await otherDelivery.locator('[name="delivery_revision"]').inputValue(), staleRevision);
+  } finally {
+    await otherTab.close();
+  }
+  const staleDelivery = page.waitForResponse(response => response.request().method() === "POST");
+  await partialDelivery.getByRole("button", { name: "Enregistrer le suivi du reçu" }).click();
+  assert.equal((await staleDelivery).status(), 400);
+  await page.locator("#form-error").getByText(/Le suivi de la remise du reçu a changé/).waitFor();
+  assert.notEqual(await partialDelivery.locator('[name="delivery_revision"]').inputValue(), staleRevision);
+  assert.equal(await partialDelivery.locator('[name="consent"]').inputValue(), "no");
+  assert.equal(await partialDelivery.locator('[name="channel"]').inputValue(), "");
+  assert.equal(await partialDelivery.locator('[name="delivered_on"]').inputValue(), "");
+  assert.equal(await partialDelivery.locator('[name="signed"]').inputValue(), "");
+  await checkReflow(page, "stale partial receipt handover recovery");
+  await checkAccessibility(page, "320px stale partial receipt handover recovery");
   await partialDelivery.locator('[name="channel"]').selectOption("paper");
   await partialDelivery.locator('[name="delivered_on"]').fill(partialDate);
   await partialDelivery.locator('[name="signed"]').selectOption("yes");
