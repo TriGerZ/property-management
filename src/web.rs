@@ -1195,6 +1195,37 @@ struct Lease {
     tracking_start_on: String,
     tracking_date_editable: bool,
 }
+// A refund is an outgoing event; the current allocation projection cannot
+// attest to the amount originally received or the cumulative balance on that
+// earlier day. Find the first refunded credit in each explicitly associated
+// due in one grouped scan, including fully refunded zero and undated legacy
+// refund revisions. Before dated refunds were introduced, the application
+// allowed a subsequent date correction or transfer. Include that same credit's
+// currently recorded association/date too, without discarding its historical
+// refund evidence or treating unrelated credits as refunded. payment_state
+// retains zero allocations; the tuple order matches payment_receipt_ledger.
+macro_rules! partial_refund_history_sql {
+    () => {
+        "payment_receipt_ledger ledger LEFT JOIN (
+          SELECT DISTINCT ON (associated.due_id) associated.due_id AS refunded_due,
+                 associated.credit_date,c.payment_id AS credit_id
+          FROM payment_changes c JOIN payment_state state ON state.id=c.payment_id
+          CROSS JOIN LATERAL (VALUES (c.due_id,c.received_on),(c.from_due,c.received_on),
+              (state.due_id,state.received_on)) associated(due_id,credit_date)
+          WHERE c.kind='refund' AND associated.due_id IS NOT NULL
+          ORDER BY associated.due_id,associated.credit_date,c.payment_id
+        ) refund_history ON refund_history.refunded_due=ledger.due_id"
+    };
+}
+
+macro_rules! partial_refund_prefix_sql {
+    () => {
+        "coalesce((refund_history.credit_date,refund_history.credit_id)<=(ledger.received_on,ledger.payment_id),false) AS receipt_refund_prefix"
+    };
+}
+
+const MANUAL_PARTIAL_RECEIPT: &str = "Un remboursement est enregistré sur ce versement ou un versement antérieur de cette échéance. Le décompte affiche les affectations actuelles, pas le cumul historique à la date du versement. Établissez et transmettez le reçu manuellement à partir des justificatifs, hors application.";
+
 #[derive(Clone, FromRow)]
 struct Payment {
     payment_id: i64,
@@ -1207,6 +1238,7 @@ struct Payment {
     external_reference: String,
     amount_cents: i64,
     receipt_eligible: bool,
+    receipt_refund_prefix: bool,
     receipt_issued: bool,
     final_receipt_issued: bool,
     reconciliation_required: bool,
@@ -1217,6 +1249,18 @@ struct Payment {
     channel: String,
 }
 impl Payment {
+    fn needs_manual_receipt(&self) -> bool {
+        self.receipt_refund_prefix
+            && self.receipt_eligible
+            && !self.receipt_issued
+            && !self.final_receipt_issued
+            && !self.reconciliation_required
+    }
+
+    fn manual_receipt_note(&self) -> &'static str {
+        MANUAL_PARTIAL_RECEIPT
+    }
+
     fn needs_delivery(&self) -> bool {
         !self.reconciliation_required
             && self.receipt_issued
@@ -1769,10 +1813,10 @@ async fn render_impl(
             return Err(AppError::Missing);
         }
         sqlx::query_as::<_, Payment>(
-            concat!("SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,",
+            concat!("SELECT ledger.*,", partial_refund_prefix_sql!(), ",delivery.payment_id IS NOT NULL AS delivery_tracked,",
              delivery::partial_delivery_revision_sql!(), " AS delivery_revision,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
-             coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
+             coalesce(delivery.channel,'') channel FROM ", partial_refund_history_sql!(), "
              LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE due_id=$1 ORDER BY received_on,ledger.payment_id"),
         )
         .bind(key)
@@ -1783,7 +1827,7 @@ async fn render_impl(
     };
     let mut partial_receipts = if section == "documents" {
         sqlx::query_as::<_, Payment>(
-            concat!("SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,",
+            concat!("SELECT ledger.*,false AS receipt_refund_prefix,delivery.payment_id IS NOT NULL AS delivery_tracked,",
              delivery::partial_delivery_revision_sql!(), " AS delivery_revision,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
              coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
@@ -1798,10 +1842,10 @@ async fn render_impl(
     };
     let mut partial_receipt_tasks = if section.is_empty() {
         sqlx::query_as::<_, Payment>(
-            concat!("SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,",
+            concat!("SELECT ledger.*,", partial_refund_prefix_sql!(), ",delivery.payment_id IS NOT NULL AS delivery_tracked,",
              delivery::partial_delivery_revision_sql!(), " AS delivery_revision,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
-             coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
+             coalesce(delivery.channel,'') channel FROM ", partial_refund_history_sql!(), "
              LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE NOT ledger.reconciliation_required AND NOT final_receipt_issued AND (
              (receipt_eligible AND NOT receipt_issued) OR
              (receipt_issued AND delivery.payment_id IS NOT NULL AND delivery.delivered_on IS NULL)) ORDER BY received_on,ledger.payment_id"),
@@ -2209,6 +2253,7 @@ struct PartialCredit {
     amount_cents: i64,
     paid_to_date: i64,
     receipt_eligible: bool,
+    receipt_refund_prefix: bool,
     receipt_issued: bool,
 }
 
@@ -2225,10 +2270,13 @@ pub async fn issue_payment_receipt(
         .ok_or(AppError::Missing)?;
     // Serialize with both payment entry and final rent receipt issuance.
     let final_issued = lock_due(&mut tx, due_id).await?;
-    let p = sqlx::query_as::<_, PartialCredit>(
-        "SELECT received_on,amount_cents,paid_to_date,receipt_eligible,receipt_issued
-         FROM payment_receipt_ledger WHERE payment_id=$1 AND due_id=$2",
-    )
+    let p = sqlx::query_as::<_, PartialCredit>(concat!(
+        "SELECT received_on,amount_cents,paid_to_date,receipt_eligible,receipt_issued,",
+        partial_refund_prefix_sql!(),
+        " FROM ",
+        partial_refund_history_sql!(),
+        " WHERE payment_id=$1 AND ledger.due_id=$2"
+    ))
     .bind(id)
     .bind(due_id)
     .fetch_one(&mut *tx)
@@ -2239,6 +2287,9 @@ pub async fn issue_payment_receipt(
             return Err(AppError::Invalid(
                 "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",
             ));
+        }
+        if p.receipt_refund_prefix {
+            return Err(AppError::Invalid(MANUAL_PARTIAL_RECEIPT));
         }
         let d = receipt_data(&mut tx, due_id).await?;
         let today: NaiveDate = sqlx::query_scalar("SELECT current_date")

@@ -994,6 +994,60 @@ async function exerciseTrackingDateChoice(browser) {
   }
 }
 
+async function exerciseRefundedReceiptPrefix(browser) {
+  const property = await createProperty("Remboursement fictif navigateur");
+  const setup = await browser.newContext();
+  let due;
+  try {
+    const page = await setup.newPage();
+    const post = async (path, form) => {
+      const response = await page.request.post(new URL(path, base).href, { form, headers: { Origin: base.origin }, maxRedirects: 0 });
+      assert.equal(response.status(), 303, path);
+    };
+    await post("/leases", { id: "0", property_id: property, tenant_name: "Locataire fictif remboursement", tenant_email: "", kind: "empty",
+      start_on: "2024-01-01", end_on: "2024-01-31", tracking_mode: "start", rent: "900", charges: "100", due_day: "5", charge_type: "provisions", deposit: "900" });
+    await page.goto(new URL(`/properties/${property}/rent?month=2024-01`, base).href);
+    due = (await page.locator(".rent-table tbody tr").first().getAttribute("id")).replace("due-", "");
+    await post(`/rent/${due}/identity`, { ownership: "personal", tenant_name: "Locataire fictif remboursement", tenant_address: "Adresse fictive",
+      rental_address: "Adresse fictive", owner_name: "Bailleur fictif", owner_address: "Adresse fictive" });
+    for (const [reference, day] of [["REFUND-BROWSER-A", "2024-01-02"], ["REFUND-BROWSER-B", "2024-01-03"]]) {
+      await page.goto(new URL(`/rent/${due}`, base).href);
+      await post("/payments", { due_id: due, due_version: await page.locator('#payment-form [name="due_version"]').inputValue(), amount: "600", received_on: day, external_reference: reference });
+    }
+    await page.goto(new URL(`/rent/${due}`, base).href);
+    const credit = page.locator(".movement-row").filter({ hasText: "REFUND-BROWSER-A" });
+    const payment = (await credit.getAttribute("id")).replace("payment-", "");
+    await post(`/payments/${payment}/corrections`, { due_id: due, revision: "0", kind: "refund", amount: "200", refund_on: "2024-01-04", reason: "Remboursement fictif" });
+  } finally { await setup.close(); }
+  for (const width of [320, 390, 1280]) {
+    const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: width < 760, hasTouch: width < 760, deviceScaleFactor: 1 });
+    try {
+      const page = await context.newPage();
+      await page.goto(new URL("/?month=2024-02", base).href);
+      const task = page.locator(".tasks .task-row").filter({ hasText: "Reçu à établir manuellement · Remboursement fictif navigateur" });
+      assert.equal(await task.count(), 1, "The known action must remain visible for any selected month");
+      if (!await task.isVisible()) await page.locator(".tasks details.task-overflow summary").click();
+      await task.waitFor({ state: "visible" });
+      assert.match(await task.textContent(), /remboursement dans l’historique/);
+      assert.doesNotMatch(await task.textContent(), /€ reçus/);
+      await checkAccessibility(page, `${width}px manual refund receipt task`);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+      const action = task.getByRole("link", { name: "Vérifier le versement" });
+      const hit = await action.boundingBox();
+      assert(hit && hit.height >= 44 && hit.width >= 44);
+      await action.click();
+      const credit = page.locator(".movement-row").filter({ hasText: "REFUND-BROWSER-A" });
+      await credit.getByText("Reçu à établir manuellement", { exact: true }).waitFor();
+      assert.match(await credit.textContent(), /affectations actuelles, pas le cumul historique/);
+      assert.equal(await credit.getByRole("button", { name: "Générer le reçu" }).count(), 0);
+      await page.getByRole("button", { name: "Générer la quittance" }).waitFor();
+      await checkAccessibility(page, `${width}px manual refund receipt detail`);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+      console.log(`Manual refunded receipt prefix passed: ${width}px`);
+    } finally { await context.close(); }
+  }
+}
+
 async function exerciseWebKitSmoke() {
   const safariEngine = await webkit.launch();
   try {
@@ -1039,6 +1093,7 @@ try {
   await exerciseDepositBasis(browser);
   await exerciseEffectiveLeaseTerms(browser);
   await exerciseTrackingDateChoice(browser);
+  await exerciseRefundedReceiptPrefix(browser);
 } finally {
   await browser.close();
 }

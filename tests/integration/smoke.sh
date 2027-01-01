@@ -2808,3 +2808,166 @@ post 303 /leases "$tracking_edit&start_on=$tracking_next"
 [[ $(sql "SELECT start_on||'|'||tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_next|$tracking_later" ]]
 [[ $(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE lease_id=$tracking_lease") == "$tracking_retired" ]]
 echo 'Explicit future tracking date alignment, retained cutoff, leap-month projection and stale/concurrent evidence guards passed.'
+
+# A current net allocation is not the amount received on its original bank
+# date after an outgoing refund. New partial documents in that chronological
+# prefix must remain actionable, but never attest invented historical totals.
+refund_fixture() {
+  local label="$1" prop lease
+  post 303 /properties "id=0&label=$label&address=Fictional+address&kind=Studio&rooms=1&surface=30&ownership=personal"
+  prop=$(sql "SELECT id FROM properties WHERE label=replace('$label','+',' ')")
+  post 303 /leases "id=0&property_id=$prop&tenant_name=Fictional+refund+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=5&rent=900&charges=100&deposit=900&start_on=2024-01-01&end_on=2024-01-31&tracking_mode=start"
+  lease=$(sql "SELECT id FROM leases WHERE property_id=$prop")
+  refund_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$lease")
+  post 303 "/rent/$refund_due/identity" 'ownership=personal&tenant_name=Fictional+refund+tenant&tenant_address=Fictional+address&rental_address=Fictional+address&owner_name=Fictional+landlord&owner_address=Fictional+address'
+}
+refund_credit() {
+  local reference="$1" amount="$2" day="$3"
+  post 303 /payments "due_id=$refund_due&external_reference=$reference&amount=$amount&received_on=$day"
+  refund_credit_id=$(sql "SELECT id FROM payments WHERE external_reference='$reference'")
+}
+refund_fixture Refund+prefix+fixture
+refund_credit REFUND-PREFIX-A 600 2024-01-02
+refund_candidate=$refund_credit_id
+refund_credit REFUND-PREFIX-B 600 2024-01-03
+refund_stale_version=$(due_version "$refund_due")
+# Queue a real refund first, followed by a receipt form observing the old
+# state. The same due lock must serialize both operations.
+start_lock "SELECT id FROM rent_dues WHERE id=$refund_due FOR UPDATE"
+request -sS -o "$tmp/refund-prefix-refund" -w '%{http_code}' -H "Origin: $base" -d "due_id=$refund_due&revision=0&kind=refund&amount=200&refund_on=2024-01-04&reason=Fictional+actual+refund" "$base/payments/$refund_candidate/corrections" >"$tmp/refund-prefix-refund-status" &
+refund_pid=$!
+wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+request -sS -o "$tmp/refund-prefix-stale" -w '%{http_code}' -H "Origin: $base" -d '' "$base/payment-receipts/$refund_candidate?version=$refund_stale_version" >"$tmp/refund-prefix-stale-status" &
+refund_issue_pid=$!
+wait_for_sql 2 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+release_lock
+wait "$refund_pid"
+wait "$refund_issue_pid"
+[[ $(cat "$tmp/refund-prefix-refund-status") == 303 ]]
+[[ $(cat "$tmp/refund-prefix-stale-status") == 400 ]]
+grep -Fq "Les données de l’échéance ont changé" "$tmp/refund-prefix-stale"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$refund_due") == 100000 ]]
+[[ $(sql "SELECT amount_cents FROM allocated_payments WHERE id=$refund_candidate") == 40000 ]]
+[[ $(sql "SELECT amount_cents FROM payments WHERE id=$refund_candidate") == 60000 ]]
+refund_before=$(sql "SELECT to_jsonb(c) FROM payment_changes c WHERE payment_id=$refund_candidate ORDER BY id")
+refund_version=$(due_version "$refund_due")
+post 400 "/payment-receipts/$refund_candidate?version=$refund_version" ''
+grep -Fq 'Un remboursement est enregistré sur ce versement ou un versement antérieur' "$tmp/response"
+grep -Fq 'Reçu à établir manuellement' "$tmp/response"
+assert_absent "action=\"/payment-receipts/$refund_candidate?version=" "$tmp/response"
+# An unversioned direct POST cannot bypass the actual refund guard.
+post 400 "/payment-receipts/$refund_candidate" ''
+[[ $(sql "SELECT to_jsonb(c) FROM payment_changes c WHERE payment_id=$refund_candidate ORDER BY id") == "$refund_before" ]]
+[[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$refund_candidate") == 0 ]]
+[[ $(sql "SELECT count(*) FROM payment_receipt_deliveries WHERE payment_id=$refund_candidate") == 0 ]]
+get 404 "/payment-receipts/$refund_candidate"
+get 200 "/rent/$refund_due"
+grep -Fq 'Reçu à établir manuellement' "$tmp/response"
+grep -Fq 'Le décompte affiche les affectations actuelles' "$tmp/response"
+assert_absent "action=\"/payment-receipts/$refund_candidate?version=" "$tmp/response"
+get 200 '/?month=2026-12'
+grep -Fq 'Reçu à établir manuellement · Refund prefix fixture' "$tmp/response"
+grep -Fq "href=\"/rent/$refund_due#payment-$refund_candidate\"" "$tmp/response"
+assert_absent 'Reçu à générer · Refund prefix fixture' "$tmp/response"
+# Exact final rent receipt remains available after actual reconciliation.
+post 303 "/receipts/$refund_due?version=$refund_version" ''
+get 200 "/receipts/$refund_due"
+cp "$tmp/response" "$tmp/refund-prefix-final.pdf"
+post 303 "/receipts/$refund_due" ''
+get 200 "/receipts/$refund_due"
+cmp "$tmp/refund-prefix-final.pdf" "$tmp/response"
+get 200 '/?month=2026-12'
+assert_absent 'Reçu à établir manuellement · Refund prefix fixture' "$tmp/response"
+
+# A refund on a later credit of the same date must not block an earlier
+# chronological candidate; payment ID breaks ties in receipt history.
+refund_fixture Refund+later+fixture
+refund_credit REFUND-LATER-A 400 2024-01-02
+refund_earlier=$refund_credit_id
+refund_credit REFUND-LATER-B 800 2024-01-02
+refund_later=$refund_credit_id
+post 303 "/payments/$refund_later/corrections" "due_id=$refund_due&revision=0&kind=refund&amount=200&refund_on=2024-01-04&reason=Fictional+later+refund"
+post 303 "/payment-receipts/$refund_earlier?version=$(due_version "$refund_due")" ''
+get 200 "/payment-receipts/$refund_earlier"
+cp "$tmp/response" "$tmp/refund-earlier.pdf"
+post_partial_delivery 303 "$refund_earlier" "consent=no&delivered_on=$(sql 'SELECT current_date')&channel=paper&signed=yes"
+post 303 "/receipts/$refund_due?version=$(due_version "$refund_due")" ''
+post 303 "/payment-receipts/$refund_earlier" ''
+get 200 "/payment-receipts/$refund_earlier"
+cmp "$tmp/refund-earlier.pdf" "$tmp/response"
+
+# Fully refunded zero allocations disappear from the positive allocation
+# projection, but their append-only refund still precedes this candidate.
+refund_fixture Refund+zero+fixture
+refund_credit REFUND-ZERO-A 200 2024-01-02
+refund_zero=$refund_credit_id
+refund_credit REFUND-ZERO-B 300 2024-01-03
+refund_after_zero=$refund_credit_id
+refund_credit REFUND-ZERO-C 1000 2024-01-04
+post 303 "/payments/$refund_zero/corrections" "due_id=$refund_due&revision=0&kind=refund&amount=200&refund_on=2024-01-05&reason=Fictional+full+refund"
+[[ $(sql "SELECT count(*) FROM allocated_payments WHERE id=$refund_zero") == 0 ]]
+[[ $(sql "SELECT amount_cents FROM payment_changes WHERE payment_id=$refund_zero AND kind='refund'") == 0 ]]
+post 400 "/payment-receipts/$refund_after_zero?version=$(due_version "$refund_due")" ''
+grep -Fq 'Reçu à établir manuellement' "$tmp/response"
+assert_absent "action=\"/payment-receipts/$refund_after_zero?version=" "$tmp/response"
+[[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$refund_after_zero") == 0 ]]
+
+# A faithful legacy undated refund may precede an already archived PDF.
+# Retain the old bytes/retry/handover, while refusing new false documents.
+refund_fixture Refund+legacy+fixture
+refund_credit REFUND-LEGACY-A 300 2024-01-02
+refund_archived=$refund_credit_id
+post 303 "/payment-receipts/$refund_archived?version=$(due_version "$refund_due")" ''
+get 200 "/payment-receipts/$refund_archived"
+cp "$tmp/response" "$tmp/refund-legacy-archive.pdf"
+refund_credit REFUND-LEGACY-B 200 2024-01-03
+refund_legacy_candidate=$refund_credit_id
+refund_credit REFUND-LEGACY-C 700 2024-01-04
+sql "INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason) VALUES($refund_archived,$refund_due,$refund_due,10000,'2024-01-02','refund','Fictional legacy undated refund')"
+[[ $(sql "SELECT refund_on IS NULL AND refund_cents IS NULL FROM payment_changes WHERE payment_id=$refund_archived AND kind='refund'") == t ]]
+post 400 "/payment-receipts/$refund_legacy_candidate?version=$(due_version "$refund_due")" ''
+grep -Fq 'Reçu à établir manuellement' "$tmp/response"
+post 303 "/payment-receipts/$refund_archived" ''
+get 200 "/payment-receipts/$refund_archived"
+cmp "$tmp/refund-legacy-archive.pdf" "$tmp/response"
+post_partial_delivery 303 "$refund_archived" "consent=no&delivered_on=$(sql 'SELECT current_date')&channel=paper&signed=yes"
+[[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$refund_legacy_candidate") == 0 ]]
+
+# Before dated refunds, the application allowed an undated refund followed
+# by an ordinary correction or transfer (schema 7). Populate that legacy-
+# valid append-only history; today's correction endpoints forbid these edits.
+refund_fixture Refund+legacy+source
+refund_source=$refund_due
+refund_credit REFUND-LEGACY-MOVED-A 600 2024-01-04
+refund_moved=$refund_credit_id
+refund_credit REFUND-LEGACY-SOURCE-B 600 2024-01-05
+refund_source_candidate=$refund_credit_id
+sql "INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason) VALUES($refund_moved,$refund_source,$refund_source,40000,'2024-01-04','refund','Fictional legacy refund'),($refund_moved,$refund_source,$refund_source,40000,'2024-01-02','correct','Fictional legacy date correction')"
+# The current date precedes the refund-event credit date, but the same
+# refunded credit itself must still fail closed.
+post 400 "/payment-receipts/$refund_moved?version=$(due_version "$refund_source")" ''
+grep -Fq 'Reçu à établir manuellement' "$tmp/response"
+refund_fixture Refund+legacy+destination
+refund_destination=$refund_due
+refund_credit REFUND-LEGACY-DEST-EARLY 100 2024-01-01
+refund_dest_earlier=$refund_credit_id
+refund_credit REFUND-LEGACY-DEST-LATE 100 2024-01-03
+refund_dest_later=$refund_credit_id
+sql "INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason) VALUES($refund_moved,$refund_source,$refund_destination,40000,'2024-01-02','transfer','Fictional legacy transfer')"
+[[ $(sql "SELECT due_id||'|'||received_on FROM payment_state WHERE id=$refund_moved") == "$refund_destination|2024-01-02" ]]
+post 400 "/payment-receipts/$refund_moved?version=$(due_version "$refund_destination")" ''
+grep -Fq 'Reçu à établir manuellement' "$tmp/response"
+post 400 "/payment-receipts/$refund_dest_later?version=$(due_version "$refund_destination")" ''
+# Historical explicit refund association remains relevant to the old due.
+post 400 "/payment-receipts/$refund_source_candidate?version=$(due_version "$refund_source")" ''
+# A distinct earlier credit in the destination has an unaffected prefix.
+post 303 "/payment-receipts/$refund_dest_earlier?version=$(due_version "$refund_destination")" ''
+get 200 "/payment-receipts/$refund_dest_earlier"
+[[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id IN ($refund_moved,$refund_dest_later,$refund_source_candidate)") == 0 ]]
+
+# A refund on any other due is irrelevant to a clean chronological prefix.
+refund_fixture Refund+unrelated+fixture
+refund_credit REFUND-UNRELATED-A 300 2024-01-03
+post 303 "/payment-receipts/$refund_credit_id?version=$(due_version "$refund_due")" ''
+get 200 "/payment-receipts/$refund_credit_id"
+echo 'Refunded chronological prefixes require a manual partial receipt; earlier and unrelated credits, immutable archives, handovers and exact final receipts passed.'
