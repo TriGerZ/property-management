@@ -23,7 +23,7 @@ pub(super) struct Change {
     pub(super) previous_amount: i64,
     pub(super) kind: String,
     pub(super) reason: String,
-    pub(super) from_due: i64,
+    pub(super) from_due: Option<i64>,
     pub(super) due_id: i64,
     pub(super) amount_cents: i64,
     pub(super) received_on: NaiveDate,
@@ -49,6 +49,7 @@ pub(super) struct Review {
     pub(super) changes: Vec<Change>,
     pub(super) targets: Vec<Target>,
     pub(super) refunded_payments: Vec<i64>,
+    pub(super) amendments: super::due_amendments::Amendments,
 }
 impl Review {
     pub(super) fn has_refund(&self, payment: impl std::borrow::Borrow<i64>) -> bool {
@@ -67,14 +68,12 @@ pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
     let Some(id) = id else {
         return Ok(Review::default());
     };
-    let identity: Identity = sqlx::query_as(
-        "SELECT identity_confirmed,tenant_name,tenant_address,rental_address,ownership,
-                coalesce(owner_name,'') owner_name,coalesce(owner_address,'') owner_address
-         FROM rent_dues WHERE id=$1",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await?;
+    let amendments = super::due_amendments::review(pool, id).await?;
+    let identity = amendments
+        .current
+        .as_ref()
+        .ok_or(AppError::Missing)?
+        .identity();
     let (draft, confirmed) = if identity.identity_confirmed {
         (None, Some(identity))
     } else {
@@ -110,6 +109,7 @@ pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
         changes,
         targets,
         refunded_payments,
+        amendments,
     })
 }
 

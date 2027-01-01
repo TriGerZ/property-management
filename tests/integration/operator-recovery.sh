@@ -64,6 +64,7 @@ archive=$("${op[@]}" save "$legacy_project" --legacy)
 "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/before"
 cmp "$2" "$sandbox/before"
 grep -Eq '^lease_term_history\|[1-9][0-9]*\|' "$sandbox/before"
+grep -Eq '^due_snapshot_changes\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^document_review_events\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^document_rectification_pdfs\|[1-9][0-9]*\|' "$sandbox/before"
 head -c 64 "$archive" > "$sandbox/truncated.gpg"
@@ -77,6 +78,22 @@ stack=(docker compose -p "$recovered" -f compose.yml)
 "${stack[@]}" up -d --wait db
 "${op[@]}" inventory "$recovered" > "$sandbox/after"
 cmp "$2" "$sandbox/after"
+target=$("${stack[@]}" ps -q db)
+docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE due_snapshot_changes RENAME TO missing_due_snapshot_changes'
+if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-amendments" 2>&1; then
+  echo 'Missing due amendment inventory table accepted.' >&2; exit 1
+fi
+docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE missing_due_snapshot_changes RENAME TO due_snapshot_changes'
+for relation in document_review_events document_rectification_pdfs; do
+  docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "ALTER TABLE $relation RENAME TO missing_$relation"
+  if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-document" 2>&1; then
+    echo 'Missing document inventory table accepted.' >&2; exit 1
+  fi
+  grep -Fq 'Public tables do not match' "$sandbox/invalid-document"
+  docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "ALTER TABLE missing_$relation RENAME TO $relation"
+done
+"${op[@]}" inventory "$recovered" > "$sandbox/after-document-check"
+cmp "$2" "$sandbox/after-document-check"
 archive2=$("${op[@]}" save "$recovered")
 [[ "$archive" != "$archive2" && -s "$archive2" ]]
 "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/unchanged"
@@ -89,10 +106,10 @@ archive_hex=$(legacy_sql -c "SELECT encode(pdf,'hex') FROM receipts ORDER BY due
 [[ "$archive_hex" =~ ^[[:xdigit:]]+$ ]]
 discard_fixture
 
-# True early releases differed in schema as well as owner rights. Populate
-# their exact migration files and SQLx SHA-384 ledger, then run the packaged app
-# to apply all later migrations to the restored database.
-for version in 1 2 3; do
+# True early releases differed in schema as well as owner rights. Also test
+# the latest pre-document schema as an exact prefix. Populate the migration
+# files and SQLx SHA-384 ledger, then run the packaged app to migrate the restore.
+for version in 1 2 3 15; do
   legacy_project="pm-test-legacy-$(openssl rand -hex 12)"
   start_legacy "$3"
   legacy_sql <<'SQL'
@@ -105,8 +122,7 @@ CREATE TABLE _sqlx_migrations (
     execution_time bigint NOT NULL
 );
 SQL
-  for migration in 1 2 3; do
-    (( migration <= version )) || break
+  for ((migration=1; migration<=version; migration++)); do
     file=$(printf 'migrations/%04d_' "$migration")
     matches=("$file"*.sql)
     [[ ${#matches[@]} == 1 && -f "${matches[0]}" ]]
@@ -144,19 +160,36 @@ SQL
       3)
         legacy_sql -c "UPDATE landlord SET receipt_city='Fictional city'"
         ;;
+      15)
+        legacy_sql -c "INSERT INTO payments(external_reference,received_on,amount_cents,bank_source) VALUES('PREFIX15-BANK','2024-01-05',1200,'Fictional statement')"
+        ;;
     esac
   done
 
   "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/early-before"
   grep -q '^receipts|1|' "$sandbox/early-before"
+  if (( version == 15 )); then
+    grep -q '^payments|2|' "$sandbox/early-before"
+  fi
   if (( version >= 2 )); then
     grep -q '^landlord|1|' "$sandbox/early-before"
   else
     if grep -q '^landlord|' "$sandbox/early-before"; then echo 'Inventoried a table before its migration.' >&2; exit 1; fi
   fi
-  if grep -q '^payment_receipts|' "$sandbox/early-before"; then echo 'Inventoried payment receipts before migration 4.' >&2; exit 1; fi
-  if grep -q '^lease_term_history|' "$sandbox/early-before"; then echo 'Inventoried historical terms before migration 13.' >&2; exit 1; fi
-  if grep -q '^document_review_events|' "$sandbox/early-before"; then echo 'Inventoried document reviews before migration 14.' >&2; exit 1; fi
+  if (( version < 4 )); then
+    if grep -q '^payment_receipts|' "$sandbox/early-before"; then echo 'Inventoried payment receipts before migration 4.' >&2; exit 1; fi
+  else
+    grep -q '^payment_receipts|0|' "$sandbox/early-before"
+  fi
+  if (( version < 13 )); then
+    if grep -q '^lease_term_history|' "$sandbox/early-before"; then echo 'Inventoried historical terms before migration 13.' >&2; exit 1; fi
+  else
+    grep -q '^lease_term_history|0|' "$sandbox/early-before"
+  fi
+  if (( version >= 14 )); then
+    grep -q '^due_snapshot_changes|0|' "$sandbox/early-before"
+  fi
+  if grep -Eq '^document_(review_events|rectification_pdfs)\|' "$sandbox/early-before"; then echo 'Inventoried document evidence before migration 16.' >&2; exit 1; fi
 
   archive=$("${op[@]}" save "$legacy_project" --legacy)
   recovered=$("${op[@]}" restore "$archive")
@@ -192,8 +225,13 @@ SQL
   "${op[@]}" inventory "$recovered" > "$sandbox/early-upgraded"
   grep -q '^payment_receipts|0|' "$sandbox/early-upgraded"
   grep -q '^lease_term_history|0|' "$sandbox/early-upgraded"
+  grep -q '^due_snapshot_changes|0|' "$sandbox/early-upgraded"
   grep -q '^document_review_events|0|' "$sandbox/early-upgraded"
   grep -q '^document_rectification_pdfs|0|' "$sandbox/early-upgraded"
+  if (( version == 15 )); then
+    prefix15=$(docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "SELECT amount_cents FROM bank_credit_states WHERE external_reference='PREFIX15-BANK' AND due_id IS NULL")
+    [[ "$prefix15" == 1200 ]]
+  fi
   # Migration 13 must not be considered verified if its table is absent.
   docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE lease_term_history RENAME TO missing_terms'
   if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-terms" 2>&1; then

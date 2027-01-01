@@ -235,24 +235,35 @@ pub async fn save(
     facts.remove("deposit_keys");
     normalize_conditions(&mut facts, lease.keys_returned_on.is_some());
     if !facts.get("deposit_state").is_none_or(String::is_empty) {
-        let basis = deposit_basis(&facts, lease.keys_returned_on, lease.today)?;
-        let Some((_, balance)) = basis.filter(|(_, balance)| *balance > 0) else {
-            return Err(AppError::Invalid(
-                "Confirmez la remise des clés, les états des lieux et le montant réellement dû du dépôt.",
-            ));
-        };
-        if facts.get("deposit_state").is_some_and(|v| v == "returned")
-            && !repayment_verified(
-                &facts,
-                lease.keys_returned_on,
-                lease.start_on,
-                lease.today,
-                balance,
-            )?
-        {
-            return Err(AppError::Invalid(
-                "Indiquez le remboursement intégral réellement effectué, sa date et son justificatif.",
-            ));
+        let state = facts.get("deposit_state").map_or("", String::as_str);
+        if state == "none_due" {
+            if current_key_date(&facts, lease.keys_returned_on, lease.today)?.is_none()
+                || reported_deposit_balance(&facts)? != Some(0)
+            {
+                return Err(AppError::Invalid(
+                    "Confirmez la remise des clés, le dépôt reçu et les retenues justifiées pour établir un solde nul.",
+                ));
+            }
+        } else {
+            let basis = deposit_basis(&facts, lease.keys_returned_on, lease.today)?;
+            let Some((_, balance)) = basis.filter(|(_, balance)| *balance > 0) else {
+                return Err(AppError::Invalid(
+                    "Confirmez la remise des clés, les états des lieux et le montant réellement dû du dépôt.",
+                ));
+            };
+            if state == "returned"
+                && !repayment_verified(
+                    &facts,
+                    lease.keys_returned_on,
+                    lease.start_on,
+                    lease.today,
+                    balance,
+                )?
+            {
+                return Err(AppError::Invalid(
+                    "Indiquez le remboursement intégral réellement effectué, sa date et son justificatif.",
+                ));
+            }
         }
         facts.insert("deposit_keys".into(), keys_on);
     }
@@ -903,14 +914,21 @@ fn works(facts: &Facts) -> Result<Group> {
 
 // A deadline is based only on the authoritative, actual date kept on the lease.
 // A legacy review date is evidence, not a second editable source.
+fn current_key_date(
+    facts: &Facts,
+    keys: Option<NaiveDate>,
+    today: NaiveDate,
+) -> Result<Option<NaiveDate>> {
+    let legacy = date(facts.get("keys").map_or("", String::as_str))?;
+    Ok(keys.filter(|day| *day <= today && legacy.is_none_or(|old| old == *day)))
+}
+
 fn deposit_basis(
     facts: &Facts,
     keys: Option<NaiveDate>,
     today: NaiveDate,
 ) -> Result<Option<(NaiveDate, u64)>> {
-    let legacy = date(facts.get("keys").map_or("", String::as_str))?;
-    let Some(keys) = keys.filter(|day| *day <= today && legacy.is_none_or(|old| old == *day))
-    else {
+    let Some(keys) = current_key_date(facts, keys, today)? else {
         return Ok(None);
     };
     let same = match facts.get("same").map(String::as_str) {
@@ -988,13 +1006,64 @@ fn current_deposit_confirmation(facts: &Facts, keys: Option<NaiveDate>) -> bool 
     })
 }
 
+// Unknown facts are a request for verification, never evidence of a debt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DepositFollowUp {
+    Verify { keys: NaiveDate, archive: bool },
+    Repay { deadline: NaiveDate, balance: u64 },
+}
+
+fn deposit_follow_up(
+    facts: &Facts,
+    keys: Option<NaiveDate>,
+    start: NaiveDate,
+    today: NaiveDate,
+    archive: bool,
+) -> Option<DepositFollowUp> {
+    let keys = keys.filter(|day| *day >= start && *day <= today)?;
+    let verify = Some(DepositFollowUp::Verify { keys, archive });
+    if !current_deposit_confirmation(facts, Some(keys)) {
+        return verify;
+    }
+    let state = facts.get("deposit_state").map(String::as_str);
+    // A known zero balance requires no deadline calculation, but it does
+    // require verified facts and the same authoritative key date.
+    if state == Some("none_due")
+        && current_key_date(facts, Some(keys), today)
+            .ok()
+            .flatten()
+            .is_some()
+        && reported_deposit_balance(facts).ok().flatten() == Some(0)
+    {
+        return None;
+    }
+    // A malformed or incomplete historic declaration must not prevent
+    // access to the rest of the global dashboard or assert a debt.
+    let Some((deadline, balance)) = deposit_basis(facts, Some(keys), today).ok().flatten() else {
+        return verify;
+    };
+    match state {
+        Some("pending") if balance > 0 => Some(DepositFollowUp::Repay { deadline, balance }),
+        Some("returned")
+            if balance > 0
+                && repayment_verified(facts, Some(keys), start, today, balance)
+                    .unwrap_or(false) =>
+        {
+            None
+        }
+        _ => verify,
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct DepositCandidate {
     id: i64,
     label: String,
     tenant_name: String,
     keys_returned_on: Option<NaiveDate>,
+    start_on: NaiveDate,
     today: NaiveDate,
+    financial_tracking: bool,
     fact_keys: Vec<String>,
     fact_values: Vec<String>,
 }
@@ -1003,19 +1072,18 @@ pub(super) struct DepositTask {
     pub id: i64,
     pub label: String,
     pub tenant_name: String,
-    pub deadline: NaiveDate,
-    pub balance: u64,
+    pub follow_up: DepositFollowUp,
 }
 
 pub(super) async fn deposit_tasks(pool: &PgPool) -> Result<Vec<DepositTask>> {
     let candidates: Vec<DepositCandidate> = sqlx::query_as(
-        "SELECT l.id,p.label,l.tenant_name,l.keys_returned_on,current_date AS today,
+        "SELECT l.id,p.label,l.tenant_name,l.keys_returned_on,l.start_on,current_date AS today,
+         l.financial_tracking,
          ARRAY(SELECT key FROM jsonb_each_text(r.facts) ORDER BY key) fact_keys,
          ARRAY(SELECT value FROM jsonb_each_text(r.facts) ORDER BY key) fact_values
          FROM leases l JOIN properties p ON p.id=l.property_id
-         JOIN LATERAL (SELECT facts FROM lease_reviews WHERE lease_id=l.id ORDER BY id DESC LIMIT 1) r ON true
-         WHERE l.keys_returned_on IS NOT NULL AND l.kind IN ('empty','furnished')
-         AND r.facts->>'deposit_state'='pending'",
+         LEFT JOIN LATERAL (SELECT facts FROM lease_reviews WHERE lease_id=l.id ORDER BY id DESC LIMIT 1) r ON true
+         WHERE l.keys_returned_on IS NOT NULL AND l.kind IN ('empty','furnished')",
     )
     .fetch_all(pool)
     .await?;
@@ -1028,22 +1096,18 @@ pub(super) async fn deposit_tasks(pool: &PgPool) -> Result<Vec<DepositTask>> {
 impl DepositCandidate {
     fn into_task(self) -> Option<DepositTask> {
         let facts: Facts = self.fact_keys.into_iter().zip(self.fact_values).collect();
-        if facts.get("deposit_state").is_none_or(|v| v != "pending")
-            || !current_deposit_confirmation(&facts, self.keys_returned_on)
-        {
-            return None;
-        }
-        // A malformed or incomplete historic declaration must not prevent
-        // access to the rest of the global dashboard or assert a debt.
-        let (deadline, balance) = deposit_basis(&facts, self.keys_returned_on, self.today)
-            .ok()
-            .flatten()?;
-        (balance > 0).then_some(DepositTask {
+        let follow_up = deposit_follow_up(
+            &facts,
+            self.keys_returned_on,
+            self.start_on,
+            self.today,
+            !self.financial_tracking,
+        )?;
+        Some(DepositTask {
             id: self.id,
             label: self.label,
             tenant_name: self.tenant_name,
-            deadline,
-            balance,
+            follow_up,
         })
     }
 }
@@ -1075,6 +1139,7 @@ fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
         &[
             ("pending", "Solde intégral restant dû, vérifié"),
             ("returned", "Solde intégral restitué, vérifié"),
+            ("none_due", "Aucun solde à restituer, vérifié"),
         ],
     )?;
     s.day(
@@ -1121,15 +1186,24 @@ fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
         &[Evidence::DeductionProof],
         departing,
     )?;
+    let follow_up = deposit_follow_up(
+        facts,
+        lease.keys_returned_on,
+        lease.start_on,
+        lease.today,
+        false,
+    );
     if departing {
         let basis = deposit_basis(facts, lease.keys_returned_on, lease.today)?;
-        if let Some((deadline, balance)) = basis {
+        if state == "none_due" && lease.keys_returned_on.is_some() && follow_up.is_none() {
+            s.note("Aucun solde à restituer, confirmé.");
+        } else if let Some((deadline, balance)) = basis {
             s.note(format!(
-                "Solde du dépôt à restituer : {}.",
+                "Solde calculé d’après les déclarations : {}.",
                 crate::receipt::money(balance as i64)
             ));
             if balance == 0 {
-                s.note("Aucun solde à restituer d’après ces déclarations.");
+                s.note("Aucun solde à restituer d’après ces déclarations ; confirmez le statut après vérification.");
             } else if current_deposit_confirmation(facts, lease.keys_returned_on)
                 && state == "returned"
                 && repayment_verified(
@@ -1171,6 +1245,10 @@ fn departure(facts: &Facts, kind: Lease, lease: &Contract) -> Result<Group> {
             }
             s.note("Solde ou délai à vérifier : date effective dans le bail, comparaison des états des lieux, montant reçu, retenues et justificatifs.");
         }
+    }
+    if matches!(follow_up, Some(DepositFollowUp::Verify { .. })) {
+        s.note("Vérifiez la situation du dépôt et confirmez son statut. Aucun montant ni délai ne sont présumés.");
+        s.group.reopened = true;
     }
     // A changed core date invalidates previous confirmation; require the operator
     // to choose again instead of silently resubmitting an old outstanding status.
@@ -1427,15 +1505,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_verified_current_positive_balance_becomes_a_global_task() {
-        let candidate = |facts: Facts, keys| {
+    fn deposit_follow_up_distinguishes_verified_debt_from_verification() {
+        let candidate = |facts: Facts, keys: Option<NaiveDate>, archive: bool| {
             let (fact_keys, fact_values) = facts.into_iter().unzip();
             DepositCandidate {
                 id: 21,
                 label: "Bien fictif".into(),
                 tenant_name: "Locataire fictif".into(),
                 keys_returned_on: keys,
+                start_on: date("2025-01-01").unwrap().unwrap(),
                 today: date("2026-12-31").unwrap().unwrap(),
+                financial_tracking: !archive,
                 fact_keys,
                 fact_values,
             }
@@ -1443,13 +1523,39 @@ mod tests {
         };
         let keys = date("2026-11-30").unwrap();
         let original = pending_deposit_facts();
-        let task = candidate(original.clone(), keys).unwrap();
+        let task = candidate(original.clone(), keys, false).unwrap();
+        assert_eq!(task.id, 21);
         assert_eq!(
-            (task.id, task.balance, task.deadline),
-            (21, 10000, date("2026-12-30").unwrap().unwrap())
+            task.follow_up,
+            DepositFollowUp::Repay {
+                deadline: date("2026-12-30").unwrap().unwrap(),
+                balance: 10000,
+            }
         );
-        assert!(candidate(original.clone(), None).is_none());
-        assert!(candidate(original.clone(), date("2026-11-29").unwrap()).is_none());
+        assert!(candidate(original.clone(), None, false).is_none());
+        assert!(candidate(original.clone(), date("2027-01-01").unwrap(), false).is_none());
+        let verify = |keys: Option<NaiveDate>| DepositFollowUp::Verify {
+            keys: keys.unwrap(),
+            archive: false,
+        };
+        let changed = date("2026-11-29").unwrap();
+        assert_eq!(
+            candidate(original.clone(), changed, false)
+                .unwrap()
+                .follow_up,
+            verify(changed)
+        );
+        assert_eq!(
+            candidate(Facts::new(), keys, false).unwrap().follow_up,
+            verify(keys)
+        );
+        assert_eq!(
+            candidate(Facts::new(), keys, true).unwrap().follow_up,
+            DepositFollowUp::Verify {
+                keys: keys.unwrap(),
+                archive: true,
+            }
+        );
         for (field, value) in [
             ("deposit_state", "returned"),
             ("deposit_state", ""),
@@ -1464,11 +1570,32 @@ mod tests {
         ] {
             let mut altered = original.clone();
             altered.insert(field.into(), value.into());
-            assert!(candidate(altered, keys).is_none(), "{field}={value}");
+            assert_eq!(
+                candidate(altered, keys, false).unwrap().follow_up,
+                verify(keys),
+                "{field}={value}"
+            );
         }
-        let mut future = original;
-        future.insert("deposit_keys".into(), "2027-01-01".into());
-        assert!(candidate(future, date("2027-01-01").unwrap()).is_none());
+        let mut returned = original.clone();
+        returned.insert("deposit_state".into(), "returned".into());
+        returned.insert("deposit_returned_on".into(), "2026-12-10".into());
+        returned.insert("deposit_returned_amount".into(), "100".into());
+        returned.insert("deposit_reference".into(), "Virement fictif".into());
+        assert!(candidate(returned.clone(), keys, false).is_none());
+        assert_eq!(
+            candidate(returned, changed, false).unwrap().follow_up,
+            verify(changed)
+        );
+        let mut zero = original;
+        zero.remove("same");
+        zero.insert("received".into(), "0".into());
+        zero.insert("deposit_state".into(), "none_due".into());
+        assert!(candidate(zero.clone(), keys, false).is_none());
+        assert!(candidate(zero.clone(), keys, true).is_none());
+        assert_eq!(
+            candidate(zero, changed, false).unwrap().follow_up,
+            verify(changed)
+        );
     }
 
     #[test]

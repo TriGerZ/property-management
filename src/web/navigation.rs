@@ -1,6 +1,6 @@
 //! Bounded list navigation and cross-period dashboard actions.
 
-use super::{Due, Page, Payment};
+use super::{Due, Page, Payment, compliance::DepositFollowUp};
 use chrono::{Datelike, NaiveDate};
 use std::collections::BTreeSet;
 
@@ -339,6 +339,20 @@ impl Page {
                 "+",
             ));
         }
+        if self.unmatched_credits > 0 {
+            actions.push(Task::new(
+                1,
+                today,
+                "Virements à rapprocher".into(),
+                format!(
+                    "{} crédit(s) reçu(s), non affecté(s) aux loyers",
+                    self.unmatched_credits
+                ),
+                "/bank-credits".into(),
+                "Rapprocher",
+                "!",
+            ));
+        }
         for d in self.tasks.iter().filter(|d| d.needs_action(&today)) {
             let period = format!("{} · {}", d.tenant_name, d.period_start.format("%m/%Y"));
             let (rank, title, detail, anchor, label, symbol) = if d.reconciliation_required {
@@ -525,20 +539,44 @@ impl Page {
             ));
         }
         for deposit in &self.deposit_tasks {
-            actions.push(Task::new(
-                if deposit.deadline < today { 1 } else { 3 },
-                deposit.deadline,
-                format!("Dépôt à restituer · {}", deposit.label),
-                format!(
-                    "{} · {} € · délai ordinaire {}",
-                    deposit.tenant_name,
-                    self.display_money(deposit.balance as i64),
-                    deposit.deadline.format("%d/%m/%Y")
+            let href = format!("/leases/{}/review#review-group-6", deposit.id);
+            actions.push(match deposit.follow_up {
+                DepositFollowUp::Repay { deadline, balance } => Task::new(
+                    if deadline < today { 1 } else { 3 },
+                    deadline,
+                    format!("Dépôt à restituer · {}", deposit.label),
+                    format!(
+                        "{} · {} € · délai ordinaire {}",
+                        deposit.tenant_name,
+                        self.display_money(balance as i64),
+                        deadline.format("%d/%m/%Y")
+                    ),
+                    href,
+                    "Suivre la restitution",
+                    "!",
                 ),
-                format!("/leases/{}/review#review-group-6", deposit.id),
-                "Suivre la restitution",
-                "!",
-            ));
+                DepositFollowUp::Verify { keys, archive } => Task::new(
+                    if archive { 6 } else { 2 },
+                    keys,
+                    format!(
+                        "{} · {}",
+                        if archive {
+                            "Dépôt historique à vérifier"
+                        } else {
+                            "Dépôt à vérifier"
+                        },
+                        deposit.label
+                    ),
+                    format!(
+                        "{} · clés remises le {} · situation à confirmer",
+                        deposit.tenant_name,
+                        keys.format("%d/%m/%Y")
+                    ),
+                    href,
+                    "Vérifier le dépôt",
+                    "!",
+                ),
+            });
         }
         for p in &self.properties {
             if !p.occupied {

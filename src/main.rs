@@ -61,6 +61,11 @@ fn router(pool: PgPool) -> Router {
             get(web::compliance::review).post(web::compliance::save),
         )
         .route("/rent/{id}/request", post(web::delivery::request))
+        .route(
+            "/bank-credits",
+            get(web::bank_credits::page).post(web::bank_credits::create),
+        )
+        .route("/bank-credits/{id}", post(web::bank_credits::action))
         .route("/rent", get(web::page))
         .route("/rent/{id}", get(web::due_detail))
         .route("/partial", post(web::partial))
@@ -79,6 +84,7 @@ fn router(pool: PgPool) -> Router {
         )
         .route("/settings", get(web::page).post(web::settings))
         .route("/rent/{id}/identity", post(web::confirm_identity))
+        .route("/rent/{id}/amendment", post(web::due_amendments::amend))
         .route(
             "/rent/{id}/reconciliation",
             post(web::confirm_reconciliation),

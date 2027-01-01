@@ -98,6 +98,37 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await page.getByRole("button", { name: "Confirmer les coordonnées historiques" }).click();
   await page.getByText("Coordonnées conservées pour cette échéance").waitFor();
 
+  // Correct one due and undo the fictional typo before the payment journey.
+  const dueAmendment = page.locator("#amend-terms");
+  await dueAmendment.locator("summary").click();
+  await checkReflow(page, "due amendment");
+  await checkAccessibility(page, "due amendment");
+  await dueAmendment.getByLabel("Loyer hors charges (€)").fill("900,50");
+  await dueAmendment.getByLabel("Motif de la rectification").fill("Correction du montant fictif");
+  await dueAmendment.getByRole("button", { name: "Enregistrer la rectification" }).click();
+  await page.getByRole("heading", { name: "Historique des rectifications de l’échéance" }).waitFor();
+  await page.locator("#due-amendments").getByText("Motif : Correction du montant fictif").waitFor();
+  await dueAmendment.locator("summary").click();
+  assert.equal(await dueAmendment.getByLabel("Loyer hors charges (€)").inputValue(), "900,50");
+  await dueAmendment.getByLabel("Loyer hors charges (€)").fill("901,10");
+  await dueAmendment.getByLabel("Motif de la rectification").fill("Retour au montant fixture");
+  await dueAmendment.getByRole("button", { name: "Enregistrer la rectification" }).click();
+  await page.locator("#due-amendments").getByText("Motif : Retour au montant fixture").waitFor();
+  const identityAmendment = page.locator("#amend-identity");
+  await identityAmendment.locator("summary").click();
+  await checkReflow(page, "confirmed identity amendment");
+  await checkAccessibility(page, "confirmed identity amendment");
+  const originalPostal = await identityAmendment.getByLabel("Adresse postale des locataires").inputValue();
+  await identityAmendment.getByLabel("Adresse postale des locataires").fill("Adresse corrigée fictive");
+  await identityAmendment.getByLabel("Motif de la rectification").fill("Rectification adresse fictive");
+  await identityAmendment.getByRole("button", { name: "Enregistrer les coordonnées" }).click();
+  await page.locator("#due-amendments").getByText("Motif : Rectification adresse fictive").waitFor();
+  await identityAmendment.locator("summary").click();
+  await identityAmendment.getByLabel("Adresse postale des locataires").fill(originalPostal);
+  await identityAmendment.getByLabel("Motif de la rectification").fill("Adresse fixture rétablie");
+  await identityAmendment.getByRole("button", { name: "Enregistrer les coordonnées" }).click();
+  await page.locator("#due-amendments").getByText("Motif : Adresse fixture rétablie").waitFor();
+
   // This lease covers exactly May 2024: €901.10 rent + €90.95 charges.
   const reference = "TEST-MOBILE-" + "REFERENCE".repeat(8);
   await payment(page, "420,00", reference, "2024-05-05");
@@ -235,7 +266,8 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await page.getByRole("button", { name: "Enregistrer la remise du rectificatif" }).click();
   await page.getByText(/Remise du rectificatif · déclaration/).waitFor();
   assert.deepEqual(await pdfFrom(page, page.getByRole("link", { name: "Télécharger le PDF original" }), finalFilename), finalBytes);
-  await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: "Documents" }).click();
+  // Other integration journeys may have archived unrelated receipts already.
+  await page.goto(new URL(`/documents?search=${encodeURIComponent(tenant)}`, base).href);
   await page.getByText("Original · rectification extérieure déclarée", { exact: true }).waitFor();
   assert.equal(await page.locator(".document-row").filter({ hasText: tenant }).getByRole("link", { name: "Télécharger la quittance", exact: true }).count(), 0);
   await page.locator(".document-row").filter({ hasText: tenant }).getByRole("link", { name: "Télécharger le PDF original", exact: true }).waitFor();

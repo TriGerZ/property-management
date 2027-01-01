@@ -83,4 +83,28 @@ BEGIN
  ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
  ASSERT NOT EXISTS (SELECT FROM leases WHERE financial_tracking AND (rent_cents IS NULL OR charges_cents IS NULL));
 END $$;
+\i migrations/0014_due_snapshot_changes.sql
+DO $$ BEGIN ASSERT NOT EXISTS (SELECT FROM due_snapshot_changes); END $$;
+\i migrations/0015_unallocated_bank_credits.sql
+DO $$
+BEGIN
+ ASSERT NOT EXISTS (SELECT FROM bank_credit_states);
+ ASSERT EXISTS (SELECT FROM payments WHERE external_reference='old' AND due_id=1 AND bank_source IS NULL AND bank_ownership IS NULL);
+ ASSERT EXISTS (SELECT FROM allocated_payments WHERE external_reference='old' AND due_id=1 AND amount_cents=10500 AND received_on='2024-01-15');
+ ASSERT EXISTS (SELECT FROM allocated_payments WHERE external_reference='LEGACY-REFUND' AND amount_cents=1000 AND received_on='2024-03-07');
+ ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
+ INSERT INTO payments(external_reference,received_on,amount_cents,bank_source) VALUES('NEW-STANDALONE','2024-04-01',1000,'Test statement');
+ ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='NEW-STANDALONE' AND due_id IS NULL AND amount_cents=1000);
+ ASSERT NOT EXISTS (SELECT FROM allocated_payments WHERE external_reference='NEW-STANDALONE');
+END $$;
+\i migrations/0016_document_reviews.sql
+DO $$
+BEGIN
+ ASSERT NOT EXISTS (SELECT FROM document_review_events);
+ ASSERT NOT EXISTS (SELECT FROM document_rectification_pdfs);
+ ASSERT EXISTS (SELECT FROM receipts WHERE due_id=1 AND pdf='archived');
+ ASSERT EXISTS (SELECT FROM receipt_requests WHERE due_id=1 AND delivered_on='2024-01-16' AND signed_confirmed AND channel='email');
+ ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='NEW-STANDALONE' AND due_id IS NULL AND amount_cents=1000);
+ ASSERT NOT EXISTS (SELECT FROM allocated_payments WHERE external_reference='NEW-STANDALONE');
+END $$;
 ROLLBACK;

@@ -1,0 +1,9 @@
+<label>Compte ou libellé figurant sur le relevé<input name="bank_source" required maxlength="200" value="{{ source }}"></label>
+<label>Détention du compte encaissant<select name="bank_ownership">
+<option value="" {% if ownership.is_empty() %}selected{% endif %}>Non vérifiée</option>
+<option value="personal" {% if ownership=="personal" %}selected{% endif %}>En propre</option>
+<option value="sci" {% if ownership=="sci" %}selected{% endif %}>SCI</option>
+</select></label>
+<p class="muted small">Si la détention est vérifiée, indiquez le nom et l’adresse du bailleur correspondant au compte. Sinon, laissez ces champs vides.</p>
+<label>Nom ou raison sociale du bailleur<input name="bank_owner_name" maxlength="200" value="{{ owner_name }}"></label>
+<label>Adresse du bailleur<input name="bank_owner_address" maxlength="200" value="{{ owner_address }}"></label>

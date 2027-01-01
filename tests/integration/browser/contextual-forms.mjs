@@ -174,10 +174,28 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       const keySave = post(page, "/leases");
       await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
       assert.equal((await keySave).status(), 303);
-      await page.goto(reviewUrl);
+      const depositHref = new URL(reviewUrl).pathname + "#review-group-6";
+      for (const month of ["2024-05", "2025-02"]) {
+        await page.goto(new URL("/?month=" + month, base).href);
+        const verification = page.locator('.task-row').filter({
+          has: page.locator('a[href="' + depositHref + '"]')
+        });
+        assert.equal(await verification.count(), 1);
+        assert.match(await verification.textContent(), /Dépôt à vérifier/);
+        assert.doesNotMatch(await verification.textContent(), /€|délai/);
+      }
+      const depositLink = page.locator('a[href="' + depositHref + '"]');
+      if (!(await depositLink.isVisible())) {
+        await page.locator(".task-overflow summary").click();
+      }
+      await checkAccessibility(page, "deposit verification action " + width);
+      assert(await noOverflow(page));
+      await depositLink.click();
+      await page.waitForURL(new URL(depositHref, base).href);
       assert.equal(await answer("keys").count(), 0, "the review has no second key-date field");
       assert.match(await page.locator(".review-context").textContent(), /31\/05\/2024/);
-      await review.locator("summary").filter({ hasText: "Congé, départ" }).click();
+      assert.equal(await review.locator("#review-group-6").evaluate(details => details.open), true);
+      assert.match(await review.locator("#review-group-6").textContent(), /Aucun montant ni délai ne sont présumés/);
       await answer("same").selectOption("yes");
       await answer("received").fill("100");
       await answer("deductions").fill("0");
