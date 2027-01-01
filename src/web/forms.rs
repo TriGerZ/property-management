@@ -76,10 +76,16 @@ impl Draft {
         start: impl ToString,
         end: impl ToString,
         proposed: impl Borrow<bool>,
+        rebuilt: impl Borrow<bool>,
         version: &str,
     ) -> bool {
         let expected = if *proposed.borrow() { version } else { "" };
-        self.partial(id, start, end) && self.value("proposal_revision", "") == expected
+        self.partial(id, start, end)
+            && self.value("proposal_revision", "") == expected
+            && match self.values.get("lease_revision") {
+                Some(revision) => revision == version,
+                None => !*rebuilt.borrow(),
+            }
     }
     pub fn correction(&self, id: impl Borrow<i64>, revision: impl Borrow<i64>, kind: &str) -> bool {
         // Never reapply values from a stale revision to a fresh revision.
@@ -419,13 +425,19 @@ mod tests {
             )
         };
         let matching = |draft: &Draft, proposed: bool, version: &str| {
-            draft.partial_proposal(7_i64, "2024-01-15", "2024-01-31", proposed, version)
+            draft.partial_proposal(7_i64, "2024-01-15", "2024-01-31", proposed, false, version)
         };
         assert!(matching(&fields("12"), true, "12"));
         assert!(!matching(&fields("12"), true, "13"));
         assert!(!matching(&fields("12"), false, "13"));
         assert!(!matching(&fields(""), true, "13"));
         assert!(matching(&fields(""), false, "13"));
+        let mut manual = fields("");
+        assert!(!manual.partial_proposal(7_i64, "2024-01-15", "2024-01-31", false, true, "13"));
+        manual.values.insert("lease_revision".into(), "13".into());
+        assert!(manual.partial_proposal(7_i64, "2024-01-15", "2024-01-31", false, true, "13"));
+        assert!(!manual.partial_proposal(7_i64, "2024-01-15", "2024-01-31", false, true, "14"));
+        assert!(!matching(&manual, false, "14"));
     }
 
     #[test]

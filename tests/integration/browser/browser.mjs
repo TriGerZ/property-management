@@ -673,6 +673,72 @@ async function exerciseBankCredits(browser) {
   }
 }
 
+async function exercisePartialDateCorrection(browser) {
+  const property = await createProperty("Correction de dates fictive");
+  const creation = await fetch(new URL("/leases", base), {
+    method: "POST", redirect: "manual", headers: { Origin: base.origin },
+    body: new URLSearchParams({
+      id: "0", property_id: property, tenant_name: "Locataire fictif date corrigée",
+      tenant_email: "", kind: "empty", start_on: "2024-01-10", end_on: "2024-01-25",
+      tracking_mode: "start", rent: "900", charges: "60", charge_type: "provisions",
+      due_day: "5", deposit: "0",
+    }),
+  });
+  assert.equal(creation.status, 303);
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.goto(new URL(`/properties/${property}/rent?pending=1`, base).href);
+    const pending = page.locator(".pending-period");
+    await pending.getByLabel("Loyer (€)").fill("410");
+    await pending.getByLabel("Charges (€)").fill("37");
+    await pending.getByLabel("Mode des charges").selectOption("provisions");
+    await pending.getByLabel("Échéance").fill("2024-01-11");
+    await pending.getByRole("button", { name: "Confirmer la période" }).click();
+    await page.getByRole("heading", { name: "Détail des paiements" }).waitFor();
+    await page.goto(new URL(`/properties/${property}/leases`, base).href);
+    await page.getByRole("link", { name: "Modifier le bail" }).click();
+    const wizard = page.locator("#wizard");
+    const next = wizard.getByRole("button", { name: /^(Continuer|Vérifier)$/ });
+    await next.click();
+    await wizard.locator('[name="end_on"]').fill("2024-01-20");
+    await next.click();
+    await next.click();
+    await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
+    const review = page.locator("#exit-review");
+    await review.getByRole("heading", { name: "Confirmer la modification des échéances" }).waitFor();
+    assert.match(await review.textContent(), /Aucun prorata ne sera calculé automatiquement/);
+    assert.match(await review.textContent(), /10\/01\/2024 – 25\/01\/2024/);
+    assert.equal(await review.locator('[name="final_rent"]').count(), 0);
+    await checkAccessibility(page, "Partial date correction review");
+    await review.getByRole("button", { name: "Confirmer le retrait et enregistrer le bail" }).click();
+    await page.waitForURL(new URL(`/properties/${property}/rent?pending=1#pending`, base).href);
+    await pending.getByText(/Période à reconfirmer après retrait/).waitFor();
+    assert.match(await pending.textContent(), /Du 10\/01\/2024 au 20\/01\/2024/);
+    assert.equal(await pending.getByLabel("Loyer (€)").inputValue(), "");
+    assert.equal(await pending.getByLabel("Charges (€)").inputValue(), "");
+    assert.equal(await pending.getByLabel("Mode des charges").inputValue(), "");
+    assert.equal(await pending.getByLabel("Échéance").inputValue(), "");
+    assert(await pending.locator('[name="lease_revision"]').inputValue());
+    await checkAccessibility(page, "Partial date correction follow-up");
+    await page.setViewportSize({ width: 320, height: 844 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+      "Rebuilt-period form must not overflow on a narrow phone");
+    await pending.getByLabel("Loyer (€)").fill("275");
+    await pending.getByLabel("Charges (€)").fill("21");
+    await pending.getByLabel("Mode des charges").selectOption("provisions");
+    await pending.getByLabel("Échéance").fill("2024-01-11");
+    await pending.getByRole("button", { name: "Confirmer la période" }).click();
+    await page.getByRole("heading", { name: "Détail des paiements" }).waitFor();
+    await page.goto(new URL(`/properties/${property}/rent?month=2024-01`, base).href);
+    assert.equal(await pending.count(), 0);
+    const visibleRent = page.locator(".rent-record").filter({ visible: true });
+    assert.equal(await visibleRent.count(), 1);
+    assert.match(await visibleRent.textContent(), /296,00/);
+    console.log("Unpaid partial date correction, explicit manual replacement and mobile reflow passed.");
+  } finally { await context.close(); }
+}
+
 async function exerciseWebKitSmoke() {
   const safariEngine = await webkit.launch();
   try {
@@ -714,6 +780,7 @@ try {
   await checkPartialProposalJourney(browser, base, await createProperty("Prorata fictif"), checkAccessibility);
   await exerciseIssuerSetup(browser);
   await exerciseBankCredits(browser);
+  await exercisePartialDateCorrection(browser);
 } finally {
   await browser.close();
 }

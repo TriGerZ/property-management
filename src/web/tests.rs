@@ -942,6 +942,7 @@ async fn invalid_payment_amount_and_reference_fail_before_database_access() {
         charges: "0".into(),
         charge_type: "flat".into(),
         proposal_revision: None,
+        lease_revision: None,
     };
     assert!(matches!(
         partial(State(pool), Form(partial_form)).await,
@@ -963,6 +964,7 @@ async fn unconfirmed_period_requires_an_explicit_valid_charge_mode_before_databa
             charges: "50".into(),
             charge_type: invalid.into(),
             proposal_revision: None,
+            lease_revision: None,
         };
         assert!(matches!(
             partial(State(pool.clone()), Form(form)).await,
@@ -988,10 +990,16 @@ fn pending_period_form_has_no_implicit_charge_mode() {
         due_on: page.today,
         charge_type: Some("provisions".into()),
         partial_terms_known: false,
+        rebuilt: false,
         lease_version: "test".into(),
         lease_start: page.today,
         lease_end: Some(page.today),
     });
+    assert!(page.pending[0].proposal().is_none());
+    page.pending[0].partial_terms_known = true;
+    assert!(page.pending[0].proposal().is_some());
+    page.pending[0].rebuilt = true;
+    assert!(page.pending[0].proposal().is_none());
     let html = page.render().unwrap();
     let (_, mode) = html
         .split_once("<select name=\"charge_type\" required>")
@@ -1007,6 +1015,7 @@ fn pending_period_form_has_no_implicit_charge_mode() {
     assert_eq!(options.matches(" selected").count(), 1);
     // A known interval uses actual calendar days and keeps the proposed inputs editable.
     let m = &mut page.pending[0];
+    m.rebuilt = false;
     m.period_start = NaiveDate::from_ymd_opt(2024, 2, 15).unwrap();
     m.period_end = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
     m.lease_start = m.period_start;
@@ -1129,6 +1138,7 @@ fn dashboard_does_not_claim_everything_is_resolved_when_actions_remain() {
         due_on: page.today,
         charge_type: Some("provisions".into()),
         partial_terms_known: false,
+        rebuilt: false,
         lease_version: "test".into(),
         lease_start: page.today,
         lease_end: Some(page.today),

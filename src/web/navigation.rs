@@ -436,10 +436,7 @@ impl Page {
                 1,
                 self.pending[0].period_start,
                 "Périodes à confirmer".into(),
-                format!(
-                    "{} mois incomplet(s) · montants à vérifier",
-                    self.pending.len()
-                ),
+                format!("{} période(s) · montants à vérifier", self.pending.len()),
                 "/rent?pending=1#pending".into(),
                 "Vérifier",
                 "!",

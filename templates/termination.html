@@ -14,6 +14,7 @@
   <h2>Confirmer la modification des échéances</h2>
   {% if l.exit_key.is_some() %}<p role="alert" class="callout warning">La confirmation n’est plus valable. Vérifiez les données actualisées.</p>{% endif %}
   <p>Le bail de {{ l.tenant_name }} et les échéances restent inchangés jusqu’à votre confirmation.</p>
+  {% if review.manual_rebuild %}<p class="callout warning">Les périodes à retirer comprennent une période déjà ajustée ou un changement de début de bail. Aucun prorata ne sera calculé automatiquement. Vérifiez les nouvelles dates : du {{ self.date_label(l.start_on) }}{% if !l.end_on.is_empty() %} au {{ self.date_label(l.end_on) }} inclus{% else %}, sans date de fin{% endif %}.</p><p>Les échéances retirées restent dans l’historique. Dans Loyers, confirmez ensuite les montants, le mode de charges et la date d’exigibilité des jours restant à couvrir, dès que la période est disponible.</p>{% endif %}
 {% endif %}
   <h3>Échéances concernées</h3>
   <ul>
@@ -62,7 +63,7 @@
     <label>Date d’exigibilité du dernier loyer<input name="final_deadline" type="date" required value="{{ r.original.due_on }}"></label>
     {% endif %}
     <p>Vérifiez le dernier jour dû au regard du préavis et d’une éventuelle relocation. La remise des clés seule ne fixe pas nécessairement cette date.</p>
-    <button class="btn primary" name="retire_unpaid" value="true" type="submit">Confirmer les montants et enregistrer le bail</button>
+    <button class="btn primary" name="retire_unpaid" value="true" type="submit">{% if review.manual_rebuild %}Confirmer le retrait et enregistrer le bail{% else %}Confirmer les montants et enregistrer le bail{% endif %}</button>
     {% else if review.can_record_departure %}
     <p>Dernier jour dû : {{ self.date_label(l.end_on) }}. {% if !l.departure_on.is_empty() %}Départ effectif : {{ self.date_label(l.departure_on) }}. {% endif %}{% if !l.keys_returned_on.is_empty() %}Remise des clés : {{ self.date_label(l.keys_returned_on) }}. {% endif %}Le logement pourra être reloué après cette date, si le départ est effectif. Aucun montant ne sera automatiquement rectifié ; les décomptes initiaux seront signalés comme non définitifs. Conservez les pièces de régularisation hors de l’application.</p>
     <button class="btn primary" name="confirm_reconciliation" value="true" type="submit">Enregistrer la fin et laisser à régulariser</button>

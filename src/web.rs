@@ -331,6 +331,12 @@ enum LeaseStep {
     Financial = 2,
 }
 
+enum LeaseSaveOutcome {
+    Saved,
+    ConfirmPeriods,
+    Overlap(OccupiedPeriod),
+}
+
 #[derive(Debug)]
 enum LeaseSaveError {
     Validation(AppError, LeaseStep),
@@ -361,8 +367,13 @@ pub async fn lease(State(pool): State<PgPool>, Form(mut f): Form<LeaseForm>) -> 
         (String::new(), LeaseStep::Dates)
     } else {
         match save_lease(&pool, &f).await {
-            Ok(None) => return Ok(property_url(f.property_id, "leases").into_response()),
-            Ok(Some(period)) => (
+            Ok(LeaseSaveOutcome::Saved) => {
+                return Ok(property_url(f.property_id, "leases").into_response());
+            }
+            Ok(LeaseSaveOutcome::ConfirmPeriods) => {
+                return Ok(property_url(f.property_id, "rent?pending=1#pending").into_response());
+            }
+            Ok(LeaseSaveOutcome::Overlap(period)) => (
                 format!(
                     "Impossible d’enregistrer ce bail : une location occupe déjà la période {}. Choisissez une période disponible ou renseignez la fin du bail précédent si le locataire est parti.",
                     period.label()
@@ -449,10 +460,20 @@ fn validate_financial_tracking(
     Ok(())
 }
 
+// A gap overlapping retired evidence requires manual confirmation even if
+// it spans a full month. Keep this compile-time SQL fragment identical in
+// the scheduler, list and confirmation handler; all inputs remain bound.
+macro_rules! retired_overlap {
+    () => {
+        "EXISTS(SELECT FROM rent_dues old WHERE old.lease_id=m.lease_id
+         AND old.cancelled_at IS NOT NULL AND old.period_start<=m.period_end AND old.period_end>=m.period_start)"
+    };
+}
+
 async fn save_lease(
     pool: &PgPool,
     f: &LeaseForm,
-) -> std::result::Result<Option<OccupiedPeriod>, LeaseSaveError> {
+) -> std::result::Result<LeaseSaveOutcome, LeaseSaveError> {
     let amount = |value: &str| {
         if value.is_empty() {
             Ok(None)
@@ -551,9 +572,9 @@ async fn save_lease(
     .bind(end)
     .fetch_optional(&mut *tx)
     .await?;
-    if overlap.is_some() {
+    if let Some(period) = overlap {
         tx.rollback().await?;
-        return Ok(overlap);
+        return Ok(LeaseSaveOutcome::Overlap(period));
     }
     let terms = at_step(compliance::Terms::parse(f), LeaseStep::Dates)?;
     // An explicitly recorded, already completed tenancy must not be rewritten
@@ -741,8 +762,21 @@ async fn save_lease(
             .bind(lease_id).execute(&mut *tx).await?;
     }
     insert_months(&mut tx, Some(lease_id)).await?;
+    let confirm_periods = f.retire_unpaid == Some(true)
+        && sqlx::query_scalar::<_, bool>(concat!(
+            "SELECT EXISTS(SELECT FROM pending_periods m WHERE m.lease_id=$1 AND ",
+            retired_overlap!(),
+            ")"
+        ))
+        .bind(lease_id)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(None)
+    Ok(if confirm_periods {
+        LeaseSaveOutcome::ConfirmPeriods
+    } else {
+        LeaseSaveOutcome::Saved
+    })
 }
 
 async fn schedule(pool: &PgPool) -> Result<()> {
@@ -756,13 +790,13 @@ async fn schedule(pool: &PgPool) -> Result<()> {
 }
 
 async fn insert_months(db: &mut sqlx::PgConnection, lease: Option<i64>) -> Result<()> {
-    sqlx::query(
+    sqlx::query(concat!(
         "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
          SELECT m.lease_id,m.period_start,m.period_end,m.due_on,m.rent_cents,m.charges_cents,m.scheduled_charge_type
          FROM pending_periods m
-         WHERE NOT m.partial AND ($1::bigint IS NULL OR m.lease_id=$1)
-         ORDER BY m.lease_id,m.period_start ON CONFLICT(lease_id,period_start) WHERE cancelled_at IS NULL DO NOTHING",
-    )
+         WHERE NOT m.partial AND NOT ", retired_overlap!(), " AND ($1::bigint IS NULL OR m.lease_id=$1)
+         ORDER BY m.lease_id,m.period_start ON CONFLICT(lease_id,period_start) WHERE cancelled_at IS NULL DO NOTHING"
+    ))
     .bind(lease)
     .execute(db)
     .await?;
@@ -778,6 +812,7 @@ pub struct PartialForm {
     charges: String,
     charge_type: String,
     proposal_revision: Option<String>,
+    lease_revision: Option<String>,
 }
 pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> Result<Redirect> {
     if f.lease_id <= 0 || f.end < f.start {
@@ -795,19 +830,39 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
             .bind(f.lease_id)
             .fetch_one(&mut *tx)
             .await?;
-    if f.proposal_revision
+    if f.lease_revision
         .as_ref()
-        .is_some_and(|draft| !known || draft != &version)
+        .is_some_and(|draft| draft != &version)
+        || f.proposal_revision
+            .as_ref()
+            .is_some_and(|draft| !known || draft != &version)
     {
         return Err(AppError::Invalid(
             "Conditions du bail modifiées. Rechargez et vérifiez les montants de cette période.",
         ));
     }
+    let rebuilt: bool = sqlx::query_scalar(concat!(
+        "SELECT ",
+        retired_overlap!(),
+        " FROM pending_periods m
+         WHERE (m.partial OR ",
+        retired_overlap!(),
+        ") AND m.lease_id=$1 AND m.period_start=$2 AND m.period_end=$3"
+    ))
+    .bind(f.lease_id)
+    .bind(f.start)
+    .bind(f.end)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::Invalid("Période déjà traitée ou invalide."))?;
+    if rebuilt && f.lease_revision.as_deref() != Some(version.as_str()) {
+        return Err(AppError::Invalid(
+            "Rechargez la période retirée et vérifiez les nouvelles dates et les montants avant de confirmer.",
+        ));
+    }
     let due_id: i64 = sqlx::query_scalar(
         "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type)
-         SELECT m.lease_id,m.period_start,m.period_end,$4,$5,$6,$7
-         FROM pending_periods m
-         WHERE m.partial AND m.lease_id=$1 AND m.period_start=$2 AND m.period_end=$3 RETURNING id",
+         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
     )
     .bind(f.lease_id)
     .bind(f.start)
@@ -816,9 +871,26 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
     .bind(rent)
     .bind(charges)
     .bind(charge_type)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::Invalid("Période déjà traitée ou invalide."))?;
+    .fetch_one(&mut *tx)
+    .await?;
+    if rebuilt {
+        // Never confirm today's property parties just because a corrected
+        // interval starts today. Copy the old draft if exactly one retired
+        // snapshot covers the whole interval; otherwise require review of
+        // today's proposal against the historical evidence.
+        sqlx::query("UPDATE rent_dues SET identity_confirmed=false WHERE id=$1")
+            .bind(due_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE rent_dues n SET tenant_name=o.tenant_name,tenant_address=o.tenant_address,
+             rental_address=o.rental_address,ownership=o.ownership,owner_name=o.owner_name,owner_address=o.owner_address
+             FROM rent_dues o WHERE n.id=$1 AND o.lease_id=n.lease_id AND o.cancelled_at IS NOT NULL
+             AND o.period_start<=n.period_start AND o.period_end>=n.period_end
+             AND NOT EXISTS(SELECT FROM rent_dues other WHERE other.lease_id=n.lease_id AND other.cancelled_at IS NOT NULL
+                 AND other.id<>o.id AND other.period_start<=n.period_end AND other.period_end>=n.period_start)"
+        ).bind(due_id).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     // The global list defaults to the current month; always show the newly
     // confirmed historical due, with a return link scoped to its own period.
@@ -896,6 +968,7 @@ struct Pending {
     due_on: NaiveDate,
     charge_type: Option<String>,
     partial_terms_known: bool,
+    rebuilt: bool,
     lease_version: String,
     lease_start: NaiveDate,
     lease_end: Option<NaiveDate>,
@@ -910,7 +983,7 @@ struct PartialProposal<'a> {
 }
 impl Pending {
     fn proposal(&self) -> Option<PartialProposal<'_>> {
-        if !self.partial_terms_known {
+        if self.rebuilt || !self.partial_terms_known {
             return None;
         }
         let first = self.period_start.with_day(1)?;
@@ -1349,12 +1422,12 @@ async fn render_impl(
         if !form_draft.active() {
             schedule(&pool).await?;
         }
-        pending = sqlx::query_as(
-            "SELECT m.*,p.label,m.scheduled_charge_type AS charge_type,l.partial_terms_known,l.xmin::text AS lease_version,l.start_on AS lease_start,l.end_on AS lease_end
+        pending = sqlx::query_as(concat!(
+            "SELECT m.*,p.label,m.scheduled_charge_type AS charge_type,l.partial_terms_known,", retired_overlap!(), " AS rebuilt,l.xmin::text AS lease_version,l.start_on AS lease_start,l.end_on AS lease_end
              FROM pending_periods m JOIN properties p ON p.id=m.property_id JOIN leases l ON l.id=m.lease_id
-             WHERE partial AND ($1::bigint IS NULL OR p.id=$1)
-             ORDER BY m.period_start,p.label",
-        )
+             WHERE (m.partial OR ", retired_overlap!(), ") AND ($1::bigint IS NULL OR p.id=$1)
+             ORDER BY m.period_start,p.label"
+        ))
         .bind(id)
         .fetch_all(&pool)
         .await?;

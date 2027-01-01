@@ -57,6 +57,8 @@ The last day owed (inclusive) is the existing lease end used for scheduling and
 overlap prevention. A known actual departure and key handover date may be recorded
 separately; the portfolio retains its legal letting status until that last day. The operator verifies notice, reletting and the last day owed; these
 facts are not inferred from keys alone ([Service Public: tenant notice](https://www.service-public.gouv.fr/particuliers/vosdroits/F1168)).
+An already adjusted or irregular period, or a changed start boundary, is not automatically prorated from a partial snapshot. After explicitly retiring the affected unprotected dues and saving the verified dates, re-confirm any resulting gap overlapping a retired snapshot from the contractual evidence in **Loyers**. This includes a whole-month gap left by a retired irregular period. The original snapshots remain accessible in the read-only financial history.
+
 If any affected due contains an allocated credit, actual receipt request or archived receipt, the explicit
 departure confirmation places **all** affected periods in reconciliation, preserves
 their original snapshots and payments, and records the last day owed atomically.

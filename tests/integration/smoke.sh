@@ -1827,3 +1827,183 @@ post_request 303 "$request_jul" "requested_on=&consent=no&channel=paper&delivere
 post 400 "/rent/$nov/request/correction" "request_revision=$(request_revision "$nov")&requested_on=&consent=no&retract=yes&reason=Held"
 [[ $(sql "SELECT count(*) FROM receipt_request_changes WHERE due_id=$nov") == 0 ]]
 echo 'Pre-issue request corrections, explicit retraction, stale forms, retirement and voluntary handover passed.'
+
+# Correct independently confirmed partial periods without inventing rent, mode,
+# deadline or current ownership. Both boundaries must be correctable.
+post 303 /properties 'id=0&label=Partial+date+correction&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+clip_prop=$(sql "SELECT id FROM properties WHERE label='Partial date correction'")
+clip_terms="property_id=$clip_prop&tenant_name=Fictional+date+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=5&deposit=900&rent=900&charges=60"
+post 303 /leases "id=0&$clip_terms&start_on=2024-01-10&end_on=2024-01-25&tracking_mode=start"
+clip_lease=$(sql "SELECT id FROM leases WHERE property_id=$clip_prop")
+post 303 /partial "lease_id=$clip_lease&start=2024-01-10&end=2024-01-25&due_on=2024-01-11&rent=410&charges=37&charge_type=flat"
+clip_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$clip_lease")
+clip_parties='ownership=sci&tenant_name=Archived+fictional+tenant&tenant_address=Archived+postal&rental_address=Archived+flat&owner_name=Fictional+past+SCI&owner_address=Archived+owner+address'
+post 303 "/rent/$clip_due/identity" "$clip_parties"
+clip_before=$(sql "SELECT to_jsonb(d)-'cancelled_at' FROM rent_dues d WHERE id=$clip_due")
+clip_end="id=$clip_lease&$clip_terms&start_on=2024-01-10&end_on=2024-01-20"
+post 200 /leases "$clip_end"
+grep -Fq 'Aucun prorata ne sera calculé automatiquement' "$tmp/response"
+assert_absent 'name="final_rent"' "$tmp/response"
+clip_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$clip_key" ]]
+[[ $(sql "SELECT end_on FROM leases WHERE id=$clip_lease") == 2024-01-25 ]]
+[[ $(sql "SELECT cancelled_at IS NULL FROM rent_dues WHERE id=$clip_due") == t ]]
+# Events which return the paid total to zero still invalidate the original review.
+post 303 /payments "due_id=$clip_due&external_reference=CLIP-REVERSED&amount=1&received_on=2024-01-11"
+clip_credit=$(sql "SELECT id FROM payments WHERE external_reference='CLIP-REVERSED'")
+post 303 "/payments/$clip_credit/corrections" "due_id=$clip_due&revision=0&kind=reverse&reason=Fictional+incorrect+entry"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$clip_due") == 0 ]]
+post 400 /leases "$clip_end&retire_unpaid=true&exit_key=$clip_key"
+[[ $(sql "SELECT cancelled_at IS NULL FROM rent_dues WHERE id=$clip_due") == t ]]
+post 200 /leases "$clip_end"
+clip_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+post 400 /leases "$clip_end&retire_unpaid=true&exit_key=$clip_key&final_rent=123&final_charges=5&final_deadline=2024-01-11"
+post 303 /leases "$clip_end&retire_unpaid=true&exit_key=$clip_key"
+post 400 /leases "$clip_end&retire_unpaid=true&exit_key=$clip_key"
+[[ $(sql "SELECT to_jsonb(d)-'cancelled_at' FROM rent_dues d WHERE id=$clip_due") == "$clip_before" ]]
+[[ $(sql "SELECT cancelled_at IS NOT NULL FROM rent_dues WHERE id=$clip_due") == t ]]
+[[ $(sql "SELECT count(*) FROM rent_ledger WHERE property_id=$clip_prop") == 0 ]]
+get 200 "/properties/$clip_prop/rent?pending=1"
+grep -Fq 'Période à reconfirmer après retrait' "$tmp/response"
+grep -Fq "name=\"lease_id\" value=\"$clip_lease\"" "$tmp/response"
+assert_absent 'Proposition modifiable' "$tmp/response"
+clip_rebuild="lease_id=$clip_lease&start=2024-01-10&end=2024-01-20&due_on=2024-01-11&rent=275&charges=21&charge_type=provisions"
+clip_revision=$(sql "SELECT xmin::text FROM leases WHERE id=$clip_lease")
+post 400 /partial "$clip_rebuild"
+post 303 /leases "${clip_end/tenant_email=/tenant_email=fictitious%40example.invalid}"
+post 400 /partial "$clip_rebuild&lease_revision=$clip_revision"
+[[ $(sql "SELECT count(*) FROM rent_ledger WHERE property_id=$clip_prop") == 0 ]]
+clip_revision=$(sql "SELECT xmin::text FROM leases WHERE id=$clip_lease")
+post 303 /partial "$clip_rebuild&lease_revision=$clip_revision"
+post 400 /partial "$clip_rebuild&lease_revision=$clip_revision"
+clip_new=$(sql "SELECT id FROM rent_dues WHERE lease_id=$clip_lease AND cancelled_at IS NULL")
+[[ $(sql "SELECT period_start||'|'||period_end||'|'||rent_cents||'|'||charges_cents||'|'||charge_type||'|'||ownership||'|'||owner_name||'|'||identity_confirmed FROM rent_dues WHERE id=$clip_new") == '2024-01-10|2024-01-20|27500|2100|provisions|sci|Fictional past SCI|false' ]]
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$clip_credit AND kind='reverse'") == 1 ]]
+# A second correction may clip the start. Two retired snapshots now overlap;
+# their differing historical owners must not be chosen arbitrarily.
+post 303 "/rent/$clip_new/identity" "${clip_parties/Fictional+past+SCI/Another+fictional+SCI}"
+clip_new_before=$(sql "SELECT to_jsonb(d)-'cancelled_at' FROM rent_dues d WHERE id=$clip_new")
+clip_start="id=$clip_lease&$clip_terms&start_on=2024-01-15&end_on=2024-01-20"
+post 200 /leases "$clip_start"
+grep -Fq 'Aucun prorata ne sera calculé automatiquement' "$tmp/response"
+clip_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+post 303 /leases "$clip_start&retire_unpaid=true&exit_key=$clip_key"
+[[ $(sql "SELECT to_jsonb(d)-'cancelled_at' FROM rent_dues d WHERE id=$clip_new") == "$clip_new_before" ]]
+clip_revision=$(sql "SELECT xmin::text FROM leases WHERE id=$clip_lease")
+post 400 /partial "$clip_rebuild&lease_revision=$clip_revision"
+post 303 /partial "${clip_rebuild/start=2024-01-10/start=2024-01-15}&lease_revision=$clip_revision"
+[[ $(sql "SELECT period_start||'|'||period_end||'|'||ownership||'|'||identity_confirmed FROM rent_dues WHERE lease_id=$clip_lease AND cancelled_at IS NULL") == '2024-01-15|2024-01-20|personal|false' ]]
+get 200 "/leases/$clip_lease/financial-history"
+grep -Fq '10/01/2024 – 25/01/2024' "$tmp/response"
+grep -Fq '10/01/2024 – 20/01/2024' "$tmp/response"
+grep -Fq 'CLIP-REVERSED' "$tmp/response"
+
+# A historical irregular snapshot crossing months can leave a whole calendar
+# gap after correction. The scheduler must not silently replace it with current terms.
+post 303 /properties 'id=0&label=Cross+month+date+correction&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+cross_prop=$(sql "SELECT id FROM properties WHERE label='Cross month date correction'")
+cross_terms="${clip_terms/property_id=$clip_prop/property_id=$cross_prop}"
+post 303 /leases "id=0&$cross_terms&start_on=2024-01-15&end_on=2024-04-15&tracking_mode=start"
+cross_lease=$(sql "SELECT id FROM leases WHERE property_id=$cross_prop")
+# Deliberately model a pre-calendar-scheduler historical fixture, without credits.
+sql "DELETE FROM rent_dues WHERE lease_id=$cross_lease; INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type) VALUES($cross_lease,'2024-01-15','2024-04-15','2024-01-16',65000,2100,'provisions')"
+cross_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$cross_lease")
+cross_edit="id=$cross_lease&$cross_terms&start_on=2024-01-15&end_on=2024-03-15"
+post 200 /leases "$cross_edit"
+cross_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+post 303 /leases "$cross_edit&retire_unpaid=true&exit_key=$cross_key"
+get 200 "/properties/$cross_prop/rent?pending=1"
+[[ $(sql "SELECT count(*) FROM rent_ledger WHERE property_id=$cross_prop") == 0 ]]
+[[ $(sql "SELECT count(*) FROM pending_periods WHERE lease_id=$cross_lease AND NOT partial") == 1 ]]
+grep -Fq 'Du 01/02/2024 au 29/02/2024.' "$tmp/response"
+get 200 /
+[[ $(sql "SELECT count(*) FROM rent_ledger WHERE property_id=$cross_prop") == 0 ]]
+cross_revision=$(sql "SELECT xmin::text FROM leases WHERE id=$cross_lease")
+post 303 /partial "lease_id=$cross_lease&lease_revision=$cross_revision&start=2024-02-01&end=2024-02-29&due_on=2024-02-06&rent=220&charges=19&charge_type=flat"
+[[ $(sql "SELECT expected FROM rent_ledger WHERE property_id=$cross_prop") == 23900 ]]
+[[ $(sql "SELECT cancelled_at IS NOT NULL FROM rent_dues WHERE id=$cross_due") == t ]]
+
+# Even when a corrected interval starts on the actual business day, the
+# snapshot trigger must not silently confirm today's ownership on a rebuilt due.
+post 303 /properties 'id=0&label=Today+date+correction&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+today_prop=$(sql "SELECT id FROM properties WHERE label='Today date correction'")
+today_terms="${clip_terms/property_id=$clip_prop/property_id=$today_prop}"
+clip_today=$(sql 'SELECT current_date')
+clip_yesterday=$(sql "SELECT '$clip_today'::date-1")
+clip_future=$(sql "SELECT '$clip_today'::date+2")
+post 303 /leases "id=0&$today_terms&start_on=$clip_yesterday&end_on=$clip_future&tracking_mode=start"
+today_lease=$(sql "SELECT id FROM leases WHERE property_id=$today_prop")
+sql "DELETE FROM rent_dues WHERE lease_id=$today_lease; INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type) VALUES($today_lease,'$clip_yesterday','$clip_future','$clip_yesterday',10000,500,'provisions')"
+today_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$today_lease")
+post 303 "/rent/$today_due/identity" "$clip_parties"
+today_edit="id=$today_lease&$today_terms&start_on=$clip_today&end_on=$clip_future"
+post 200 /leases "$today_edit"
+today_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+post 303 /leases "$today_edit&retire_unpaid=true&exit_key=$today_key"
+today_revision=$(sql "SELECT xmin::text FROM leases WHERE id=$today_lease")
+today_gap_end=$(sql "SELECT period_end FROM pending_periods WHERE lease_id=$today_lease AND period_start='$clip_today'")
+[[ -n "$today_gap_end" ]]
+post 303 /partial "lease_id=$today_lease&lease_revision=$today_revision&start=$clip_today&end=$today_gap_end&due_on=$clip_today&rent=100&charges=0&charge_type=provisions"
+[[ $(sql "SELECT ownership||'|'||owner_name||'|'||identity_confirmed FROM rent_dues WHERE lease_id=$today_lease AND cancelled_at IS NULL") == 'sci|Fictional past SCI|false' ]]
+
+# A correct date change must not bypass a valid receipt request, received
+# credit or archived PDF even if the historical period is irregular.
+for protected_kind in request credit receipt; do
+  post 303 /properties "id=0&label=Protected+$protected_kind+partial&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal"
+  protected_prop=$(sql "SELECT id FROM properties WHERE label='Protected $protected_kind partial'")
+  protected_terms="${clip_terms/property_id=$clip_prop/property_id=$protected_prop}"
+  post 303 /leases "id=0&$protected_terms&start_on=2024-01-10&end_on=2024-01-25&tracking_mode=start"
+  protected_lease=$(sql "SELECT id FROM leases WHERE property_id=$protected_prop")
+  post 303 /partial "lease_id=$protected_lease&start=2024-01-10&end=2024-01-25&due_on=2024-01-11&rent=100&charges=0&charge_type=provisions"
+  protected_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$protected_lease")
+  post 303 "/rent/$protected_due/identity" "$clip_parties"
+  protected_edit="id=$protected_lease&$protected_terms&start_on=2024-01-10&end_on=2024-01-20"
+  post 200 /leases "$protected_edit"
+  protected_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+  if [[ "$protected_kind" == request ]]; then
+    post_request 303 "$protected_due" 'requested_on=2024-01-11&consent=no&delivered_on=&channel='
+  else
+    post 303 /payments "due_id=$protected_due&external_reference=CLIP-$protected_kind&amount=100&received_on=2024-01-11"
+    if [[ "$protected_kind" == receipt ]]; then
+      post 303 "/receipts/$protected_due?version=$(due_version "$protected_due")" ''
+    fi
+  fi
+  post 400 /leases "$protected_edit&retire_unpaid=true&exit_key=$protected_key"
+  grep -Fq 'Régularisation nécessaire' "$tmp/response"
+  [[ $(sql "SELECT cancelled_at IS NULL AND NOT reconciliation_required FROM rent_dues WHERE id=$protected_due") == t ]]
+  [[ $(sql "SELECT end_on FROM leases WHERE id=$protected_lease") == 2024-01-25 ]]
+  if [[ "$protected_kind" == request ]]; then
+    # The request returned to its prior absent state, but its correction must
+    # invalidate the pre-request exit review. Preserve the audit on the retired
+    # snapshot, and require a fresh exact financial-period confirmation.
+    post 303 "/rent/$protected_due/request/correction" "request_revision=$(request_revision "$protected_due")&requested_on=&consent=no&retract=yes&reason=Fictional+partial+request+entry+error"
+    [[ $(sql "SELECT requested_on IS NULL FROM receipt_requests WHERE due_id=$protected_due") == t ]]
+    post 400 /leases "$protected_edit&retire_unpaid=true&exit_key=$protected_key"
+    [[ $(sql "SELECT cancelled_at IS NULL AND NOT reconciliation_required FROM rent_dues WHERE id=$protected_due") == t ]]
+    post 200 /leases "$protected_edit"
+    protected_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+    grep -Fq 'Aucun prorata ne sera calculé automatiquement' "$tmp/response"
+    post 303 /leases "$protected_edit&retire_unpaid=true&exit_key=$protected_key"
+    [[ $(sql "SELECT cancelled_at IS NOT NULL AND NOT reconciliation_required FROM rent_dues WHERE id=$protected_due") == t ]]
+    get 200 "/properties/$protected_prop/rent?pending=1"
+    grep -Fq 'Période à reconfirmer après retrait' "$tmp/response"
+    protected_revision=$(sql "SELECT xmin::text FROM leases WHERE id=$protected_lease")
+    protected_partial="lease_id=$protected_lease&start=2024-01-10&end=2024-01-20&due_on=2024-01-11&rent=70&charges=5&charge_type=provisions"
+    post 400 /partial "$protected_partial"
+    post 303 /partial "$protected_partial&lease_revision=$protected_revision"
+    [[ $(sql "SELECT count(*) FROM rent_ledger WHERE property_id=$protected_prop AND expected=7500 AND paid=0") == 1 ]]
+    [[ $(sql "SELECT count(*) FROM receipt_request_changes WHERE due_id=$protected_due AND old_requested_on='2024-01-11' AND new_requested_on IS NULL") == 1 ]]
+    get 200 "/leases/$protected_lease/financial-history"
+    grep -Fq 'Rectification de la demande de quittance' "$tmp/response"
+    grep -Fq 'Fictional partial request entry error' "$tmp/response"
+  fi
+  if [[ "$protected_kind" == receipt ]]; then
+    protected_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+    post 303 /leases "$protected_edit&confirm_reconciliation=true&exit_key=$protected_key"
+    [[ $(sql "SELECT cancelled_at IS NULL AND reconciliation_required FROM rent_dues WHERE id=$protected_due") == t ]]
+    post 400 /leases "${protected_edit/end_on=2024-01-20/end_on=2024-01-19}"
+    [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$protected_due") == 1 ]]
+  fi
+done
+
+echo 'Clipped unpaid historical periods can be retired and reconfirmed without invented amounts; protected periods remain protected.'
