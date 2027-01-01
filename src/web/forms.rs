@@ -87,6 +87,9 @@ impl Draft {
             && self.value("revision", "") == revision.borrow().to_string()
             && self.value("kind", "") == kind
     }
+    pub fn request(&self, kind: &str, id: impl Borrow<i64>, revision: &str) -> bool {
+        self.matches(kind, id) && self.value("request_revision", "") == revision
+    }
     pub fn payment(&self, id: impl Borrow<i64>, version: &str) -> bool {
         !version.is_empty()
             && self.matches("payment", id)
@@ -136,6 +139,7 @@ enum Target {
     Identity(i64),
     DueAmendment(i64),
     Request(i64),
+    RequestCorrection(i64),
     Reconciliation(i64),
     Receipt(i64),
     PaymentReceipt(i64),
@@ -166,6 +170,7 @@ impl Target {
             ["", "rent", n, "identity"] => Some(Self::Identity(id(n)?)),
             ["", "rent", n, "amendment"] => Some(Self::DueAmendment(id(n)?)),
             ["", "rent", n, "request"] => Some(Self::Request(id(n)?)),
+            ["", "rent", n, "request", "correction"] => Some(Self::RequestCorrection(id(n)?)),
             ["", "rent", n, "reconciliation"] => Some(Self::Reconciliation(id(n)?)),
             ["", "receipts", n] => Some(Self::Receipt(id(n)?)),
             ["", "payment-receipts", n] => Some(Self::PaymentReceipt(id(n)?)),
@@ -214,6 +219,7 @@ impl Target {
             Self::Identity(n) => ("identity", n, rent_path(n)),
             Self::DueAmendment(n) => ("due_amendment", n, rent_path(n)),
             Self::Request(n) => ("request", n, rent_path(n)),
+            Self::RequestCorrection(n) => ("request_correction", n, rent_path(n)),
             Self::Reconciliation(n) => ("reconciliation", n, rent_path(n)),
             Self::Receipt(n) => ("receipt", n, rent_path(n)),
             Self::PaymentReceipt(n) => ("payment_receipt", n, "/rent".into()),
@@ -255,6 +261,7 @@ impl Target {
             | Self::Identity(_)
             | Self::DueAmendment(_)
             | Self::Request(_)
+            | Self::RequestCorrection(_)
             | Self::Reconciliation(_)
             | Self::Receipt(_) => Some(draft.id),
             Self::Correction(_) => draft
@@ -473,6 +480,30 @@ mod tests {
         assert!(!draft.due_amendment(13_i64, "12:7:0:0", "terms"));
         let stale = draft.due_amendment(12_i64, "12:8:0:0", "terms");
         assert_eq!(draft.retained("rent", "100,00", stale), "100,00");
+    }
+
+    #[test]
+    fn request_recovery_never_reuses_a_stale_or_other_form_revision() {
+        let draft = Target::RequestCorrection(12).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("request_revision".into(), "12:7:9:false".into()),
+                ("reason".into(), "Mistaken date".into()),
+            ]),
+        );
+        assert!(draft.request("request_correction", 12_i64, "12:7:9:false"));
+        assert!(!draft.request("request_correction", 12_i64, "12:7:10:false"));
+        assert!(!draft.request("request_correction", 12_i64, "12:7:9:true"));
+        assert!(!draft.request("request", 12_i64, "12:7:9:false"));
+        assert!(!draft.request("request_correction", 13_i64, "12:7:9:false"));
+        assert_eq!(
+            draft.retained(
+                "reason",
+                "",
+                draft.request("request_correction", 12_i64, "12:7:10:false")
+            ),
+            ""
+        );
     }
 
     #[test]

@@ -180,6 +180,34 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await history.getByText("Remise enregistrée", { exact: true }).waitFor();
   if (!await partialDelivery.evaluate(element => element.open)) await partialDelivery.locator("summary").click();
   await partialDelivery.getByText(/sur papier/).waitFor();
+  // The actual demand and email consent are independent. Withdraw an
+  // accidental demand before generating the final receipt, through the visible UI.
+  const requestPanel = page.locator("#delivery");
+  await requestPanel.locator('[name="requested_on"]').fill(partialDate);
+  await requestPanel.locator('[name="consent"]').selectOption("yes");
+  await requestPanel.getByRole("button", { name: "Enregistrer le suivi", exact: true }).click();
+  await requestPanel.getByText(/Demande déclarée le/).waitFor();
+  const requestCorrection = page.locator("#request-correction");
+  await requestCorrection.locator("summary").click();
+  await requestCorrection.locator('[name="requested_on"]').fill("");
+  await requestCorrection.getByLabel("Motif de la rectification").fill("Demande saisie par erreur");
+  const invalidRetraction = page.waitForResponse(response => response.request().method() === "POST");
+  await requestCorrection.getByRole("button", { name: "Enregistrer la rectification" }).click();
+  assert.equal((await invalidRetraction).status(), 400);
+  await page.locator("#form-error").waitFor();
+  assert.equal(await requestCorrection.getByLabel("Motif de la rectification").inputValue(), "Demande saisie par erreur");
+  assert.equal(await requestCorrection.locator('[name="requested_on"]').inputValue(), "");
+  await checkReflow(page, "pre-issue request correction controls");
+  await checkAccessibility(page, "320px pre-issue request correction");
+  await requestCorrection.getByLabel(/Confirmer que la demande a été saisie par erreur/).check();
+  await requestCorrection.getByRole("button", { name: "Enregistrer la rectification" }).click();
+  await requestPanel.locator(":scope > p").filter({ hasText: /Aucune demande enregistrée · Accord pour courriel recueilli/ }).waitFor();
+  const requestHistory = page.locator("#request-history");
+  await requestHistory.locator("summary").click();
+  await requestHistory.getByText("Motif : Demande saisie par erreur").waitFor();
+  await checkReflow(page, "request correction history");
+  await checkAccessibility(page, "320px request correction history");
+
   await payment(page, "592,05", "TEST-MOBILE-SOLDE", "2024-05-06");
   assert.equal(await page.locator("#payment-form").count(), 0);
   const finalButton = page.getByRole("button", { name: "Générer la quittance" });
@@ -217,6 +245,9 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await checkAccessibility(page, "320px document correction");
   const correctionForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Enregistrer la déclaration corrigée" }) });
   await correctionForm.getByLabel("Motif de la correction").fill("Remise saisie par erreur");
+  // The earlier pre-issue correction deliberately preserved email consent.
+  // Declaring an email handover without consent must still be rejected.
+  await correctionForm.getByLabel("Accord explicite pour le courriel").selectOption("no");
   await correctionForm.getByLabel("Remise effective").selectOption("email");
   const rejected = page.waitForResponse(r => r.request().method() === "POST");
   await correctionForm.getByRole("button", { name: "Enregistrer la déclaration corrigée" }).click();

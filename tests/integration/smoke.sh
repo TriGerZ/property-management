@@ -96,6 +96,13 @@ get() {
     exit 1
   fi
 }
+request_revision() {
+  sql "SELECT request_revision FROM receipt_request_state WHERE due_id=$1"
+}
+post_request() {
+  local expected="$1" due="$2" data="$3"
+  post "$expected" "/rent/$due/request" "$data&request_revision=$(request_revision "$due")"
+}
 due_version() {
   sql "SELECT concat(d.id,':',d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) FROM rent_dues d WHERE d.id=$1"
 }
@@ -246,7 +253,7 @@ expect_race_pair '303,409'
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='TEST-001'") == 1 ]]
 post 400 /receipts/1 ''
 today=$(sql 'SELECT current_date')
-post 303 /rent/1/request "requested_on=$today&consent=no&delivered_on=&channel="
+post_request 303 1 "requested_on=$today&consent=no&delivered_on=&channel="
 get 200 /rent/1
 grep -q 'règlement intégral en attente' "$tmp/response"
 request -fsS "$base/?month=2026-12" -o "$tmp/partial-dashboard.html"
@@ -296,17 +303,17 @@ grep -q 'avant de générer la quittance' "$tmp/response"
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
 today=$(sql 'SELECT current_date')
 delivery="requested_on=$today&delivered_on=$today&channel=email&signed=yes"
-post 400 /rent/1/request "$delivery&consent=yes"
-post 303 /rent/1/request "requested_on=$today&consent=no&delivered_on=&channel="
+post_request 400 1 "$delivery&consent=yes"
+post_request 303 1 "requested_on=$today&consent=no&delivered_on=&channel="
 race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /receipts/1 '' /receipts/1 ''
 expect_race_pair '303,303'
 [[ $(sql 'SELECT count(*) FROM receipts WHERE due_id=1') == 1 ]]
 get 200 '/?month=2020-01'
 grep -Fq 'Quittance à remettre' "$tmp/response"
-post 400 /rent/1/request "$delivery&consent=no"
-post 400 /rent/1/request "${delivery/signed=yes/signed=}&consent=yes"
-post 303 /rent/1/request "${delivery/requested_on=$today/requested_on=}&consent=yes"
-post 400 /rent/1/request "$delivery&consent=yes"
+post_request 400 1 "$delivery&consent=no"
+post_request 400 1 "${delivery/signed=yes/signed=}&consent=yes"
+post_request 303 1 "${delivery/requested_on=$today/requested_on=}&consent=yes"
+post_request 400 1 "$delivery&consent=yes"
 get 200 /rent/1
 grep -Fq 'par courriel avec accord' "$tmp/response"
 [[ $(sql 'SELECT count(*) FROM receipt_requests WHERE due_id=1 AND requested_on IS NOT NULL AND signed_confirmed') == 1 ]]
@@ -403,7 +410,7 @@ cmp "$tmp/jan.pdf" "$tmp/jan-retry.pdf"
 [[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$jan AND requested_on IS NULL AND delivered_on IS NULL") == 1 ]]
 get 200 '/?month=2020-01'
 grep -Fq 'Quittance à remettre · Cross-property control' "$tmp/response"
-post 303 "/rent/$jan/request" "consent=no&delivered_on=$today&channel=paper&signed=yes"
+post_request 303 "$jan" "consent=no&delivered_on=$today&channel=paper&signed=yes"
 [[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$jan AND requested_on IS NULL AND delivered_on IS NOT NULL AND signed_confirmed") == 1 ]]
 get 200 '/?month=2020-01'
 assert_absent 'Quittance à remettre · Cross-property control' "$tmp/response"
@@ -750,7 +757,7 @@ grep -Fq 'Solde à vérifier : 396,00 €' "$tmp/response"
 # are deliberately crafted to bypass the UI; the due lock must reject each.
 nov_payment=$(sql "SELECT id FROM payments WHERE external_reference='EXIT-CREDIT'")
 post 303 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=correct&amount=110&received_on=2024-11-05&reason=Historical+correction"
-post 303 "/rent/$nov/request" 'requested_on=2024-11-06&consent=yes&delivered_on=&channel='
+post_request 303 "$nov" 'requested_on=2024-11-06&consent=yes&delivered_on=&channel='
 sql "UPDATE rent_dues SET identity_confirmed=true WHERE id=$nov"
 post 303 "/payment-receipts/$nov_payment" ''
 get 200 "/payment-receipts/$nov_payment"
@@ -795,7 +802,7 @@ protected_http_operations() {
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/payment-receipts/$nov_payment/delivery" "consent=no&delivered_on=$today&channel=paper&signed=yes"
   grep -Fq 'Décompte initial protégé' "$tmp/response"
-  post 400 "/rent/$nov/request" 'requested_on=2024-11-06&consent=no&delivered_on=&channel='
+  post_request 400 "$nov" 'requested_on=2024-11-06&consent=no&delivered_on=&channel='
   grep -Fq 'Décompte initial protégé' "$tmp/response"
 }
 protected_http_operations
@@ -1485,7 +1492,7 @@ post 303 "$full_review" "revision=$full_revision&kind=delivery&reason=Erreur+de+
 [[ $(sql "SELECT count(*) FROM document_review_events WHERE receipt_due_id=1 AND kind='delivery' AND old_delivered_on IS NOT NULL AND old_channel='email' AND new_delivered_on IS NULL") == 1 ]]
 [[ $(sql 'SELECT delivered_on IS NULL AND NOT signed_confirmed FROM receipt_requests WHERE due_id=1') == t ]]
 post 400 "$full_review" "revision=$full_revision&kind=delivery&reason=Stale&consent=no&channel=paper&delivered_on=$today&signed=yes"
-post 400 /rent/1/request "consent=no&channel=paper&delivered_on=$today&signed=yes"
+post_request 400 1 "consent=no&channel=paper&delivered_on=$today&signed=yes"
 get 200 '/?month=2020-01'
 grep -Fq 'Quittance à remettre · Appartement test' "$tmp/response"
 full_revision=$(document_revision "$full_review")
@@ -1709,3 +1716,114 @@ post 303 "$stale_move_path" "due_id=$stale_jan&revision=0&kind=transfer&source_v
 [[ $(sql "SELECT due_id FROM payments WHERE id=$stale_move_payment") == "$stale_jan" ]]
 [[ $(sql "SELECT due_id FROM allocated_payments WHERE id=$stale_move_payment") == "$stale_mar" ]]
 echo 'Observed payment and reallocation snapshots reject stale submits, preserve duplicate handling and support fresh real overpayments.'
+
+# A pre-issue request is an operator declaration, not a document or a payment.
+# Correct a mistaken date and then retract the erroneous request, retaining
+# independent email consent and immutable evidence even after retiring the due.
+post 303 /properties 'id=0&label=Request+review+fixture&address=Fictional+address&kind=Studio&rooms=1&surface=30&ownership=personal'
+request_prop=$(sql "SELECT id FROM properties WHERE label='Request review fixture'")
+request_terms="property_id=$request_prop&tenant_name=Fictional+request+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=5&deposit=90&rent=100&charges=10&start_on=2024-06-01"
+post 303 /leases "id=0&$request_terms&end_on=2024-08-31&tracking_mode=start"
+request_lease=$(sql "SELECT id FROM leases WHERE property_id=$request_prop")
+request_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$request_lease AND period_start='2024-08-01'")
+request_jul=$(sql "SELECT id FROM rent_dues WHERE lease_id=$request_lease AND period_start='2024-07-01'")
+
+# A consent-only record can receive its own first actual request, without
+# pretending consent was a prior request or forcing a correction of it.
+post_request 303 "$request_due" 'requested_on=&consent=yes&delivered_on=&channel='
+[[ $(sql "SELECT requested_on IS NULL AND email_agreed FROM receipt_requests WHERE due_id=$request_due") == t ]]
+# Observe an unprotected departure while the projection has consent but no demand.
+request_end="id=$request_lease&$request_terms&end_on=2024-07-31"
+post 200 /leases "$request_end"
+request_old_exit_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$request_old_exit_key" ]]
+request_initial=$(request_revision "$request_due")
+post_request 303 "$request_due" 'requested_on=2024-08-05&consent=yes&delivered_on=&channel='
+request_v1=$(request_revision "$request_due")
+[[ "$request_initial" != "$request_v1" ]]
+get 200 "/rent/$request_due"
+grep -Fq 'name="request_revision" value="'"$request_v1"'"' "$tmp/response"
+grep -Fq 'Demande reçue le 05/08/2024' "$tmp/response"
+[[ $(sql "SELECT requested_on||'|'||email_agreed FROM receipt_requests WHERE due_id=$request_due") == '2024-08-05|true' ]]
+
+request_fix="/rent/$request_due/request/correction"
+request_old='requested_on=2024-08-05&consent=yes&delivered_on=&channel='
+request_change="request_revision=$request_v1&requested_on=2024-08-06&consent=yes&reason=Verified+incorrect+date"
+# Ordinary form cannot silently mutate an existing request.
+post_request 400 "$request_due" 'requested_on=2024-08-06&consent=yes&delivered_on=&channel='
+post 400 "$request_fix" "request_revision=$request_v1&requested_on=&consent=yes&reason=Missing+confirmation"
+post 400 "$request_fix" "request_revision=$request_v1&requested_on=2024-08-06&consent=yes&retract=yes&reason=Conflicting"
+post 400 "$request_fix" "request_revision=$request_v1&requested_on=2024-08-06&consent=yes&reason="
+post 400 "$request_fix" "request_revision=$request_v1&requested_on=2099-01-01&consent=yes&reason=Future"
+[[ $(sql "SELECT count(*) FROM receipt_request_changes WHERE due_id=$request_due") == 0 ]]
+post 303 "$request_fix" "$request_change"
+post 400 "$request_fix" "$request_change"
+post 400 "/rent/$request_due/request" "$request_old&request_revision=$request_v1"
+request_v2=$(request_revision "$request_due")
+[[ "$request_v1" != "$request_v2" ]]
+[[ $(sql "SELECT old_requested_on||'|'||new_requested_on||'|'||old_email_agreed||'|'||new_email_agreed FROM receipt_request_changes WHERE due_id=$request_due") == '2024-08-05|2024-08-06|true|true' ]]
+
+# A genuine request alone protects the due from automatic retirement.
+post 400 /leases "$request_end"
+request_blocked_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$request_blocked_key" ]]
+[[ $(sql "SELECT end_on FROM leases WHERE id=$request_lease") == 2024-08-31 ]]
+
+request_retract="request_revision=$request_v2&requested_on=&consent=yes&retract=yes&reason=No+actual+request"
+race "SELECT id FROM rent_dues WHERE id=$request_due FOR UPDATE" "$request_fix" "$request_retract" "$request_fix" "$request_retract"
+expect_race_pair '303,400'
+[[ $(sql "SELECT count(*) FROM receipt_request_changes WHERE due_id=$request_due") == 2 ]]
+[[ $(sql "SELECT requested_on IS NULL AND email_agreed FROM receipt_requests WHERE due_id=$request_due") == t ]]
+[[ $(sql "SELECT count(*) FROM receipt_request_changes WHERE due_id=$request_due AND old_requested_on='2024-08-06' AND new_requested_on IS NULL AND old_email_agreed AND new_email_agreed") == 1 ]]
+post 400 "/rent/$request_due/request" "$request_old&request_revision=$request_v2"
+post 400 "$request_fix" "$request_retract"
+get 200 "/rent/$request_due"
+grep -Fq 'Aucune demande enregistrée' "$tmp/response"
+grep -Fq 'Historique des rectifications de la demande' "$tmp/response"
+grep -Fq 'No actual request' "$tmp/response"
+assert_absent 'Demande reçue le' "$tmp/response"
+[[ $(sql "SELECT expected||'|'||paid FROM rent_ledger WHERE id=$request_due") == '11000|0' ]]
+post 400 "/receipts/$request_due" ''
+
+# The retracted request no longer protects an otherwise unpaid period. The
+# stale protected confirmation cannot create a held claim, and the fresh
+# retirement preserves the complete request correction evidence.
+post 400 /leases "$request_end&confirm_reconciliation=true&exit_key=$request_blocked_key"
+# The previous unprotected review is stale too, despite the request returning
+# to its original absent state (ABA).
+post 400 /leases "$request_end&retire_unpaid=true&exit_key=$request_old_exit_key"
+post 200 /leases "$request_end"
+request_exit_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$request_exit_key" ]]
+post 303 /leases "$request_end&retire_unpaid=true&exit_key=$request_exit_key"
+[[ $(sql "SELECT cancelled_at IS NOT NULL AND NOT reconciliation_required FROM rent_dues WHERE id=$request_due") == t ]]
+[[ $(sql "SELECT count(*) FROM receipt_request_changes WHERE due_id=$request_due") == 2 ]]
+get 200 "/leases/$request_lease/financial-history"
+grep -Fq 'Rectification de la demande de quittance' "$tmp/response"
+grep -Fq 'No actual request' "$tmp/response"
+grep -Fq 'Demande déclarée le 06/08/2024' "$tmp/response"
+assert_absent 'method="post"' "$tmp/response"
+post 404 "$request_fix" "request_revision=$(request_revision "$request_due")&requested_on=2024-08-05&consent=yes&reason=Retired"
+
+# A second erroneous demand is withdrawn without inventing consent. An actual
+# later receipt remains optional, and the stale pre-PDF form cannot rewrite it.
+post_request 303 "$request_jul" 'requested_on=2024-07-05&consent=no&delivered_on=&channel='
+request_jul_revision=$(request_revision "$request_jul")
+post 303 "/rent/$request_jul/request/correction" "request_revision=$request_jul_revision&requested_on=&consent=no&retract=yes&reason=Mistaken+demand"
+post_request 303 "$request_jul" 'requested_on=2024-07-06&consent=no&delivered_on=&channel='
+[[ $(sql "SELECT requested_on FROM receipt_requests WHERE due_id=$request_jul") == 2024-07-06 ]]
+request_jul_revision=$(request_revision "$request_jul")
+post 303 "/rent/$request_jul/request/correction" "request_revision=$request_jul_revision&requested_on=&consent=no&retract=yes&reason=Another+verified+entry+error"
+post 303 "/rent/$request_jul/identity" 'ownership=personal&tenant_name=Fictional+request+tenant&tenant_address=Fictional+address&rental_address=Fictional+address&owner_name=Fictional+owner&owner_address=Fictional+office'
+post 303 /payments "due_id=$request_jul&external_reference=REQUEST-JULY&amount=110&received_on=2024-07-05"
+request_before_pdf=$(request_revision "$request_jul")
+post 303 "/receipts/$request_jul" ''
+[[ $(sql "SELECT requested_on IS NULL AND NOT email_agreed AND delivered_on IS NULL FROM receipt_requests WHERE due_id=$request_jul") == t ]]
+post 400 "/rent/$request_jul/request/correction" "request_revision=$request_before_pdf&requested_on=2024-07-06&consent=no&reason=Stale"
+post 400 "/rent/$request_jul/request" "request_revision=$request_before_pdf&requested_on=2024-07-06&consent=no&delivered_on=&channel="
+post_request 303 "$request_jul" "requested_on=&consent=no&channel=paper&delivered_on=$today&signed=yes"
+[[ $(sql "SELECT requested_on IS NULL AND delivered_on IS NOT NULL FROM receipt_requests WHERE due_id=$request_jul") == t ]]
+[[ $(sql "SELECT count(*) FROM receipt_request_changes WHERE due_id=$request_jul") == 2 ]]
+post 400 "/rent/$nov/request/correction" "request_revision=$(request_revision "$nov")&requested_on=&consent=no&retract=yes&reason=Held"
+[[ $(sql "SELECT count(*) FROM receipt_request_changes WHERE due_id=$nov") == 0 ]]
+echo 'Pre-issue request corrections, explicit retraction, stale forms, retirement and voluntary handover passed.'

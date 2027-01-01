@@ -56,6 +56,7 @@ struct HistoryPage {
     payments: Vec<OriginalPayment>,
     revisions: Vec<Revision>,
     amendments: Vec<super::due_amendments::Audit>,
+    request_changes: Vec<super::delivery::RequestChange>,
 }
 
 impl HistoryPage {
@@ -83,6 +84,16 @@ impl HistoryPage {
     ) -> impl Iterator<Item = &super::due_amendments::Audit> {
         let due_id = *due_id.borrow();
         self.amendments.iter().filter(move |a| a.due_id == due_id)
+    }
+
+    fn request_changes_for(
+        &self,
+        due_id: impl std::borrow::Borrow<i64>,
+    ) -> impl Iterator<Item = &super::delivery::RequestChange> {
+        let due_id = *due_id.borrow();
+        self.request_changes
+            .iter()
+            .filter(move |c| c.due_id == due_id)
     }
 
     fn money(&self, cents: impl std::borrow::Borrow<i64>) -> String {
@@ -136,6 +147,7 @@ pub async fn history(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<
             payments,
             revisions,
             amendments: super::due_amendments::audits(&pool, None, Some(id)).await?,
+            request_changes: super::delivery::request_changes(&pool, None, Some(id)).await?,
         }
         .render()?,
     ))
@@ -186,6 +198,15 @@ mod tests {
                 },
             ],
             amendments: vec![],
+            request_changes: vec![super::super::delivery::RequestChange {
+                due_id: 42,
+                old_requested_on: Some(day),
+                old_email_agreed: true,
+                new_requested_on: None,
+                new_email_agreed: true,
+                reason: "Mistaken <request>".into(),
+                changed_on: day,
+            }],
             revisions: vec![
                 Revision {
                     payment_id: 7,
@@ -219,6 +240,10 @@ mod tests {
             "Original ",
             "Wrong allocation",
             "Actual repayment",
+            "Rectification de la demande de quittance",
+            "Demande déclarée le 01/01/2024",
+            "Aucune demande enregistrée · Accord pour courriel recueilli",
+            "Mistaken ",
             "Remboursement réel déclaré",
             "50,00 € remboursés",
             "href=\"/receipts/42\"",
@@ -230,6 +255,7 @@ mod tests {
             "Unrelated allocation",
             "method=\"post\"",
             "Original <fictif>",
+            "Mistaken <request>",
         ] {
             assert!(!html.contains(absent), "{absent}");
         }
