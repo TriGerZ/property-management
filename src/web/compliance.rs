@@ -362,6 +362,9 @@ struct Contract {
     property_ownership: String,
     kind: String,
     charge_type: String,
+    terms_on: NaiveDate,
+    prior_charge_mode_differs: bool,
+    charge_context: String,
     rent_cents: Option<i64>,
     deposit_cents: Option<i64>,
     deposit_basis_rent_cents: Option<i64>,
@@ -378,9 +381,26 @@ struct Contract {
     start_on: NaiveDate,
 }
 
+impl Contract {
+    fn charge_context_token(&self) -> String {
+        // A newly confirmed period may reveal a conflicting historic mode
+        // without changing the lease row or current term interval.
+        format!("{}:{}", self.charge_context, self.prior_charge_mode_differs)
+    }
+
+    fn charge_context_matches(&self, submitted: Option<&str>) -> bool {
+        // Every review must observe the applicable mode. An older form without
+        // this token cannot overwrite evidence, even on a lease without history.
+        submitted.is_some_and(|value| value == self.charge_context_token())
+    }
+}
+
 async fn contract(db: &mut sqlx::PgConnection, id: i64) -> Result<Contract> {
-    Ok(sqlx::query_as("SELECT l.id,l.property_id,l.tenant_name,p.label property_label,p.ownership property_ownership,coalesce(l.kind,'') kind,coalesce(charge_type,'') charge_type,rent_cents,deposit_cents,deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,deposit_basis_provisional,qualifying_share,advance_months,signed_on,energy_class,
-    coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today,l.keys_returned_on,l.start_on FROM leases l JOIN properties p ON p.id=l.property_id WHERE l.id=$1")
+    Ok(sqlx::query_as(concat!("SELECT l.id,l.property_id,l.tenant_name,p.label property_label,p.ownership property_ownership,coalesce(l.kind,'') kind,coalesce(effective.charge_type,'') charge_type,effective.rent_cents,l.deposit_cents,l.deposit_basis_rent_cents,l.deposit_basis_kind,l.deposit_basis_advance_months,l.deposit_basis_provisional,l.qualifying_share,l.advance_months,l.signed_on,l.energy_class,
+    reference.day terms_on,(EXISTS(SELECT FROM lease_term_history earlier WHERE earlier.lease_id=l.id AND earlier.valid_until>l.start_on AND earlier.valid_until<=reference.day AND earlier.charge_type IS DISTINCT FROM effective.charge_type)
+    OR EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=l.id AND d.cancelled_at IS NULL AND d.period_start<=reference.day AND d.period_end>=l.start_on AND d.charge_type IS NOT NULL AND d.charge_type IS DISTINCT FROM effective.charge_type)) prior_charge_mode_differs,
+    concat(l.xmin::text,':',coalesce(h.valid_until::text,'-'),':',coalesce(effective.charge_type,'-')) charge_context,
+    coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today,l.keys_returned_on,l.start_on FROM leases l JOIN properties p ON p.id=l.property_id", super::lease_terms::effective_terms_join!(), " WHERE l.id=$1"))
         .bind(id).fetch_one(db).await?)
 }
 
@@ -403,6 +423,9 @@ pub(super) async fn review_with_draft(pool: PgPool, id: i64, draft: Draft) -> Re
     if draft.active()
         && draft.value("revision", "") == page.lease.revision.to_string()
         && draft.value("lease_keys_on", "") == page.keys_label()
+        && page
+            .lease
+            .charge_context_matches(Some(&draft.value("charge_context", "")))
     {
         // Only controls in the saved revision may retain submitted values.
         // Recompute legal alerts only after the corrected review is saved.
@@ -437,6 +460,12 @@ pub async fn save(
     if facts.remove("revision").as_deref() != Some(&lease.revision.to_string()) {
         return Err(AppError::Invalid(
             "Contrôle modifié entre-temps. Rechargez la page.",
+        ));
+    }
+    let submitted_charge_context = facts.remove("charge_context");
+    if !lease.charge_context_matches(submitted_charge_context.as_deref()) {
+        return Err(AppError::Invalid(
+            "Conditions du bail modifiées ou entrées en vigueur. Rechargez le contrôle.",
         ));
     }
     let keys_on = lease
@@ -494,6 +523,41 @@ pub async fn save(
         return Err(AppError::Invalid(
             "Une restitution a déjà été enregistrée. Indiquez le motif de la correction.",
         ));
+    }
+    // A previous review may contain provisions reported before an amendment.
+    // Missing controls (including a form opened under different terms) do
+    // not authorize deletion. An explicit submitted blank remains a correction.
+    let previous_charges: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key,value FROM lease_reviews, jsonb_each_text(facts) WHERE id=$1 AND key IN ('paid','actual','statement')",
+    ).bind(lease.revision).fetch_all(&mut *tx).await?;
+    let had_charge_evidence = previous_charges.iter().any(|(_, value)| !value.is_empty());
+    if lease.charge_type != "provisions"
+        && !lease.prior_charge_mode_differs
+        && !had_charge_evidence
+        && ["paid", "actual", "statement"]
+            .into_iter()
+            .any(|key| facts.get(key).is_some_and(|value| !value.is_empty()))
+    {
+        return Err(AppError::Invalid(
+            "Aucune période de provisions établie. Vérifiez le mode de charges du bail.",
+        ));
+    }
+    for (key, value) in previous_charges {
+        if !value.is_empty() {
+            facts.entry(key).or_insert(value);
+        }
+    }
+    if lease.charge_type != "provisions"
+        && !lease.prior_charge_mode_differs
+        && ["paid", "actual", "statement"]
+            .into_iter()
+            .all(|key| facts.get(key).is_none_or(String::is_empty))
+    {
+        // Explicitly clearing the last retained declarations must be possible,
+        // but no new claims can be created for an all-forfait contract.
+        for key in ["paid", "actual", "statement"] {
+            facts.remove(key);
+        }
     }
     facts.remove("deposit_keys");
     normalize_conditions(&mut facts, lease.keys_returned_on.is_some());
@@ -954,7 +1018,7 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         entry.group,
         diagnostics(facts, &lease)?,
         evidence(facts, kind)?,
-        charges(facts, &lease.charge_type)?,
+        charges(facts, &lease)?,
         works(facts)?,
         departure(facts, kind, &lease)?,
     ];
@@ -1173,25 +1237,62 @@ fn evidence(facts: &Facts, kind: Lease) -> Result<Group> {
     Ok(s.group)
 }
 
-fn charges(facts: &Facts, mode: &str) -> Result<Group> {
+fn charges(facts: &Facts, lease: &Contract) -> Result<Group> {
     let mut s = Section::new(facts, "Charges et informations périodiques");
-    match mode {
-        "provisions" => {
-            let paid = s.amount("paid", "Provisions versées sur l’exercice (€)")?;
-            let actual = s.amount("actual", "Part récupérable justifiée (€)")?;
-            let sent = s.day("statement", "Décompte et répartition envoyés le")?;
-            if let (Some(paid_cents), Some(cost), Some(day)) = (paid, actual, sent) {
-                let statement = Charges::Provisions { paid_cents }
-                    .annual_statement(cost, day)
-                    .ok_or(AppError::Invalid("Date hors limites."))?;
-                let balance = statement.balance_cents;
-                s.note(format!("{} : {}. Régularisation au plus tôt le {}. Justificatifs disponibles jusqu’au {}.",if balance<0{"À rembourser"}else{"Complément"},crate::receipt::money(balance.abs() as i64),statement.earliest_adjustment.format("%d/%m/%Y"),statement.evidence_until.format("%d/%m/%Y")));
-            } else {
-                s.note("Régularisation annuelle à préparer : justifiez les provisions et la répartition.");
-            }
+    let mode = lease.charge_type.as_str();
+    let mode_label = match mode {
+        "provisions" => "provisions",
+        "flat" => "forfait",
+        _ => "à vérifier",
+    };
+    s.note(format!(
+        "Mode de charges {} au {} : {}.",
+        if lease.start_on > lease.today {
+            "prévu"
+        } else {
+            "applicable"
+        },
+        lease.terms_on.format("%d/%m/%Y"),
+        mode_label
+    ));
+    let retained = ["paid", "actual", "statement"]
+        .into_iter()
+        .any(|key| facts.get(key).is_some_and(|value| !value.is_empty()));
+    let ambiguous = lease.prior_charge_mode_differs || (mode != "provisions" && retained);
+    if mode == "flat" {
+        s.note("Forfait : aucune régularisation ultérieure pour les périodes au forfait.");
+    } else if mode != "provisions" {
+        s.note("Mode de charges à vérifier.");
+    }
+    if mode == "provisions" || ambiguous {
+        let paid = s.amount("paid", "Provisions versées sur l’exercice (€)")?;
+        let actual = s.amount("actual", "Part récupérable justifiée (€)")?;
+        let sent = s.day("statement", "Décompte et répartition envoyés le")?;
+        if ambiguous {
+            // No fiscal period is stored for these declarations. A change of
+            // charge method cannot settle, cancel or date earlier provisions.
+            s.note("Vérifiez quelles périodes relèvent des provisions et les déclarations conservées. Aucun solde ni délai calculé sans exercice identifié. Les périodes au forfait ne doivent pas être intégrées à une régularisation des provisions.");
+        } else if let (Some(paid_cents), Some(cost), Some(day)) = (paid, actual, sent) {
+            let statement = Charges::Provisions { paid_cents }
+                .annual_statement(cost, day)
+                .ok_or(AppError::Invalid("Date hors limites."))?;
+            let balance = statement.balance_cents;
+            s.note(format!(
+                "{} : {}. Régularisation au plus tôt le {}. Justificatifs disponibles jusqu’au {}.",
+                if balance < 0 {
+                    "À rembourser"
+                } else {
+                    "Complément"
+                },
+                crate::receipt::money(balance.abs() as i64),
+                statement.earliest_adjustment.format("%d/%m/%Y"),
+                statement.evidence_until.format("%d/%m/%Y")
+            ));
+        } else {
+            s.note(
+                "Régularisation annuelle à préparer : justifiez les provisions et la répartition.",
+            );
         }
-        "flat" => s.note("Forfait : aucune régularisation ultérieure."),
-        _ => s.note("Mode de charges à vérifier."),
     }
     let remote = s.select(
         "remote",
@@ -1624,6 +1725,9 @@ mod tests {
             property_ownership: "personal".into(),
             kind: kind.into(),
             charge_type: "provisions".into(),
+            terms_on: date("2026-12-31").unwrap().unwrap(),
+            prior_charge_mode_differs: false,
+            charge_context: "1:-:provisions".into(),
             rent_cents: Some(90000),
             deposit_cents: Some(90000),
             deposit_basis_rent_cents: Some(90000),
@@ -2238,6 +2342,77 @@ mod tests {
         assert!(!facts.contains_key("deposit_returned_on"));
         assert!(!facts.contains_key("deposit_reference"));
         assert!(!facts.contains_key("deposit_returned_amount"));
+    }
+
+    #[test]
+    fn charge_review_preserves_declarations_without_inventing_a_mixed_period_balance() {
+        let facts = Facts::from_iter(
+            [
+                ("paid", "100"),
+                ("actual", "99.99"),
+                ("statement", "2026-01-31"),
+            ]
+            .map(|(k, v)| (k.into(), v.into())),
+        );
+        let mut lease = example_contract("furnished");
+        let ordinary = charges(&facts, &lease).unwrap();
+        assert!(
+            ordinary
+                .notes
+                .iter()
+                .any(|note| note.contains("À rembourser : 0,01 €"))
+        );
+        for mode in ["flat", "provisions"] {
+            lease.charge_type = mode.into();
+            lease.prior_charge_mode_differs = true;
+            let group = charges(&facts, &lease).unwrap();
+            assert!(
+                group
+                    .notes
+                    .iter()
+                    .any(|note| note.contains("Aucun solde ni délai calculé"))
+            );
+            assert!(
+                !group
+                    .notes
+                    .iter()
+                    .any(|note| note.contains("À rembourser") || note.contains("Complément"))
+            );
+            for (key, value) in &facts {
+                assert!(
+                    group
+                        .fields
+                        .iter()
+                        .any(|field| field.name == *key && field.value == *value)
+                );
+            }
+        }
+        lease.prior_charge_mode_differs = false;
+        lease.charge_type = "flat".into();
+        assert!(
+            charges(&facts, &lease)
+                .unwrap()
+                .fields
+                .iter()
+                .any(|field| field.name == "paid")
+        );
+        assert!(
+            !charges(&Facts::new(), &lease)
+                .unwrap()
+                .fields
+                .iter()
+                .any(|field| field.name == "paid")
+        );
+    }
+
+    #[test]
+    fn effective_charge_context_invalidates_boundary_and_stale_review() {
+        let mut lease = example_contract("furnished");
+        assert!(!lease.charge_context_matches(None));
+        assert!(!lease.charge_context_matches(Some("1:2026-12-01:flat:false")));
+        assert!(lease.charge_context_matches(Some("1:-:provisions:false")));
+        lease.charge_context = "1:-:flat".into();
+        assert!(!lease.charge_context_matches(Some("1:-:provisions:false")));
     }
 
     #[test]

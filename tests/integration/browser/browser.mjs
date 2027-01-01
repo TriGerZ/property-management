@@ -809,6 +809,55 @@ async function exerciseDepositBasis(browser) {
   } finally { await context.close(); }
 }
 
+async function exerciseEffectiveLeaseTerms(browser) {
+  const property = await createProperty("Conditions effectives fictives navigateur");
+  const calendar = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  const first = offset => new Date(Date.UTC(Number(calendar.year), Number(calendar.month) - 1 + offset, 1)).toISOString().slice(0, 10);
+  const terms = { property_id: property, tenant_name: "Locataire fictif conditions effectives", tenant_email: "", kind: "furnished",
+    start_on: first(-1), end_on: "", tracking_mode: "start", charge_type: "provisions", rent: "900", charges: "100", due_day: "5", deposit: "0" };
+  const submit = async data => fetch(new URL("/leases", base), { method: "POST", headers: { Origin: base.origin },
+    body: new URLSearchParams(data), redirect: "manual", signal: AbortSignal.timeout(10_000) });
+  assert.equal((await submit({ id: "0", ...terms })).status, 303);
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto(new URL(`/properties/${property}/leases`, base).href);
+    const card = page.locator(".lease-card");
+    const reviewLink = await card.getByRole("link", { name: "Obligations du bail" }).getAttribute("href");
+    const id = /^\/leases\/(\d+)\/review$/.exec(reviewLink)?.[1];
+    assert(id);
+    await card.getByRole("link", { name: "Modifier le bail" }).click();
+    const version = await page.locator('[name="lease_version"]').inputValue();
+    assert.equal((await submit({ id, lease_version: version, ...terms, tracking_mode: "", charge_type: "flat", rent: "970", charges: "110", due_day: "7",
+      terms_effective_on: first(1), confirm_old_terms: "yes" })).status, 303);
+    for (const width of [1280, 320]) {
+      const device = await browser.newContext({ viewport: { width, height: 844 }, isMobile: width === 320, hasTouch: width === 320 });
+      try {
+        const page = await device.newPage();
+        const card = page.locator(".lease-card");
+        await page.goto(new URL(`/properties/${property}/leases`, base).href);
+        assert.match(await card.locator("dl").textContent(), /900,00 €.*100,00 €/s);
+        assert.match(await card.getByText("Conditions programmées au", { exact: false }).textContent(), /970,00 €.*110,00 €.*forfait/s);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+        await checkAccessibility(page, `effective lease card ${width}px`);
+        await card.getByRole("link", { name: "Obligations du bail" }).click();
+        await page.locator("summary").filter({ hasText: "Charges et informations" }).click();
+        assert.match(await page.locator(".review-context").textContent(), /900,00 €/);
+        assert.equal(await page.locator('[name="paid"]').count(), 1);
+        assert.equal(await page.getByText("Forfait : aucune régularisation ultérieure", { exact: false }).count(), 0);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+        await checkAccessibility(page, `effective charge review ${width}px`);
+        await page.goto(new URL(`/properties/${property}/lease?edit=${id}`, base).href);
+        assert.equal(await page.locator('[name="rent"]').inputValue(), "970,00");
+        assert.equal(await page.locator('[name="charges"]').inputValue(), "110,00");
+        assert.equal(await page.locator('[name="charge_type"]').inputValue(), "flat");
+      } finally { await device.close(); }
+    }
+  } finally { await context.close(); }
+}
+
 async function exerciseWebKitSmoke() {
   const safariEngine = await webkit.launch();
   try {
@@ -852,6 +901,7 @@ try {
   await exerciseBankCredits(browser);
   await exercisePartialDateCorrection(browser);
   await exerciseDepositBasis(browser);
+  await exerciseEffectiveLeaseTerms(browser);
 } finally {
   await browser.close();
 }

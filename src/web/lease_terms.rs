@@ -3,6 +3,22 @@ use super::{AppError, LeaseForm, LeaseSaveError, LeaseStep};
 use chrono::{Datelike, NaiveDate};
 use sqlx::PgConnection;
 
+// Read the same exclusive term-history boundaries used by the due scheduler.
+// A lease card is a contractual summary, not a reconstruction of actual dues.
+// For future leases use the first day; for completed leases use the last day due.
+// Keep nullable historical fields distinct from those of the latest amendment.
+macro_rules! effective_terms_join {
+    () => {
+        " CROSS JOIN LATERAL (SELECT greatest(l.start_on,least(current_date,coalesce(l.end_on,current_date))) AS day) reference
+          LEFT JOIN LATERAL (SELECT * FROM lease_term_history WHERE lease_id=l.id AND valid_until>reference.day ORDER BY valid_until LIMIT 1) h ON true
+          CROSS JOIN LATERAL (SELECT coalesce(h.rent_cents,l.rent_cents) rent_cents,coalesce(h.charges_cents,l.charges_cents) charges_cents,
+            CASE WHEN h.lease_id IS NOT NULL THEN h.charge_type ELSE l.charge_type END charge_type,
+            CASE WHEN h.lease_id IS NOT NULL THEN h.due_day ELSE l.due_day END due_day) effective
+          "
+    };
+}
+pub(super) use effective_terms_join;
+
 type Terms<'a> = (Option<i64>, Option<i64>, Option<&'a str>, Option<i32>);
 
 fn invalid(message: &'static str) -> LeaseSaveError {

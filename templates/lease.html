@@ -51,7 +51,7 @@
 <section><h3>3 / 3 · Conditions financières</h3>
 <p>Pour une archive sans suivi financier, laissez les montants inconnus vides. Ne saisissez pas zéro à défaut de justificatif.</p>
 {% if l.id>0 && edit.financial_tracking %}
-{% if !edit.terms_effective_on.is_empty() && (edit.end_on.is_empty() || edit.terms_effective_on<=edit.end_on) %}<p>Dernières conditions applicables à partir du {{ self.date_label(edit.terms_effective_on) }}.</p>{% endif %}
+{% if edit.terms_effective_on > edit.display_terms_on %}{% if edit.end_on.is_empty() || edit.terms_effective_on<=edit.end_on %}<p class="callout">Les champs reprennent les conditions programmées au {{ self.date_label(edit.terms_effective_on) }}, pas les conditions applicables aujourd’hui ou à l’entrée du bail.</p>{% else %}<p>Les champs reprennent les dernières conditions enregistrées, à partir du {{ self.date_label(edit.terms_effective_on) }} (hors période du bail).</p>{% endif %}{% else if !edit.terms_effective_on.is_empty() %}<p>Dernières conditions applicables à partir du {{ self.date_label(edit.terms_effective_on) }}.</p>{% endif %}
 <label>Date d’effet des nouvelles conditions (si elles changent)<input type="date" name="terms_effective_on" value="{{ l.terms_effective_on }}"></label>
 <p>Choisissez le premier jour d’un mois non encore créé. Les échéances antérieures et les documents restent inchangés. Pour corriger uniquement les conditions descriptives d’un bail terminé ou compléter un bail ancien, laissez cette date vide.</p>
 <label><input name="confirm_old_terms" value="yes" type="checkbox" {% if l.confirm_old_terms.as_deref()==Some("yes") %}checked{% endif %}>J’ai vérifié les conditions applicables aux périodes antérieures concernées.</label>

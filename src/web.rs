@@ -1109,6 +1109,11 @@ struct Lease {
     status: String,
     lease_version: String,
     terms_effective_on: String,
+    display_terms_on: String,
+    display_rent_cents: Option<i64>,
+    display_charges_cents: Option<i64>,
+    display_charge_type: String,
+    display_due_day: String,
     financial_tracking: bool,
     tracking_start_on: String,
 }
@@ -1541,16 +1546,16 @@ async fn render_impl(
         vec![]
     } else {
         sqlx::query_as::<_, Property>(
-            "SELECT p.id,p.label,p.address,p.kind,coalesce(p.surface::text,'') surface,
+            concat!("SELECT p.id,p.label,p.address,p.kind,coalesce(p.surface::text,'') surface,
              coalesce(p.rooms::text,'') rooms,p.ownership,p.landlord_name,p.landlord_address,p.use_profile,
              active.id IS NOT NULL occupied,coalesce(active.tenant_name,'') tenant_name,
              coalesce(active.rent_cents+active.charges_cents,0)::bigint current_amount
              FROM properties p LEFT JOIN LATERAL (
-               SELECT l.id,l.tenant_name,coalesce(h.rent_cents,l.rent_cents) rent_cents,coalesce(h.charges_cents,l.charges_cents) charges_cents
-                FROM leases l LEFT JOIN LATERAL (SELECT rent_cents,charges_cents FROM lease_term_history WHERE lease_id=l.id AND valid_until>current_date ORDER BY valid_until LIMIT 1) h ON true
-                WHERE property_id=p.id AND current_date BETWEEN start_on AND coalesce(end_on,current_date)
-                ORDER BY start_on DESC,l.id DESC LIMIT 1
-             ) active ON true WHERE $1::bigint IS NULL OR p.id=$1 ORDER BY p.label",
+               SELECT l.id,l.tenant_name,effective.rent_cents,effective.charges_cents
+                FROM leases l", lease_terms::effective_terms_join!(), "
+                WHERE l.property_id=p.id AND current_date BETWEEN l.start_on AND coalesce(l.end_on,current_date)
+                ORDER BY l.start_on DESC,l.id DESC LIMIT 1
+             ) active ON true WHERE $1::bigint IS NULL OR p.id=$1 ORDER BY p.label"),
         )
         .bind(id)
         .fetch_all(&pool)
@@ -1578,22 +1583,24 @@ async fn render_impl(
     let mut edit = Lease::default();
     if matches!(section, "overview" | "leases" | "lease") {
         leases = sqlx::query_as::<_, Lease>(
-            "SELECT id,CASE WHEN qualifying_share THEN 'yes' ELSE '' END qualifying_share,
-             coalesce(advance_months::text,'') advance_months,coalesce(signed_on::text,'') signed_on,
-             coalesce(energy_class,'') energy_class,tenant_name,coalesce(tenant_email,'') tenant_email,tenant_postal_address,coalesce(kind,'') kind,
-             start_on::text,coalesce(end_on::text,'') end_on,
-             coalesce(departure_on::text,'') departure_on,coalesce(keys_returned_on::text,'') keys_returned_on,
-             EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=leases.id AND d.reconciliation_required AND d.reconciliation_resolved_on IS NULL) reconciliation_required,
-             rent_cents,charges_cents,
-             coalesce(charge_type,'') charge_type,coalesce(due_day::text,'') due_day,
-             deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,
-             (deposit_basis_provisional AND start_on>current_date) AS deposit_plan_editable,
-             coalesce(replace((deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
-             CASE WHEN start_on>current_date THEN 'À venir' WHEN end_on<current_date THEN 'Terminé'
-             ELSE 'En cours' END status,financial_tracking,
-             coalesce(greatest(start_on,tracking_start_on)::text,'') tracking_start_on,
-             xmin::text lease_version,coalesce((SELECT max(valid_until)::text FROM lease_term_history h WHERE h.lease_id=leases.id),'') terms_effective_on
-             FROM leases WHERE property_id=$1 ORDER BY start_on DESC",
+            concat!("SELECT l.id,CASE WHEN l.qualifying_share THEN 'yes' ELSE '' END qualifying_share,
+             coalesce(l.advance_months::text,'') advance_months,coalesce(l.signed_on::text,'') signed_on,
+             coalesce(l.energy_class,'') energy_class,l.tenant_name,coalesce(l.tenant_email,'') tenant_email,l.tenant_postal_address,coalesce(l.kind,'') kind,
+             l.start_on::text,coalesce(l.end_on::text,'') end_on,
+             coalesce(l.departure_on::text,'') departure_on,coalesce(l.keys_returned_on::text,'') keys_returned_on,
+             EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=l.id AND d.reconciliation_required AND d.reconciliation_resolved_on IS NULL) reconciliation_required,
+             l.rent_cents,l.charges_cents,
+             coalesce(l.charge_type,'') charge_type,coalesce(l.due_day::text,'') due_day,
+             l.deposit_basis_rent_cents,l.deposit_basis_kind,l.deposit_basis_advance_months,
+             (l.deposit_basis_provisional AND l.start_on>current_date) AS deposit_plan_editable,
+             coalesce(replace((l.deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
+             CASE WHEN l.start_on>current_date THEN 'À venir' WHEN l.end_on<current_date THEN 'Terminé'
+             ELSE 'En cours' END status,l.financial_tracking,
+             coalesce(greatest(l.start_on,l.tracking_start_on)::text,'') tracking_start_on,
+             l.xmin::text lease_version,coalesce((SELECT max(valid_until)::text FROM lease_term_history history WHERE history.lease_id=l.id),'') terms_effective_on,
+             reference.day::text display_terms_on,effective.rent_cents display_rent_cents,effective.charges_cents display_charges_cents,
+             coalesce(effective.charge_type,'') display_charge_type,coalesce(effective.due_day::text,'') display_due_day
+             FROM leases l", lease_terms::effective_terms_join!(), " WHERE l.property_id=$1 ORDER BY l.start_on DESC"),
         )
         .bind(id)
         .fetch_all(&pool)
