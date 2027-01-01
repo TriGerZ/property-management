@@ -1447,8 +1447,13 @@ pub async fn detail(
 pub async fn due_detail(
     State(pool): State<PgPool>,
     Path(id): Path<i64>,
-    Query(q): Query<PageQuery>,
+    OriginalUri(uri): OriginalUri,
 ) -> Result<Html<String>> {
+    // A due's identity is its path. Malformed optional navigation fields
+    // must not prevent access to it; fall back to the direct-link context.
+    let q = Query::<PageQuery>::try_from_uri(&uri)
+        .map(|Query(q)| q)
+        .unwrap_or_default();
     render(pool, "due", None, Some(id), q).await
 }
 pub async fn page(
@@ -1502,10 +1507,23 @@ async fn render_impl(
     section: &str,
     id: Option<i64>,
     due_id: Option<i64>,
-    q: PageQuery,
+    mut q: PageQuery,
     lease_draft: Option<(LeaseForm, String, usize)>,
     form_draft: forms::Draft,
 ) -> Result<Html<String>> {
+    let rent_return = if section == "due" {
+        let context = navigation::RentReturn::from_query(&q);
+        let saved = q.saved.take();
+        // Navigation fields are irrelevant to the due itself. A malformed
+        // context must not prevent opening a valid due or recovering its form.
+        q = context
+            .as_ref()
+            .map_or_else(PageQuery::default, navigation::RentReturn::page_query);
+        q.saved = saved;
+        context
+    } else {
+        None
+    };
     let (today, demo): (NaiveDate, bool) =
         sqlx::query_as("SELECT current_date,current_database()='portfolio_demo'")
             .fetch_one(&pool)
@@ -1759,27 +1777,22 @@ async fn render_impl(
         ),
         _ => Default::default(),
     };
+    let rent_return = rent_return.map(|context| context.with_due_property(dues[0].property_id));
     let back_url = if section == "due" {
-        match q.from.as_deref() {
-            Some("property") => format!(
-                "/properties/{}/rent?{}",
-                dues[0].property_id,
-                rent_query(&month_filter, &filter, 0, page_number)
-            ),
-            Some("rent") => format!(
-                "/rent?{}",
-                rent_query(&month_filter, &filter, selected_property, page_number)
-            ),
-            _ => format!(
-                "/rent?{}",
-                rent_query(
-                    &dues[0].period_start.format("%Y-%m").to_string(),
-                    "all",
-                    0,
-                    1
+        rent_return.as_ref().map_or_else(
+            || {
+                format!(
+                    "/rent?{}",
+                    rent_query(
+                        &dues[0].period_start.format("%Y-%m").to_string(),
+                        "all",
+                        0,
+                        1
+                    )
                 )
-            ),
-        }
+            },
+            navigation::RentReturn::list_url,
+        )
     } else {
         String::new()
     };
@@ -1808,6 +1821,7 @@ async fn render_impl(
         pagination,
         identity_pending,
         back_url,
+        rent_return,
         show_pending: q.pending == Some(1) || pending.len() <= 2 || form_draft.active(),
         document_reviews,
     };

@@ -391,9 +391,80 @@ async function exerciseListNavigation(browser) {
     const second = await rows.evaluateAll(items => items.map(item => item.id.replace("due-", "")));
     assert.equal(new Set([...first, ...second]).size, 12);
     await page.locator(".mobile-records").getByRole("link", { name: "Détail des paiements" }).first().click();
-    await page.getByRole("link", { name: "← Retour aux loyers" }).click();
-    assert.equal(new URL(page.url()).searchParams.get("page"), "2");
-    for (const id of [...first, ...second]) {
+    const checkContext = (detailPage, from) => {
+      const params = new URL(detailPage.url()).searchParams;
+      assert.equal(params.get("from"), from);
+      assert.equal(params.get("month"), "");
+      assert.equal(params.get("filter"), "late");
+      assert.equal(params.get("property"), property);
+      assert.equal(params.get("page"), "2");
+    };
+    const settleFromDetail = async (detailPage, id, from, label) => {
+      checkContext(detailPage, from);
+      // Identity validation is another due action and must carry the same context.
+      const identity = detailPage.locator("#identity-review form");
+      if (await identity.count()) {
+        for (const [field, value] of Object.entries({ tenant_name: "Locataire fictif navigation", tenant_address: "Adresse fictive", rental_address: "Adresse fictive", owner_name: "Bailleur fictif", owner_address: "Adresse fictive" })) {
+          await identity.locator(`[name="${field}"]`).fill(value);
+        }
+        await identity.locator('[name="ownership"]').selectOption("personal");
+        await Promise.all([detailPage.waitForNavigation(), identity.locator('button[type="submit"]').click()]);
+        await detailPage.locator("#identity-review").waitFor({ state: "hidden" });
+        checkContext(detailPage, from);
+      }
+      const payment = detailPage.locator("#payment-form form");
+      const version = await payment.locator('[name="due_version"]').inputValue();
+      const reference = `NAV-${property}-${id}`;
+      await payment.locator('[name="amount"]').fill("invalid");
+      await payment.locator('[name="external_reference"]').fill(reference);
+      await payment.locator('[name="received_on"]').fill("2024-12-31");
+      const [rejected] = await Promise.all([detailPage.waitForNavigation(), payment.getByRole("button", { name: "Confirmer le paiement" }).click()]);
+      assert.equal(rejected.status(), 400);
+      await detailPage.locator("#form-error").waitFor();
+      checkContext(detailPage, from);
+      assert.equal(await payment.locator('[name="amount"]').inputValue(), "invalid");
+      const back = detailPage.getByRole("link", { name: "← Retour aux loyers" });
+      assert.equal(new URL(await back.getAttribute("href"), base).searchParams.get("page"), "2");
+      await checkAccessibility(detailPage, `${label} payment validation recovery`);
+      assert(await detailPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+      await payment.locator('[name="amount"]').fill("120");
+      await Promise.all([detailPage.waitForNavigation(), payment.getByRole("button", { name: "Confirmer le paiement" }).click()]);
+      await detailPage.getByRole("heading", { name: "Générer la quittance" }).waitFor();
+      checkContext(detailPage, from);
+      // A stale request remains refused with the same return context, rather
+      // than letting navigation data bypass the observed financial version.
+      const stale = await detailPage.request.post(new URL(`/payments?${new URL(detailPage.url()).searchParams}`, base).href, {
+        form: { due_id: id, due_version: version, amount: "1", received_on: "2024-12-31", external_reference: `${reference}-STALE` },
+        headers: { Origin: base.origin }, maxRedirects: 0,
+      });
+      assert.equal(stale.status(), 400);
+      assert.match(await stale.text(), /Retour aux loyers/);
+      await Promise.all([detailPage.waitForNavigation(), detailPage.getByRole("button", { name: "Générer la quittance" }).click()]);
+      await detailPage.getByRole("heading", { name: "Quittance générée" }).waitFor();
+      checkContext(detailPage, from);
+      await detailPage.getByRole("link", { name: "← Retour aux loyers" }).click();
+      const result = new URL(detailPage.url());
+      assert.equal(result.pathname, from === "property" ? `/properties/${property}/rent` : "/rent");
+      assert.equal(result.searchParams.get("month"), "");
+      assert.equal(result.searchParams.get("filter"), "late");
+      assert.equal(result.searchParams.get("page"), "2");
+      assert.equal(result.searchParams.get("property"), from === "property" ? "0" : property);
+    };
+    await settleFromDetail(page, second[0], "rent", "320px filtered rent");
+    assert.equal(await rows.count(), 1, "Page two retains the remaining overdue row");
+    const desktop = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    try {
+      const desktopPage = await desktop.newPage();
+      await desktopPage.goto(new URL(`/properties/${property}/rent?month=&filter=late&page=2`, base).href);
+      await desktopPage.locator(".rent-table").getByRole("link", { name: "Détail des paiements" }).first().click();
+      await settleFromDetail(desktopPage, second[1], "property", "Desktop property rent");
+      // With no remaining row on page two, the existing pagination clamps the
+      // result to page one instead of retaining an empty/invalid page window.
+      assert.equal(await desktopPage.locator(".rent-table tbody tr").count(), 10);
+      assert.equal(await desktopPage.getByRole("link", { name: "Suivant" }).count(), 0);
+      await checkAccessibility(desktopPage, "Clamped property rent pagination");
+    } finally { await desktop.close(); }
+    for (const id of first) {
       await post(`/rent/${id}/identity`, { ownership: "personal", tenant_name: "Locataire fictif navigation", tenant_address: "Adresse fictive", rental_address: "Adresse fictive", owner_name: "Bailleur fictif", owner_address: "Adresse fictive" });
       await page.goto(new URL(`/rent/${id}`, base).href);
       await post("/payments", { due_id: id, due_version: await page.locator("#payment-form [name=due_version]").inputValue(), amount: "120", received_on: "2024-12-31", external_reference: `NAV-${property}-${id}` });

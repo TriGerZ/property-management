@@ -8,7 +8,7 @@
   {% if (*action=="refund" || !review.has_refund(tx.payment_id)) && (*action!="refund" || d.balance()<0) && (*action!="transfer" || !review.targets.is_empty()) %}
   <details class="correction-action" name="correction-{{ tx.payment_id }}" {% if retained %}open{% endif %}>
     <summary>{% if *action=="correct" %}Rectifier le montant ou la date{% else if *action=="transfer" %}Réaffecter à une autre échéance{% else if *action=="unmatch" %}Remettre le virement à rapprocher{% else if *action=="refund" %}Enregistrer un remboursement effectué{% else %}Annuler une saisie erronée{% endif %}</summary>
-    <form method="post" action="/payments/{{ tx.payment_id }}/corrections">
+    <form method="post" action="/payments/{{ tx.payment_id }}/corrections{{ self.rent_context_suffix("?") }}">
       <input type="hidden" name="due_id" value="{{ d.id }}">
       <input type="hidden" name="revision" value="{{ tx.revision }}">
       <input type="hidden" name="kind" value="{{ action }}">

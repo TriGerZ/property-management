@@ -5,7 +5,7 @@
 <details class="panel form-panel" id="amend-terms" {% if retained %}open{% endif %}>
 <summary>Rectifier une échéance</summary>
 <p>Corrigez uniquement les montants réellement dus pour cette période. La modification ne change ni les dates de location ni les autres échéances. L’ancienne saisie et le motif seront conservés.</p>
-<form action="/rent/{{ d.id }}/amendment" method="post">
+<form action="/rent/{{ d.id }}/amendment{{ self.rent_context_suffix("?") }}" method="post">
 <input type="hidden" name="kind" value="terms"><input type="hidden" name="version" value="{{ a.version }}">
 <div class="fields">
 <label>Loyer hors charges (€)<input name="rent" inputmode="decimal" required value="{{ draft.retained("rent", self.money(a.rent_cents), retained) }}"></label>
@@ -32,7 +32,7 @@
 <summary>Rectifier les coordonnées confirmées</summary>
 <p>Vérifiez les pièces de cette location. L’ancienne saisie sera conservée. Cette rectification ne modifie pas le bail ni le profil du bailleur.</p>
 {% if a.credit_history %}<p class="callout">Un versement est rattaché à cette échéance dans son historique. Seuls le nom et l’adresse postale des locataires peuvent être rectifiés ; le logement et le bailleur restent inchangés.</p>{% endif %}
-<form action="/rent/{{ d.id }}/amendment" method="post">
+<form action="/rent/{{ d.id }}/amendment{{ self.rent_context_suffix("?") }}" method="post">
 <input type="hidden" name="kind" value="identity"><input type="hidden" name="version" value="{{ a.version }}">
 <label>Locataires<input name="tenant_name" required maxlength="200" value="{{ draft.retained("tenant_name", a.tenant_name.as_str(), retained) }}"></label>
 <label>Adresse postale des locataires<input name="tenant_address" required maxlength="200" value="{{ draft.retained("tenant_address", a.tenant_address.as_str(), retained) }}"></label>

@@ -1043,7 +1043,14 @@ post 303 /payments "due_id=$audit_src&external_reference=AUDIT-REFUND&amount=50&
 audit_move_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-MOVE'")
 audit_refund_payment=$(sql "SELECT id FROM payments WHERE external_reference='AUDIT-REFUND'")
 post 303 "/payments/$audit_refund_payment/corrections" "due_id=$audit_src&revision=0&kind=refund&amount=50&refund_on=2024-01-03&reason=Real+refund"
-post 303 "/payments/$audit_move_payment/corrections" "due_id=$audit_src&revision=0&kind=transfer&source_version=$(due_version "$audit_src")&target=$(transfer_target "$audit_target")&reason=Wrong+due"
+# Preserve the original property list even when the real transfer opens a due
+# belonging to another property. The bank allocation still follows its target.
+audit_context="from=property&month=&filter=late&property=$audit_prop&page=2"
+audit_transfer_status=$(request -sS -D "$tmp/audit-transfer-headers" -o /dev/null -w '%{http_code}' -H "Origin: $base" -d "due_id=$audit_src&revision=0&kind=transfer&source_version=$(due_version "$audit_src")&target=$(transfer_target "$audit_target")&reason=Wrong+due" "$base/payments/$audit_move_payment/corrections?$audit_context")
+[[ "$audit_transfer_status" == 303 ]]
+grep -ixF "location: /rent/$audit_target?$audit_context" <(tr -d '\r' < "$tmp/audit-transfer-headers")
+get 200 "/rent/$audit_target?$audit_context"
+grep -Fq "href=\"/properties/$audit_prop/rent?month=&#38;filter=late&#38;property=0&#38;page=2\"" "$tmp/response"
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$audit_src") == 0 ]]
 audit_amend_version=$(due_version "$audit_src")
 post 400 "/rent/$audit_src/amendment" "kind=identity&version=$audit_amend_version&reason=Protected+history&ownership=sci&tenant_name=Archive+audit&tenant_address=Audit+history+address&rental_address=Audit+history+address&owner_name=New+profile&owner_address=Changed+address"
@@ -2555,3 +2562,45 @@ grep -Fq "Le bail n’a pas débuté. Aucun solde ni délai calculé avant l’e
 assert_absent 'À rembourser : 0,01 €' "$tmp/response"
 assert_absent 'Régularisation au plus tôt' "$tmp/response"
 echo 'Legacy unknown modes, future declarations, lease-serialized charge review races and ABA passed.'
+
+# A successful or rejected due-detail mutation keeps the original filtered list
+# context; only navigation changes, never the existing payment/document guards.
+post 303 /properties 'id=0&label=Rent+return+fixture&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+return_prop=$(sql "SELECT id FROM properties WHERE label='Rent return fixture'")
+post 303 /leases "id=0&property_id=$return_prop&tenant_name=Fictional+navigation&tenant_email=&kind=empty&charge_type=provisions&due_day=5&advance_months=1&deposit=0&rent=100&charges=20&start_on=2024-01-01&end_on=2024-12-31&signed_on=2023-12-01&tracking_mode=start"
+return_due=$(sql "SELECT d.id FROM rent_dues d JOIN leases l ON l.id=d.lease_id WHERE l.property_id=$return_prop ORDER BY period_start LIMIT 1")
+return_context="from=rent&month=&filter=late&property=$return_prop&page=2"
+return_html="from=rent&#38;month=&#38;filter=late&#38;property=$return_prop&#38;page=2"
+return_list="/rent?month=&#38;filter=late&#38;property=$return_prop&#38;page=2"
+return_version=$(due_version "$return_due")
+get 200 "/rent/$return_due?$return_context"
+grep -Fq "action=\"/payments?$return_html\"" "$tmp/response"
+grep -Fq "href=\"$return_list\"" "$tmp/response"
+post 400 "/payments?$return_context" "due_id=$return_due&due_version=$return_version&amount=invalid&received_on=2024-01-05&external_reference=RETURN-VALID"
+grep -Fq "href=\"$return_list\"" "$tmp/response"
+grep -Fq "action=\"/payments?$return_html\"" "$tmp/response"
+grep -Fq "href=\"/rent/$return_due?$return_html\"" "$tmp/response"
+grep -Fq 'value="invalid"' "$tmp/response"
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$return_due") == 0 ]]
+return_status=$(request -sS -D "$tmp/return-headers" -o /dev/null -w '%{http_code}' -H "Origin: $base" -d "due_id=$return_due&due_version=$return_version&amount=120&received_on=2024-01-05&external_reference=RETURN-VALID" "$base/payments?$return_context")
+[[ "$return_status" == 303 ]]
+grep -ixF "location: /rent/$return_due?$return_context" <(tr -d '\r' < "$tmp/return-headers")
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$return_due") == 12000 ]]
+# A malicious/invalid navigation hint cannot change the payment target or URL.
+post 400 "/payments?$return_context" "due_id=$return_due&due_version=$return_version&amount=1&received_on=2024-01-05&external_reference=RETURN-STALE"
+grep -Fq "href=\"$return_list\"" "$tmp/response"
+[[ $(sql "SELECT count(*) FROM payments WHERE due_id=$return_due") == 1 ]]
+if [[ $(sql "SELECT identity_confirmed FROM rent_dues WHERE id=$return_due") == f ]]; then
+  post 303 "/rent/$return_due/identity?$return_context" 'ownership=personal&tenant_name=Fictional+navigation&tenant_address=Fictional+flat&rental_address=Fictional+flat&owner_name=Fictional+owner&owner_address=Fictional+address'
+fi
+return_version=$(due_version "$return_due")
+return_status=$(request -sS -D "$tmp/return-headers" -o /dev/null -w '%{http_code}' -H "Origin: $base" -d '' "$base/receipts/$return_due?version=$return_version&$return_context")
+[[ "$return_status" == 303 ]]
+grep -ixF "location: /rent/$return_due?$return_context#receipt-action" <(tr -d '\r' < "$tmp/return-headers")
+get 200 "/rent/$return_due?$return_context"
+grep -Fq "href=\"$return_list\"" "$tmp/response"
+get 200 "/rent/$return_due?from=rent&month=2024-99&property=evil&page=evil"
+grep -Fq 'href="/rent?month=2024-01&#38;filter=all&#38;property=0&#38;page=1"' "$tmp/response"
+get 200 "/rent/$return_due?from=https%3A%2F%2Foutside.invalid&month=&property=1&page=2"
+grep -Fq 'href="/rent?month=2024-01&#38;filter=all&#38;property=0&#38;page=1"' "$tmp/response"
+echo 'Due-detail PRG, error recovery, stale guard and invalid navigation fallback passed.'
