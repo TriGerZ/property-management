@@ -100,7 +100,7 @@ impl Draft {
         source_version: &str,
     ) -> bool {
         self.correction(id, revision, kind)
-            && (kind != "transfer"
+            && (!matches!(kind, "transfer" | "unmatch")
                 || (!source_version.is_empty()
                     && self.value("source_version", "") == source_version))
     }

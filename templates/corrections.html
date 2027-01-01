@@ -3,11 +3,11 @@
   <summary>Corriger le versement du {{ tx.received_on.format("%d/%m/%Y") }} · {{ self.display_money(tx.amount_cents) }} €</summary>
   <p>Choisissez une action. La référence bancaire reste réservée. Aucune opération bancaire ne sera effectuée. Les versements couverts par un reçu sont protégés.</p>
   {% if review.has_refund(tx.payment_id) %}<p>Un remboursement est déjà enregistré pour ce versement. Une rectification distincte est nécessaire pour modifier les autres données sans effacer le flux bancaire réel.</p>{% endif %}
-  {% for action in ["correct","transfer","refund","reverse"] %}
+  {% for action in ["correct","transfer","unmatch","refund","reverse"] %}
   {% let retained=draft.correction_observed(tx.payment_id, tx.revision, action, review.amendments.version()) %}
   {% if (*action=="refund" || !review.has_refund(tx.payment_id)) && (*action!="refund" || d.balance()<0) && (*action!="transfer" || !review.targets.is_empty()) %}
   <details class="correction-action" name="correction-{{ tx.payment_id }}" {% if retained %}open{% endif %}>
-    <summary>{% if *action=="correct" %}Rectifier le montant ou la date{% else if *action=="transfer" %}Réaffecter à une autre échéance{% else if *action=="refund" %}Enregistrer un remboursement effectué{% else %}Annuler une saisie erronée{% endif %}</summary>
+    <summary>{% if *action=="correct" %}Rectifier le montant ou la date{% else if *action=="transfer" %}Réaffecter à une autre échéance{% else if *action=="unmatch" %}Remettre le virement à rapprocher{% else if *action=="refund" %}Enregistrer un remboursement effectué{% else %}Annuler une saisie erronée{% endif %}</summary>
     <form method="post" action="/payments/{{ tx.payment_id }}/corrections">
       <input type="hidden" name="due_id" value="{{ d.id }}">
       <input type="hidden" name="revision" value="{{ tx.revision }}">
@@ -23,6 +23,9 @@
         <option value="">Choisir une échéance</option>
         {% for t in review.targets %}<option value="{{ t.reference() }}" {% if draft.retained("target", "", retained)==t.reference() %}selected{% endif %}>{{ t.label }} · {{ t.tenant_name }} · {{ t.period_start.format("%d/%m/%Y") }} – {{ t.period_end.format("%d/%m/%Y") }} · solde {{ self.display_money(t.balance) }} € · n° {{ t.id }}</option>{% endfor %}
       </select></label>
+      {% else if *action=="unmatch" %}
+      <input type="hidden" name="source_version" value="{{ review.amendments.version() }}">
+      <p>Le crédit réel de {{ self.display_money(tx.amount_cents) }} € ne sera plus affecté à cette échéance. Il restera dans « Virements à rapprocher », avec sa référence, sa date et son montant inchangés. Aucun remboursement ni annulation bancaire.</p>
       {% else if *action=="refund" %}
       <p>Trop-perçu actuel : {{ self.display_money(-d.balance()) }} €. Le montant remboursé ne peut pas dépasser non plus le versement de {{ self.display_money(tx.amount_cents) }} €. Saisissez une opération bancaire déjà effectuée, pas un remboursement à venir.</p>
       <label>Excédent déjà remboursé (€)<input name="amount" inputmode="decimal" required value="{{ draft.retained("amount", "", retained) }}"></label>
@@ -31,7 +34,7 @@
       <p>Annuler uniquement une saisie erronée : {{ self.display_money(tx.amount_cents) }} € seront retirés du solde affecté, tout en conservant l'entrée originale dans l'historique. Pour corriger une référence, ressaisissez le versement avec sa référence exacte après annulation.</p>
       {% endif %}
       <label>Motif et justificatif<input name="reason" required maxlength="200" value="{{ draft.retained("reason", "", retained) }}"></label>
-      <button class="btn" type="submit">{% if *action=="correct" %}Enregistrer la correction{% else if *action=="transfer" %}Réaffecter le versement entier{% else if *action=="refund" %}Confirmer le remboursement{% else %}Annuler cette saisie{% endif %}</button>
+      <button class="btn" type="submit">{% if *action=="correct" %}Enregistrer la correction{% else if *action=="transfer" %}Réaffecter le versement entier{% else if *action=="unmatch" %}Remettre à rapprocher{% else if *action=="refund" %}Confirmer le remboursement{% else %}Annuler cette saisie{% endif %}</button>
     </form>
   </details>
   {% endif %}

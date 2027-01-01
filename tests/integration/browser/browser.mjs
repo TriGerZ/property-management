@@ -648,9 +648,26 @@ async function exerciseBankCredits(browser) {
     await page.getByRole("heading", { name: "Détail des paiements" }).waitFor();
     await page.locator(".movement-row").filter({ hasText: "BROWSER-STANDALONE" }).waitFor();
     assert.equal(await page.locator('#receipt-action').count(), 0, "Matching a partial credit cannot create a quittance");
+    await page.locator(".correction > summary").click();
+    const release = page.locator(".correction-action").filter({ hasText: "Remettre le virement à rapprocher" });
+    await release.locator("summary").click();
+    await checkAccessibility(page, "mobile credit release");
+    await release.getByLabel("Motif et justificatif").fill("Échéance à revoir");
+    await release.getByRole("button", { name: "Remettre à rapprocher" }).click();
+    await credit.getByText("À rapprocher", { exact: true }).waitFor();
+    await credit.getByText(/Compte vérifié lors du rapprochement/).waitFor();
+    await checkAccessibility(page, "mobile released credit");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+      "Released credit page must not overflow");
+    await target.selectOption(await option.getAttribute("value"));
+    await credit.locator('input[name=confirm_owner]').check();
+    await credit.locator('form').first().getByLabel("Motif et justificatif").fill("Échéance confirmée après vérification");
+    await credit.getByRole("button", { name: "Rapprocher le virement entier" }).click();
+    await page.getByRole("heading", { name: "Détail des paiements" }).waitFor();
+    assert.equal(await page.locator(".movement-row").filter({ hasText: "BROWSER-STANDALONE" }).count(), 1);
     await page.goto(new URL('/bank-credits', base).href);
     await credit.getByText("Rapprochement enregistré", { exact: true }).waitFor();
-    console.log("Standalone bank credit mobile match passed.");
+    console.log("Standalone bank credit mobile match, release and repeat match passed.");
   } finally {
     await context.close();
   }
