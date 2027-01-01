@@ -2606,7 +2606,7 @@ grep -Fq 'href="/rent?month=2024-01&#38;filter=all&#38;property=0&#38;page=1"' "
 # Invalid optional navigation must not affect a real financial write. Exercise
 # Chrono's permissive whitespace parsing boundary with four separate dues.
 for encoded in %0A %0D %09 %20; do
-  malformed_due=$(sql "SELECT d.id FROM rent_dues d JOIN leases l ON l.id=d.lease_id WHERE l.property_id=$return_prop AND d.id NOT IN (SELECT due_id FROM payments) ORDER BY period_start LIMIT 1")
+  malformed_due=$(sql "SELECT d.id FROM rent_dues d JOIN leases l ON l.id=d.lease_id WHERE l.property_id=$return_prop AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.due_id=d.id) ORDER BY period_start LIMIT 1")
   malformed_version=$(due_version "$malformed_due")
   malformed_context="from=rent&month=2026-${encoded}1&filter=late&property=$return_prop&page=2"
   malformed_data="due_id=$malformed_due&due_version=$malformed_version&amount=120&received_on=2024-12-31&external_reference=RETURN-MALFORMED-$malformed_due"
@@ -2614,7 +2614,8 @@ for encoded in %0A %0D %09 %20; do
   [[ "$return_status" == 303 ]]
   grep -ixF "location: /rent/$malformed_due" <(tr -d '\r' < "$tmp/return-headers")
   [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$malformed_due") == 12000 ]]
-  post 400 "/payments?$malformed_context" "$malformed_data"
+  post 409 "/payments?$malformed_context" "$malformed_data"
+  post 400 "/payments?$malformed_context" "${malformed_data/RETURN-MALFORMED/RETURN-MALFORMED-STALE}"
   [[ $(sql "SELECT count(*) FROM payments WHERE due_id=$malformed_due") == 1 ]]
 done
 echo 'Due-detail PRG, error recovery, stale guard and invalid navigation fallback passed.'
