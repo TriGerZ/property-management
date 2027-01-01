@@ -403,6 +403,16 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "À rembourser : 0,01 €"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/compliance.rs",
+          "anchor": "fn charge_review_preserves_declarations_without_inventing_a_mixed_period_balance()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "Aucun solde ni délai calculé sans exercice identifié"
         }
       ]
     },

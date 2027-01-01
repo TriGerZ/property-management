@@ -21,7 +21,7 @@
 <div><dt>Détention actuelle du bien</dt><dd>{% if lease.property_ownership=="personal" %}En propre{% else %}SCI{% endif %}</dd></div>
 <div><dt>Signature</dt><dd>{{ self.signature_label() }}</dd></div>
 <div><dt>DPE à la signature</dt><dd>{% if let Some(grade)=lease.energy_class %}{{ grade }}{% else %}À vérifier{% endif %}</dd></div>
-<div><dt>Loyer hors charges</dt><dd>{{ self.rent_label() }}</dd></div>
+<div><dt>Loyer hors charges au {{ lease.terms_on.format("%d/%m/%Y") }}</dt><dd>{{ self.rent_label() }}</dd></div>
 <div><dt>Remise des clés</dt><dd>{% if let Some(keys)=lease.keys_returned_on %}{{ keys.format("%d/%m/%Y") }}{% else %}Non renseignée{% endif %}</dd></div>
 <div><dt>Dépôt contractuel</dt><dd>{{ self.deposit_label() }}</dd></div>
 </dl>
@@ -36,6 +36,7 @@
 <form id="lease-review-questions" data-keys-recorded="{% if lease.keys_returned_on.is_some() %}yes{% else %}no{% endif %}" method="post" action="/leases/{{ lease.id }}/review">
 <input type="hidden" name="revision" value="{{ lease.revision }}">
 <input type="hidden" name="lease_keys_on" value="{{ self.keys_label() }}">
+<input type="hidden" name="charge_context" value="{{ lease.charge_context_token() }}">
 {% if groups.len()>1 %}
 {% if self.has_priority() %}<section class="callout danger" aria-labelledby="review-priority-heading"><h2 id="review-priority-heading">Contrôles prioritaires</h2>
 <ul>{% for group in groups %}{% for note in group.priority %}<li>{{ note }}</li>{% endfor %}{% endfor %}</ul></section>{% endif %}
