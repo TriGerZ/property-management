@@ -18,6 +18,7 @@ pub(super) struct Due {
     pub(super) last_payment: Option<NaiveDate>,
     pub(super) issued: bool,
     pub(super) requested: String,
+    pub(super) request_revision: String,
     pub(super) consent: bool,
     pub(super) delivered: String,
     pub(super) channel: String,

@@ -99,11 +99,22 @@
           "anchor": "fn voluntary_delivery_requires_signature_date_and_consent_but_not_request()"
         },
         {
+          "suite": "unit",
+          "file": "src/web/delivery.rs",
+          "anchor": "fn preissue_request_correction_requires_observed_revision_and_explicit_retraction()"
+        },
+        {
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "par courriel avec accord"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "old_requested_on='2024-08-06' AND new_requested_on IS NULL AND old_email_agreed AND new_email_agreed"
         }
-      ]
+      ],
+      "application_policy": "A reasoned correction of an erroneous pre-issue declaration preserves the old and new facts without canceling an actual request, implying consent, or generating, signing or sending a document."
     },
     {
       "id": "LEGAL-LEASE-001",

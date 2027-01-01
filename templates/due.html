@@ -31,16 +31,46 @@
 {% if !d.reconciliation_required && !d.requested.is_empty() && d.balance()!=0 %}<p class="callout warning">Demande reçue le {{ self.date_label(d.requested) }} · règlement intégral en attente.</p>{% endif %}
 {% if !d.delivered.is_empty() %}
 <p>{% if !d.requested.is_empty() %}Demandée le {{ self.date_label(d.requested) }} · {% endif %}Remise signée le {{ self.date_label(d.delivered) }} {% if d.channel=="email" %}par courriel avec accord{% else %}sur papier{% endif %}.</p>
-{% else if self.document_reviewed(false, d.id) %}<p>Remise de l’original non déclarée. <a href="/documents/quittance/{{ d.id }}/correction">Consulter les corrections et le suivi</a>.</p>{% else if d.reconciliation_required %}{% if !d.requested.is_empty() %}<p>Demandée le {{ self.date_label(d.requested) }} · {% if d.consent %}Accord pour courriel recueilli{% else %}Accord pour courriel non confirmé{% endif %}.</p>{% else if d.delivery_tracked %}<p>Remise non confirmée · {% if d.consent %}accord pour courriel recueilli{% else %}accord pour courriel non confirmé{% endif %}.</p>{% endif %}<p>Suivi suspendu pour ce décompte initial. Rapprochez les justificatifs de sortie.</p>{% else %}
+{% else if self.document_reviewed(false, d.id) %}<p>Remise de l’original non déclarée. <a href="/documents/quittance/{{ d.id }}/correction">Consulter les corrections et le suivi</a>.</p>{% else if d.reconciliation_required %}{% if !d.requested.is_empty() %}<p>Demandée le {{ self.date_label(d.requested) }} · {% if d.consent %}Accord pour courriel recueilli{% else %}Accord pour courriel non confirmé{% endif %}.</p>{% else if d.delivery_tracked %}<p>Remise non confirmée · {% if d.consent %}accord pour courriel recueilli{% else %}accord pour courriel non confirmé{% endif %}.</p>{% endif %}<p>Suivi suspendu pour ce décompte initial. Rapprochez les justificatifs de sortie.</p>{% else if !d.issued && d.delivery_tracked %}
+<p>{% if d.requested.is_empty() %}Aucune demande enregistrée{% else %}Demande déclarée le {{ self.date_label(d.requested) }}{% endif %} · {% if d.consent %}Accord pour courriel recueilli{% else %}Accord pour courriel non confirmé{% endif %}.</p>
+{% if d.requested.is_empty() %}
+{% let retained=draft.request("request", d.id, d.request_revision.as_str()) %}
 <form method="post" action="/rent/{{ d.id }}/request">
-<label>Date de demande (facultative)<input type="date" name="requested_on" value="{{ draft.scoped("request", d.id, "requested_on", d.requested) }}" max="{{ today }}"></label>
+<input type="hidden" name="request_revision" value="{{ d.request_revision }}">
+<label>Date de la demande reçue<input type="date" name="requested_on" required max="{{ today }}" value="{{ draft.retained("requested_on", "", retained) }}"></label>
+<input type="hidden" name="consent" value="{% if d.consent %}yes{% else %}no{% endif %}">
+<input type="hidden" name="channel" value=""><input type="hidden" name="delivered_on" value="">
+<button type="submit" class="btn">Enregistrer la demande reçue</button></form>
+{% endif %}
+{% let retained=draft.request("request_correction", d.id, d.request_revision.as_str()) %}
+<details class="correction" id="request-correction" {% if draft.matches("request_correction",d.id) %}open{% endif %}>
+<summary>Rectifier la demande ou l’accord</summary>
+<p>Corrigez uniquement une déclaration inexacte, d’après vos justificatifs. Une demande réellement reçue doit rester enregistrée. L’historique sera conservé.</p>
+<form method="post" action="/rent/{{ d.id }}/request/correction">
+<input type="hidden" name="request_revision" value="{{ d.request_revision }}">
+<label>Date réelle de la demande<input type="date" name="requested_on" max="{{ today }}" value="{{ draft.retained("requested_on", d.requested, retained) }}"></label>
+{% if !d.requested.is_empty() %}
+<label><input type="checkbox" name="retract" value="yes" {% if retained && draft.value("retract","")=="yes" %}checked{% endif %}>Confirmer que la demande a été saisie par erreur (laisser la date vide)</label>
+{% endif %}
+<label>Accord explicite pour le courriel<select name="consent"><option value="no">Non ou inconnu</option><option value="yes" {% if (retained && draft.value("consent","no")=="yes") || (!retained && d.consent) %}selected{% endif %}>Oui, accord recueilli</option></select></label>
+<label>Motif de la rectification<input name="reason" required maxlength="200" value="{{ draft.retained("reason","",retained) }}"></label>
+<button type="submit" class="btn primary">Enregistrer la rectification</button></form></details>
+{% else %}
+{% let retained=draft.request("request", d.id, d.request_revision.as_str()) %}
+<form method="post" action="/rent/{{ d.id }}/request">
+<input type="hidden" name="request_revision" value="{{ d.request_revision }}">
+<label>Date de demande (facultative)<input type="date" name="requested_on" value="{{ draft.retained("requested_on", d.requested, retained) }}" max="{{ today }}"></label>
 <p class="muted small">Laissez vide si aucune demande du locataire n’a été reçue. Une demande déjà enregistrée est conservée.</p>
-<label>Accord explicite pour le courriel<select name="consent"><option value="no">Non ou inconnu</option><option value="yes" {% if (draft.matches("request", d.id) && draft.value("consent", "no")=="yes") || (!draft.matches("request", d.id) && d.consent) %}selected{% endif %}>Oui, accord recueilli</option></select></label>
+<label>Accord explicite pour le courriel<select name="consent"><option value="no">Non ou inconnu</option><option value="yes" {% if (retained && draft.value("consent", "no")=="yes") || (!retained && d.consent) %}selected{% endif %}>Oui, accord recueilli</option></select></label>
 {% if d.issued %}
 {% if !d.delivery_tracked %}<p class="muted">Remise non renseignée (historique). Enregistrer le suivi permet de retrouver ce document dans les tâches à remettre, sauf si vous renseignez sa remise effective.</p>{% endif %}
-<label>Remise effective<select name="channel"><option value="">En attente</option><option value="paper" {% if draft.scoped("request", d.id, "channel", "")=="paper" %}selected{% endif %}>Papier</option><option value="email" {% if draft.scoped("request", d.id, "channel", "")=="email" %}selected{% endif %}>Courriel avec accord</option></select></label>
-<label>Date de remise<input type="date" name="delivered_on" max="{{ today }}" value="{{ draft.scoped("request", d.id, "delivered_on", "") }}"></label>
-<label>Signature avant remise<select name="signed"><option value="">Non confirmée</option><option value="yes" {% if draft.scoped("request", d.id, "signed", "")=="yes" %}selected{% endif %}>Quittance signée</option></select></label>
+<label>Remise effective<select name="channel"><option value="">En attente</option><option value="paper" {% if draft.retained("channel", "", retained)=="paper" %}selected{% endif %}>Papier</option><option value="email" {% if draft.retained("channel", "", retained)=="email" %}selected{% endif %}>Courriel avec accord</option></select></label>
+<label>Date de remise<input type="date" name="delivered_on" max="{{ today }}" value="{{ draft.retained("delivered_on", "", retained) }}"></label>
+<label>Signature avant remise<select name="signed"><option value="">Non confirmée</option><option value="yes" {% if draft.retained("signed", "", retained)=="yes" %}selected{% endif %}>Quittance signée</option></select></label>
 {% else %}<input type="hidden" name="channel" value=""><input type="hidden" name="delivered_on" value="">{% endif %}
-<button type="submit" class="btn">Enregistrer le suivi</button></form>{% endif %}</section>
+<button type="submit" class="btn">Enregistrer le suivi</button></form>{% endif %}
+{% if !request_changes.is_empty() %}
+<details class="correction" id="request-history"><summary>Historique des rectifications de la demande</summary>
+{% for change in request_changes %}<article class="pending-period"><h3>Rectification avant émission · {{ change.changed_on.format("%d/%m/%Y") }}</h3><p>Motif : {{ change.reason }}</p><dl class="data-list"><div><dt>Avant</dt><dd>{{ change.before() }}</dd></div><div><dt>Après</dt><dd>{{ change.after() }}</dd></div></dl></article>{% endfor %}
+</details>{% endif %}</section>
 {% endfor %}

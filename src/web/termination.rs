@@ -195,7 +195,7 @@ pub(super) async fn adjust(
         return Ok(());
     }
     let periods = sqlx::query_as(
-        "SELECT d.*,d.xmin::text version,l.paid,l.issued OR EXISTS(
+        "SELECT d.*,concat(d.xmin::text,':',coalesce((SELECT rr.xmin::text FROM receipt_requests rr WHERE rr.due_id=d.id),'-')) version,l.paid,l.issued OR EXISTS(
              SELECT FROM payment_receipt_ledger WHERE due_id=d.id AND receipt_issued
          ) AS archived,
          EXISTS(SELECT FROM receipt_requests rr WHERE rr.due_id=d.id AND rr.requested_on IS NOT NULL) AS requested

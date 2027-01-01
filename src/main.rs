@@ -62,6 +62,10 @@ fn router(pool: PgPool) -> Router {
         )
         .route("/rent/{id}/request", post(web::delivery::request))
         .route(
+            "/rent/{id}/request/correction",
+            post(web::delivery::correct_request),
+        )
+        .route(
             "/bank-credits",
             get(web::bank_credits::page).post(web::bank_credits::create),
         )

@@ -1105,6 +1105,7 @@ struct Page {
     tasks: Vec<Due>,
     payments: Vec<Payment>,
     review: corrections::Review,
+    request_changes: Vec<delivery::RequestChange>,
     partial_receipts: Vec<Payment>,
     partial_receipt_tasks: Vec<Payment>,
     deposit_tasks: Vec<compliance::DepositTask>,
@@ -1367,8 +1368,8 @@ async fn render_impl(
     if matches!(section, "" | "rent" | "documents" | "due") {
         dues = sqlx::query_as::<_, Due>(
             "SELECT ledger.*,coalesce(requested_on::text,'') requested,
-             coalesce(email_agreed,false) consent,coalesce(delivered_on::text,'') delivered,
-             coalesce(channel,'') channel, receipt_requests.due_id IS NOT NULL AS delivery_tracked FROM rent_ledger ledger LEFT JOIN receipt_requests ON due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
+             state.request_revision,state.consent,coalesce(delivered_on::text,'') delivered,
+             coalesce(channel,'') channel, state.delivery_tracked FROM rent_ledger ledger JOIN receipt_request_state state ON state.due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
              AND (NOT $2 OR issued) AND ($3::bigint IS NULL OR id=$3) ORDER BY period_start DESC,id",
         )
         .bind(scope)
@@ -1377,6 +1378,11 @@ async fn render_impl(
         .fetch_all(&pool)
         .await?;
     }
+    let request_changes = if due_id.is_some() {
+        delivery::request_changes(&pool, due_id, None).await?
+    } else {
+        vec![]
+    };
     let payments = if let Some(key) = due_id {
         if dues.is_empty() {
             return Err(AppError::Missing);
@@ -1549,6 +1555,7 @@ async fn render_impl(
             tasks,
             payments,
             review,
+            request_changes,
             partial_receipts,
             partial_receipt_tasks,
             deposit_tasks,

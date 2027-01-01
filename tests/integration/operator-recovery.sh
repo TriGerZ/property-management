@@ -67,6 +67,7 @@ grep -Eq '^lease_term_history\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^due_snapshot_changes\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^document_review_events\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^document_rectification_pdfs\|[1-9][0-9]*\|' "$sandbox/before"
+grep -Eq '^receipt_request_changes\|[1-9][0-9]*\|' "$sandbox/before"
 head -c 64 "$archive" > "$sandbox/truncated.gpg"
 if "${op[@]}" restore "$sandbox/truncated.gpg" >"$sandbox/rejected" 2>&1; then
   echo 'Truncated archive accepted.' >&2; exit 1
@@ -84,7 +85,7 @@ if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-amendments" 2>&1; then
   echo 'Missing due amendment inventory table accepted.' >&2; exit 1
 fi
 docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE missing_due_snapshot_changes RENAME TO due_snapshot_changes'
-for relation in document_review_events document_rectification_pdfs; do
+for relation in document_review_events document_rectification_pdfs receipt_request_changes; do
   docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "ALTER TABLE $relation RENAME TO missing_$relation"
   if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-document" 2>&1; then
     echo 'Missing document inventory table accepted.' >&2; exit 1
@@ -109,7 +110,7 @@ discard_fixture
 # True early releases differed in schema as well as owner rights. Also test
 # the latest pre-document schema as an exact prefix. Populate the migration
 # files and SQLx SHA-384 ledger, then run the packaged app to migrate the restore.
-for version in 1 2 3 15; do
+for version in 1 2 3 15 16; do
   legacy_project="pm-test-legacy-$(openssl rand -hex 12)"
   start_legacy "$3"
   legacy_sql <<'SQL'
@@ -163,12 +164,24 @@ SQL
       15)
         legacy_sql -c "INSERT INTO payments(external_reference,received_on,amount_cents,bank_source) VALUES('PREFIX15-BANK','2024-01-05',1200,'Fictional statement')"
         ;;
+      16)
+        legacy_sql <<'SQL'
+INSERT INTO properties(label,address,landlord_name,ownership)
+VALUES('Historical request fixture','Fictional address','Fictional owner','personal');
+INSERT INTO leases(property_id,tenant_name,bank_reference,start_on,end_on,rent_cents,charges_cents)
+VALUES(2,'Fictional request tenant','EARLY-REQUEST','2024-02-01','2024-02-29',10000,500);
+INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents)
+VALUES(2,'2024-02-01','2024-02-29','2024-02-05',10000,500);
+INSERT INTO receipt_requests(due_id,requested_on,email_agreed)
+VALUES(2,'2024-02-05',true);
+SQL
+        ;;
     esac
   done
 
   "${op[@]}" inventory "$legacy_project" --legacy > "$sandbox/early-before"
   grep -q '^receipts|1|' "$sandbox/early-before"
-  if (( version == 15 )); then
+  if (( version >= 15 )); then
     grep -q '^payments|2|' "$sandbox/early-before"
   fi
   if (( version >= 2 )); then
@@ -189,7 +202,14 @@ SQL
   if (( version >= 14 )); then
     grep -q '^due_snapshot_changes|0|' "$sandbox/early-before"
   fi
-  if grep -Eq '^document_(review_events|rectification_pdfs)\|' "$sandbox/early-before"; then echo 'Inventoried document evidence before migration 16.' >&2; exit 1; fi
+  if (( version < 16 )); then
+    if grep -Eq '^document_(review_events|rectification_pdfs)\|' "$sandbox/early-before"; then echo 'Inventoried document evidence before migration 16.' >&2; exit 1; fi
+  else
+    grep -q '^document_review_events|0|' "$sandbox/early-before"
+    grep -q '^document_rectification_pdfs|0|' "$sandbox/early-before"
+    grep -q '^receipt_requests|1|' "$sandbox/early-before"
+  fi
+  if grep -Eq '^receipt_request_changes\|' "$sandbox/early-before"; then echo 'Inventoried request changes before migration 17.' >&2; exit 1; fi
 
   archive=$("${op[@]}" save "$legacy_project" --legacy)
   recovered=$("${op[@]}" restore "$archive")
@@ -228,7 +248,12 @@ SQL
   grep -q '^due_snapshot_changes|0|' "$sandbox/early-upgraded"
   grep -q '^document_review_events|0|' "$sandbox/early-upgraded"
   grep -q '^document_rectification_pdfs|0|' "$sandbox/early-upgraded"
-  if (( version == 15 )); then
+  grep -q '^receipt_request_changes|0|' "$sandbox/early-upgraded"
+  if (( version == 16 )); then
+    prefix16=$(docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "SELECT requested_on||'|'||consent FROM receipt_request_state WHERE due_id=2 AND issued_on IS NULL AND delivery_tracked")
+    [[ "$prefix16" == '2024-02-05|true' ]]
+  fi
+  if (( version >= 15 )); then
     prefix15=$(docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "SELECT amount_cents FROM bank_credit_states WHERE external_reference='PREFIX15-BANK' AND due_id IS NULL")
     [[ "$prefix15" == 1200 ]]
   fi

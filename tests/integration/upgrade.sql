@@ -107,4 +107,12 @@ BEGIN
  ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='NEW-STANDALONE' AND due_id IS NULL AND amount_cents=1000);
  ASSERT NOT EXISTS (SELECT FROM allocated_payments WHERE external_reference='NEW-STANDALONE');
 END $$;
+\i migrations/0017_receipt_request_changes.sql
+DO $$
+BEGIN
+ ASSERT NOT EXISTS (SELECT FROM receipt_request_changes);
+ ASSERT EXISTS (SELECT FROM receipt_requests WHERE due_id=1 AND requested_on='2024-01-15' AND delivered_on='2024-01-16' AND signed_confirmed AND channel='email');
+ ASSERT EXISTS (SELECT FROM receipt_request_state WHERE due_id=1 AND issued_on IS NOT NULL AND delivery_tracked AND consent AND requested_on='2024-01-15');
+ ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
+END $$;
 ROLLBACK;

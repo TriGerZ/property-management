@@ -16,6 +16,9 @@
 {% for c in self.amendments_for(period.id) %}
 <article class="pending-period"><h3>Rectification de l’échéance · {{ c.changed_on.format("%d/%m/%Y") }}</h3><p>Motif : {{ c.reason }}</p><dl class="data-list"><div><dt>Avant</dt><dd>{{ c.before() }}</dd></div><div><dt>Après</dt><dd>{{ c.after() }}</dd></div></dl></article>
 {% endfor %}
+{% for change in self.request_changes_for(period.id) %}
+<article class="pending-period"><h3>Rectification de la demande de quittance · {{ change.changed_on.format("%d/%m/%Y") }}</h3><p>Motif : {{ change.reason }}</p><dl class="data-list"><div><dt>Avant</dt><dd>{{ change.before() }}</dd></div><div><dt>Après</dt><dd>{{ change.after() }}</dd></div></dl></article>
+{% endfor %}
 <h3>Versements et historique des corrections</h3>
 {% for payment in self.payments_for(period.id) %}
 <article class="pending-period"><h4>Versement n° {{ payment.id }} · {{ payment.external_reference }}</h4>
