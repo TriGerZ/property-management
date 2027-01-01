@@ -79,7 +79,7 @@ export async function checkFormRecovery(browser, base, checkAccessibility) {
     await page.goto(new URL("/rent?month=&filter=outstanding", base).href);
     const target = await page.locator("a[href$='#payment-form']:visible").first().getAttribute("href");
     await page.goto(new URL(target, base).href);
-    const payment = page.locator("form[action='/payments']");
+    const payment = page.locator("#payment-form form");
     await payment.locator("[name=amount]").fill("invalide");
     const reference = '<b>REFERENCE-FICTIVE</b>';
     await payment.locator("[name=external_reference]").fill(reference);
@@ -92,7 +92,9 @@ export async function checkFormRecovery(browser, base, checkAccessibility) {
     await checkAccessibility(page, "invalid payment with preserved fields");
     await payment.locator("[name=amount]").fill("1");
     await payment.getByRole("button", { name: "Confirmer le paiement" }).click();
-    await page.waitForURL(/\/rent\/\d+$/);
+    const expectedReturn = new URL(target, base);
+    expectedReturn.hash = "";
+    await page.waitForURL(expectedReturn.href);
     const before = await page.locator(".movement-row").count();
     await payment.locator("[name=amount]").fill("1");
     await payment.locator("[name=external_reference]").fill(reference);

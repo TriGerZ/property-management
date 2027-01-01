@@ -1,7 +1,7 @@
 //! Recover known form submissions without changing error status or write guards.
 use super::{
     AppError, Form, Html, PageQuery, PgPool, Result, State, Template, compliance, document_review,
-    render_with_form_draft,
+    navigation::RentReturn, render_with_form_draft,
 };
 use axum::{
     body::{Body, to_bytes},
@@ -193,6 +193,21 @@ impl Target {
             _ => None,
         }
     }
+    fn due_context(self) -> bool {
+        matches!(
+            self,
+            Self::Payment
+                | Self::Correction(_)
+                | Self::Identity(_)
+                | Self::DueAmendment(_)
+                | Self::Request(_)
+                | Self::RequestCorrection(_)
+                | Self::Reconciliation(_)
+                | Self::Receipt(_)
+                | Self::PaymentReceipt(_)
+                | Self::PartialDelivery(_)
+        )
+    }
     fn draft(self, message: &'static str, mut values: BTreeMap<String, String>) -> Draft {
         // Existing server-owned controls access these values; unknown keys never render.
         values.retain(|key, value| key.len() <= 100 && value.len() <= DRAFT_VALUE_LIMIT);
@@ -248,7 +263,12 @@ impl Target {
             values,
         }
     }
-    async fn restore(self, pool: PgPool, mut draft: Draft) -> Result<Html<String>> {
+    async fn restore(
+        self,
+        pool: PgPool,
+        mut draft: Draft,
+        context: Option<RentReturn>,
+    ) -> Result<Html<String>> {
         if matches!(self, Self::Property) && draft.id < 0 {
             return Err(AppError::Missing);
         }
@@ -299,7 +319,21 @@ impl Target {
         if section == "due" && due_id.is_none_or(|id| id <= 0) {
             return Err(AppError::Missing);
         }
-        render_with_form_draft(pool, section, property, due_id, PageQuery::default(), draft).await
+        let q = if section == "due" {
+            if let Some(context) = &context {
+                // Partial-receipt targets resolve the due only through the
+                // database, not through a client-provided due identifier.
+                if let Some(back) = context.decorate_due_path(&draft.back) {
+                    draft.back = back;
+                }
+                context.page_query()
+            } else {
+                PageQuery::default()
+            }
+        } else {
+            PageQuery::default()
+        };
+        render_with_form_draft(pool, section, property, due_id, q, draft).await
     }
 }
 
@@ -326,14 +360,34 @@ pub async fn recover_forms(State(pool): State<PgPool>, request: Request, next: N
     {
         return next.run(request).await;
     }
+    let context = if target.due_context() {
+        RentReturn::from_uri(request.uri())
+    } else {
+        None
+    };
     let (parts, body) = request.into_parts();
     let Ok(bytes) = to_bytes(body, FORM_LIMIT).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let response = next
+    let mut response = next
         .run(Request::from_parts(parts, Body::from(bytes.clone())))
         .await;
     let status = response.status();
+    if status == StatusCode::SEE_OTHER {
+        if let Some(location) = context.as_ref().and_then(|context| {
+            response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| context.decorate_due_path(location))
+                .and_then(|location| header::HeaderValue::from_str(&location).ok())
+        }) {
+            // Fall back to the handler's original redirect if the optional
+            // context cannot be represented, never panic after a mutation.
+            response.headers_mut().insert(header::LOCATION, location);
+        }
+        return response;
+    }
     if !matches!(
         status,
         StatusCode::BAD_REQUEST
@@ -363,7 +417,16 @@ pub async fn recover_forms(State(pool): State<PgPool>, request: Request, next: N
         .map(|Form(v)| v)
         .unwrap_or_default();
     let message = response.extensions().get::<ErrorMessage>().map(|v| v.0).unwrap_or("Vérifiez les champs saisis, notamment les dates, les montants et les choix obligatoires.");
-    let draft = target.draft(message, values);
+    let mut draft = target.draft(message, values);
+    if let Some(context) = &context {
+        // When the outcome is uncertain, an unresolved payment-receipt target
+        // can still return safely to its known list context without DB access.
+        if draft.back == "/rent" {
+            draft.back = context.list_url();
+        } else if let Some(back) = context.decorate_due_path(&draft.back) {
+            draft.back = back;
+        }
+    }
     // A lost connection at commit time can leave the mutation outcome unknown.
     // Do not invite a replay or preserve inputs as a ready-to-submit form.
     if status.is_server_error() {
@@ -383,7 +446,7 @@ pub async fn recover_forms(State(pool): State<PgPool>, request: Request, next: N
         back: draft.back.clone(),
         ..Draft::default()
     };
-    match target.restore(pool, draft).await {
+    match target.restore(pool, draft, context).await {
         Ok(html) => (status, html).into_response(),
         Err(_) => match (FailurePage { draft: fallback }).render() {
             Ok(html) => (status, Html(html)).into_response(),

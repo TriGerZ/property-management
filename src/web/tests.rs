@@ -2134,3 +2134,110 @@ fn document_review_tasks_remain_distinct_from_bank_and_deposit_actions() {
     page.browse.document_reviews[0].replacement_pending = false;
     assert!(page.all_actions_resolved());
 }
+
+#[tokio::test]
+async fn rent_context_only_decorates_known_due_redirects_and_safe_recovery() {
+    use axum::{
+        Router,
+        http::{StatusCode, header},
+        middleware,
+        routing::post,
+    };
+    use tower::ServiceExt;
+    let app = Router::new()
+        .route("/payments", post(|| async { Redirect::to("/rent/12") }))
+        .route(
+            "/receipts/12",
+            post(|| async { Redirect::to("/rent/12#receipt-action") }),
+        )
+        .route(
+            "/payments/7/corrections",
+            post(|| async { Redirect::to("/rent/88") }),
+        )
+        .route(
+            "/payment-receipts/7/delivery",
+            post(|| async { Redirect::to("https://other.invalid/rent/12") }),
+        )
+        .route("/settings", post(|| async { Redirect::to("/rent/12") }))
+        .route(
+            "/rent/12/request",
+            post(|| async { AppError::Database(sqlx::Error::PoolClosed) }),
+        )
+        .layer(middleware::from_fn_with_state(
+            closed_pool().await,
+            recover_forms,
+        ));
+    let context = "from=property&month=&filter=late&property=7&page=2";
+    let request = |path: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("due_id=12"))
+            .unwrap()
+    };
+    for (path, expected) in [
+        (
+            format!("/payments?{context}"),
+            format!("/rent/12?{context}"),
+        ),
+        (
+            format!("/receipts/12?version=12%3A1&{context}"),
+            format!("/rent/12?{context}#receipt-action"),
+        ),
+        (
+            format!("/payments/7/corrections?{context}"),
+            format!("/rent/88?{context}"),
+        ),
+        (
+            format!("/payment-receipts/7/delivery?{context}"),
+            "https://other.invalid/rent/12".into(),
+        ),
+        (format!("/settings?{context}"), "/rent/12".into()),
+        (
+            "/payments?from=rent&month=2024-99&property=7".into(),
+            "/rent/12".into(),
+        ),
+        (
+            "/payments?from=rent&month=2026-%0A1&property=7".into(),
+            "/rent/12".into(),
+        ),
+        (
+            "/payments?from=rent&month=2026-%0D1&property=7".into(),
+            "/rent/12".into(),
+        ),
+        (
+            "/payments?from=rent&month=2026-%091&property=7".into(),
+            "/rent/12".into(),
+        ),
+        (
+            "/payments?from=rent&month=2026-%201&property=7".into(),
+            "/rent/12".into(),
+        ),
+        ("/payments".into(), "/rent/12".into()),
+    ] {
+        let response = app.clone().oneshot(request(&path)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(
+            response.headers().get(header::LOCATION).unwrap(),
+            expected.as_str(),
+            "{path}"
+        );
+    }
+    let response = app
+        .oneshot(request(&format!("/rent/12/request?{context}")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = axum::body::to_bytes(response.into_body(), 1_000_000)
+        .await
+        .unwrap();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(
+        html.contains(
+            "/rent/12?from=property&#38;month=&#38;filter=late&#38;property=7&#38;page=2"
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("<form"));
+}

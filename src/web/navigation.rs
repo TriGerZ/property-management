@@ -1,6 +1,7 @@
 //! Bounded list navigation and cross-period dashboard actions.
 
-use super::{Due, Page, Payment, compliance::DepositFollowUp};
+use super::{Due, Page, PageQuery, Payment, compliance::DepositFollowUp};
+use axum::{extract::Query, http::Uri};
 use chrono::{Datelike, NaiveDate};
 use std::collections::BTreeSet;
 
@@ -55,6 +56,7 @@ pub(super) struct Browse {
     pub(super) pagination: Pagination,
     pub(super) identity_pending: BTreeSet<i64>,
     pub(super) back_url: String,
+    pub(super) rent_return: Option<RentReturn>,
     pub(super) show_pending: bool,
     pub(super) document_reviews: Vec<super::document_review::ReviewState>,
 }
@@ -81,6 +83,136 @@ pub(super) fn rent_query(month: &str, filter: &str, property: i64, page: usize) 
         property,
         page
     )
+}
+
+/// Validated list context, never a caller-provided destination URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RentReturn {
+    property_list: bool,
+    month: String,
+    filter: &'static str,
+    property: i64,
+    page: usize,
+}
+
+impl RentReturn {
+    pub(super) fn from_query(q: &PageQuery) -> Option<Self> {
+        let property_list = match q.from.as_deref()? {
+            "rent" => false,
+            "property" => true,
+            _ => return None,
+        };
+        let month = q.month.as_deref()?;
+        if !month.is_empty() {
+            let bytes = month.as_bytes();
+            // Chrono accepts some whitespace in numeric date fields. Only
+            // canonical HTML month values may be carried in return context.
+            if bytes.len() != 7
+                || bytes[4] != b'-'
+                || !bytes[..4].iter().chain(&bytes[5..]).all(u8::is_ascii_digit)
+                || super::month_date(month).is_none()
+            {
+                return None;
+            }
+        }
+        let filter = match q.filter.as_deref() {
+            Some("received") => "received",
+            Some("outstanding") => "outstanding",
+            Some("paid") => "paid",
+            Some("late") => "late",
+            Some("partial") => "partial",
+            Some("overpaid") => "overpaid",
+            Some("upcoming") => "upcoming",
+            Some("reconciliation") => "reconciliation",
+            _ => "all",
+        };
+        Some(Self {
+            property_list,
+            month: month.into(),
+            filter,
+            property: q.property.unwrap_or(0).max(0),
+            // The list independently clamps to its current maximum page.
+            page: q.page.unwrap_or(1).max(1),
+        })
+    }
+
+    pub(super) fn from_uri(uri: &Uri) -> Option<Self> {
+        let Query(q) = Query::<PageQuery>::try_from_uri(uri).ok()?;
+        Self::from_query(&q)
+    }
+
+    pub(super) fn with_due_property(mut self, property: i64) -> Self {
+        // Older property-list links used property=0. Bind the actual origin
+        // on the first detail render, before following a transfer to another due.
+        if self.property_list && self.property == 0 {
+            self.property = property;
+        }
+        self
+    }
+
+    fn origin(&self) -> &'static str {
+        if self.property_list {
+            "property"
+        } else {
+            "rent"
+        }
+    }
+
+    pub(super) fn page_query(&self) -> PageQuery {
+        PageQuery {
+            from: Some(self.origin().into()),
+            month: Some(self.month.clone()),
+            filter: Some(self.filter.into()),
+            property: Some(self.property),
+            page: Some(self.page),
+            ..PageQuery::default()
+        }
+    }
+
+    fn query(&self) -> String {
+        format!(
+            "from={}&{}",
+            self.origin(),
+            rent_query(&self.month, self.filter, self.property, self.page)
+        )
+    }
+
+    pub(super) fn list_url(&self) -> String {
+        if self.property_list && self.property > 0 {
+            format!(
+                "/properties/{}/rent?{}",
+                self.property,
+                rent_query(&self.month, self.filter, 0, self.page)
+            )
+        } else {
+            format!(
+                "/rent?{}",
+                rent_query(&self.month, self.filter, self.property, self.page)
+            )
+        }
+    }
+
+    // Only decorate a server-generated due redirect, preserving the selected
+    // due and its existing fragment. Other routes, queries or hosts are never
+    // eligible, even if a future handler introduces a different redirect.
+    pub(super) fn decorate_due_path(&self, location: &str) -> Option<String> {
+        let path = location.strip_prefix("/rent/")?;
+        let (due, fragment) = path.split_once('#').unwrap_or((path, ""));
+        let id = due.parse::<i64>().ok().filter(|id| *id > 0)?;
+        if due != id.to_string()
+            || !fragment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return None;
+        }
+        let anchor = if fragment.is_empty() {
+            String::new()
+        } else {
+            format!("#{fragment}")
+        };
+        Some(format!("/rent/{id}?{}{anchor}", self.query()))
+    }
 }
 
 fn documents_query(month: &str, kind: &str, property: i64, search: &str, page: usize) -> String {
@@ -276,10 +408,23 @@ impl Page {
             rent_query(
                 &self.month_filter,
                 &self.filter,
-                self.browse.property_id,
+                if self.property.id > 0 {
+                    self.property.id
+                } else {
+                    self.browse.property_id
+                },
                 self.browse.pagination.current.max(1)
             )
         )
+    }
+
+    pub(super) fn rent_context_suffix(&self, separator: &str) -> String {
+        self.browse
+            .rent_return
+            .as_ref()
+            .map_or_else(String::new, |context| {
+                format!("{separator}{}", context.query())
+            })
     }
 
     pub(super) fn back_url(&self) -> &str {
@@ -596,5 +741,73 @@ impl Page {
 
     pub(super) fn remaining_urgent(&self, tasks: &[Task]) -> usize {
         tasks.iter().skip(3).filter(|task| task.urgent()).count()
+    }
+}
+
+#[cfg(test)]
+mod rent_return_tests {
+    use super::*;
+
+    #[test]
+    fn context_is_canonical_and_never_accepts_arbitrary_locations() {
+        let parse = |value: &str| RentReturn::from_uri(&value.parse::<Uri>().unwrap());
+        let ctx = parse("/payments?from=rent&month=&filter=late&property=7&page=2").unwrap();
+        assert_eq!(ctx.list_url(), "/rent?month=&filter=late&property=7&page=2");
+        assert_eq!(
+            ctx.decorate_due_path("/rent/12#receipt-action").as_deref(),
+            Some("/rent/12?from=rent&month=&filter=late&property=7&page=2#receipt-action")
+        );
+        for path in [
+            "https://evil.invalid/rent/12",
+            "//evil.invalid/rent/12",
+            "/rent/12?evil=1",
+            "/rent/0",
+            "/rent/-1",
+            "/rent/01",
+            "/rent/12#bad%0d%0a",
+            "/rent/12#other#anchor",
+            "/bank-credits#credit-12",
+        ] {
+            assert!(ctx.decorate_due_path(path).is_none(), "{path}");
+        }
+        for path in [
+            "/payments",
+            "/payments?from=https%3A%2F%2Fevil.invalid&month=",
+            "/payments?from=rent&month=2026-99",
+            "/payments?from=rent&month=2026-%0A1",
+            "/payments?from=rent&month=2026-%0D1",
+            "/payments?from=rent&month=2026-%091",
+            "/payments?from=rent&month=2026-%201",
+            "/payments?from=rent&month=2026-+1",
+            "/payments?from=rent&month=%202026-1",
+            "/payments?from=rent&month=2026-1",
+            "/payments?from=rent&month=2026-%C2%A01",
+            "/payments?from=rent&month=&property=evil",
+            "/payments?from=rent&month=&page=evil",
+            "/payments?from=rent&from=property&month=",
+        ] {
+            assert!(parse(path).is_none(), "{path}");
+        }
+        let normalized = parse("/payments?from=rent&month=2024-06&filter=late%26property%3D999&property=-4&page=0&return=https%3A%2F%2Fevil.invalid").unwrap();
+        assert_eq!(
+            normalized.list_url(),
+            "/rent?month=2024-06&filter=all&property=0&page=1"
+        );
+        let property = parse("/payments?from=property&month=&filter=late&property=0&page=2")
+            .unwrap()
+            .with_due_property(7);
+        assert_eq!(
+            property.list_url(),
+            "/properties/7/rent?month=&filter=late&property=0&page=2"
+        );
+        let transfer = property.decorate_due_path("/rent/88").unwrap();
+        assert_eq!(
+            transfer,
+            "/rent/88?from=property&month=&filter=late&property=7&page=2"
+        );
+        assert_eq!(
+            parse(&transfer).unwrap().with_due_property(42).list_url(),
+            property.list_url()
+        );
     }
 }
