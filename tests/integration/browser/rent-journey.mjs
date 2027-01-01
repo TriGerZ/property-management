@@ -245,6 +245,9 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await checkAccessibility(page, "320px document correction");
   const correctionForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Enregistrer la déclaration corrigée" }) });
   await correctionForm.getByLabel("Motif de la correction").fill("Remise saisie par erreur");
+  // The earlier pre-issue correction deliberately preserved email consent.
+  // Declaring an email handover without consent must still be rejected.
+  await correctionForm.getByLabel("Accord explicite pour le courriel").selectOption("no");
   await correctionForm.getByLabel("Remise effective").selectOption("email");
   const rejected = page.waitForResponse(r => r.request().method() === "POST");
   await correctionForm.getByRole("button", { name: "Enregistrer la déclaration corrigée" }).click();
