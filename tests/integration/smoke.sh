@@ -2673,3 +2673,138 @@ for encoded in %0A %0D %09 %20; do
   [[ $(sql "SELECT count(*) FROM payments WHERE due_id=$malformed_due") == 1 ]]
 done
 echo 'Due-detail PRG, error recovery, stale guard and invalid navigation fallback passed.'
+
+# An earlier correction to an unstarted lease with a fixed cutoff equal to
+# its original start must not silently omit the newly added rent period.
+tracking_today=$(sql 'SELECT current_date')
+tracking_next=$(sql "SELECT (date_trunc('month',current_date)+interval '1 month')::date")
+tracking_later=$(sql "SELECT (date_trunc('month',current_date)+interval '2 months')::date")
+tracking_month_end=$(sql "SELECT (date_trunc('month',current_date)+interval '1 month - 1 day')::date")
+tracking_past=$(sql 'SELECT current_date-1')
+tracking_fixture() {
+  local label="$1" initial="$2" mode="$3" signature="${4:-}" prop
+  post 303 /properties "id=0&label=$label&address=Fictional+address&kind=Studio&rooms=1&surface=30&ownership=personal"
+  prop=$(sql "SELECT id FROM properties WHERE label=replace('$label','+',' ')")
+  tracking_terms="property_id=$prop&tenant_name=Fictional+tracking+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=31&advance_months=1&deposit=900&rent=900&charges=60&end_on=&signed_on=$signature"
+  post 303 /leases "id=0&$tracking_terms&start_on=$initial$mode"
+  tracking_lease=$(sql "SELECT id FROM leases WHERE property_id=$prop")
+  tracking_edit="id=$tracking_lease&$tracking_terms"
+  [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$tracking_lease") == 0 ]]
+  [[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$tracking_lease") == 0 ]]
+}
+tracking_fixture Tracking+default+fixture "$tracking_next" '' "$tracking_today"
+tracking_version=$(sql "SELECT xmin::text FROM leases WHERE id=$tracking_lease")
+tracking_original=$(sql "SELECT to_jsonb(l) FROM leases l WHERE id=$tracking_lease")
+tracking_original_basis=$(sql "SELECT rent_cents||'|'||charges_cents||'|'||deposit_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_kind||'|'||deposit_basis_advance_months||'|'||signed_on FROM leases WHERE id=$tracking_lease")
+post 400 /leases "$tracking_edit&start_on=$tracking_today"
+grep -Fq 'Le nouveau début du bail précède le début du suivi financier.' "$tmp/response"
+grep -Fq "name=\"start_on\" value=\"$tracking_today\"" "$tmp/response"
+grep -Fq 'name="tracking_date_choice"' "$tmp/response"
+post 400 /leases "$tracking_edit&start_on=$tracking_today&tracking_date_choice=unrecognized"
+post 400 /leases "$tracking_edit&start_on=$tracking_today&tracking_date_choice=align&tracking_mode=start"
+post 400 /leases "$tracking_edit&start_on=$tracking_past&tracking_date_choice=align"
+post 400 /leases "$tracking_edit&start_on=$tracking_next&tracking_date_choice=keep"
+[[ $(sql "SELECT to_jsonb(l) FROM leases l WHERE id=$tracking_lease") == "$tracking_original" ]]
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$tracking_lease") == 0 ]]
+post 303 /leases "$tracking_edit&start_on=$tracking_today&tracking_date_choice=align&lease_version=$tracking_version"
+[[ $(sql "SELECT start_on||'|'||tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_today|$tracking_today" ]]
+[[ $(sql "SELECT rent_cents||'|'||charges_cents||'|'||deposit_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_kind||'|'||deposit_basis_advance_months||'|'||signed_on FROM leases WHERE id=$tracking_lease") == "$tracking_original_basis" ]]
+[[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$tracking_lease") == 0 ]]
+if [[ "$tracking_today" == *-01 ]]; then
+  [[ $(sql "SELECT period_start||'|'||period_end||'|'||due_on||'|'||rent_cents||'|'||charges_cents FROM rent_dues WHERE lease_id=$tracking_lease") == "$tracking_today|$tracking_month_end|$tracking_month_end|90000|6000" ]]
+else
+  # Incomplete months still need explicit amounts, not a guessed proration.
+  [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$tracking_lease") == 0 ]]
+  [[ $(sql "SELECT period_start||'|'||period_end||'|'||partial FROM pending_periods WHERE lease_id=$tracking_lease") == "$tracking_today|$tracking_month_end|true" ]]
+fi
+post 400 /leases "$tracking_edit&start_on=$tracking_today&tracking_date_choice=keep&lease_version=$tracking_version"
+[[ $(sql "SELECT tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_today" ]]
+
+# Explicitly chosen cutoff equal to the old start is indistinguishable from
+# the default stored value; retaining it is a separate explicit choice.
+tracking_fixture Tracking+explicit+fixture "$tracking_next" "&tracking_mode=date&tracking_start_on=$tracking_next"
+post 400 /leases "$tracking_edit&start_on=$tracking_today"
+post 303 /leases "$tracking_edit&start_on=$tracking_today&tracking_date_choice=keep"
+[[ $(sql "SELECT start_on||'|'||tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_today|$tracking_next" ]]
+get 200 "/properties/$(sql "SELECT property_id FROM leases WHERE id=$tracking_lease")/rent"
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$tracking_lease") == 0 ]]
+[[ $(sql "SELECT count(*) FROM pending_periods WHERE lease_id=$tracking_lease") == 0 ]]
+
+# Keep the existing behavior for explicit fixed cutoffs not equal to the old
+# start, and for follow-start (NULL) tracking.
+tracking_fixture Tracking+different+cutoff "$tracking_next" "&tracking_mode=date&tracking_start_on=$tracking_later"
+post 400 /leases "$tracking_edit&start_on=$tracking_today&tracking_date_choice=align"
+post 303 /leases "$tracking_edit&start_on=$tracking_today"
+[[ $(sql "SELECT tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_later" ]]
+tracking_fixture Tracking+follow+start "$tracking_next" '&tracking_mode=start'
+post 400 /leases "$tracking_edit&start_on=$tracking_today&tracking_date_choice=keep"
+post 303 /leases "$tracking_edit&start_on=$tracking_today"
+[[ $(sql "SELECT tracking_start_on IS NULL FROM leases WHERE id=$tracking_lease") == t ]]
+
+# A future-to-future correction does not create today's dues. Evaluate the
+# exact scheduler view as a read-only projection on a future leap day/month.
+tracking_leap=$(sql "SELECT make_date(y,2,1) FROM generate_series(extract(year FROM current_date)::int+1,extract(year FROM current_date)::int+8) y WHERE extract(day FROM make_date(y,3,1)-1)=29 ORDER BY y LIMIT 1")
+tracking_leap_end=$(sql "SELECT ('$tracking_leap'::date+interval '1 month - 1 day')::date")
+tracking_leap_old=$(sql "SELECT ('$tracking_leap'::date+interval '1 month')::date")
+tracking_fixture Tracking+future+leap "$tracking_leap_old" ''
+post 303 /leases "$tracking_edit&start_on=$tracking_leap&tracking_date_choice=align"
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$tracking_lease") == 0 ]]
+tracking_view=$(sql "SELECT regexp_replace(pg_get_viewdef('pending_periods'::regclass,true),'CURRENT_DATE','DATE ''$tracking_leap''','gi')")
+tracking_view=${tracking_view%;}
+[[ $(sql "SELECT period_start||'|'||period_end||'|'||due_on||'|'||partial FROM ($tracking_view) m WHERE lease_id=$tracking_lease") == "$tracking_leap|$tracking_leap_end|$tracking_leap_end|false" ]]
+
+# Two simultaneous, conflicting choices based on one observed lease version
+# cannot both save. No generated period yet; the winner determines the cutoff.
+tracking_fixture Tracking+race+fixture "$tracking_later" ''
+tracking_version=$(sql "SELECT xmin::text FROM leases WHERE id=$tracking_lease")
+race "SELECT id FROM leases WHERE id=$tracking_lease FOR UPDATE" /leases "$tracking_edit&start_on=$tracking_next&lease_version=$tracking_version&tracking_date_choice=align" /leases "$tracking_edit&start_on=$tracking_next&lease_version=$tracking_version&tracking_date_choice=keep"
+expect_race_pair '303,400'
+if [[ "$race_first" == 303 ]]; then
+  [[ $(sql "SELECT tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_next" ]]
+else
+  [[ $(sql "SELECT tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_later" ]]
+fi
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$tracking_lease") == 0 ]]
+
+# A nonfinancial review alone is not financial evidence. A subsequent actual
+# deposit receipt review commits while the real correction POST is queued:
+# the second fresh read under the lease lock must reject the obsolete choice.
+tracking_fixture Tracking+evidence+fixture "$tracking_later" '' "$tracking_today"
+post_review 303 "/leases/$tracking_lease/review" 'revision=0&gas=no'
+tracking_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$tracking_lease")
+get 200 "/properties/$(sql "SELECT property_id FROM leases WHERE id=$tracking_lease")/lease?edit=$tracking_lease"
+grep -Fq 'name="tracking_date_choice"' "$tmp/response"
+get 200 "/leases/$tracking_lease/review"
+tracking_context=$(sed -n 's/.*name="charge_context" value="\([^"]*\)".*/\1/p' "$tmp/response")
+tracking_version=$(sql "SELECT xmin::text FROM leases WHERE id=$tracking_lease")
+start_lock "SELECT id FROM leases WHERE id=$tracking_lease FOR UPDATE"
+request -sS -o "$tmp/tracking-review-body" -w '%{http_code}' -H "Origin: $base" -d "revision=$tracking_revision&charge_context=$tracking_context&received=900" "$base/leases/$tracking_lease/review" >"$tmp/tracking-review-status" &
+tracking_review_pid=$!
+wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+request -sS -o "$tmp/tracking-edit-body" -w '%{http_code}' -H "Origin: $base" -d "$tracking_edit&start_on=$tracking_next&lease_version=$tracking_version&tracking_date_choice=align" "$base/leases" >"$tmp/tracking-edit-status" &
+tracking_edit_pid=$!
+wait_for_sql 2 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+release_lock
+wait "$tracking_review_pid"
+wait "$tracking_edit_pid"
+[[ $(cat "$tmp/tracking-review-status") == 303 ]]
+[[ $(cat "$tmp/tracking-edit-status") == 400 ]]
+grep -Fq "Ce choix de suivi financier n’est plus disponible" "$tmp/tracking-edit-body"
+[[ $(sql "SELECT start_on||'|'||tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_later|$tracking_later" ]]
+[[ $(sql "SELECT facts->>'received' FROM lease_reviews WHERE lease_id=$tracking_lease ORDER BY id DESC LIMIT 1") == 900 ]]
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$tracking_lease") == 0 ]]
+post 400 /leases "$tracking_edit&start_on=$tracking_next&tracking_date_choice=align"
+# Retired financial snapshots also block the exception. Synthetic migrated
+# evidence may exist even though a future lease has no active due today.
+tracking_fixture Tracking+retired+fixture "$tracking_later" ''
+sql "INSERT INTO rent_dues(lease_id,period_start,period_end,due_on,rent_cents,charges_cents,charge_type,cancelled_at) VALUES($tracking_lease,'$tracking_later',('$tracking_later'::date+interval '1 month - 1 day')::date,'$tracking_later',90000,6000,'provisions',now())"
+tracking_retired=$(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE lease_id=$tracking_lease")
+post 400 /leases "$tracking_edit&start_on=$tracking_next&tracking_date_choice=align"
+[[ $(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE lease_id=$tracking_lease") == "$tracking_retired" ]]
+[[ $(sql "SELECT start_on||'|'||tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_later|$tracking_later" ]]
+# Outside the exception, the existing ordinary date correction keeps the
+# fixed cutoff immutable, rather than rewriting the migrated financial facts.
+post 303 /leases "$tracking_edit&start_on=$tracking_next"
+[[ $(sql "SELECT start_on||'|'||tracking_start_on FROM leases WHERE id=$tracking_lease") == "$tracking_next|$tracking_later" ]]
+[[ $(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE lease_id=$tracking_lease") == "$tracking_retired" ]]
+echo 'Explicit future tracking date alignment, retained cutoff, leap-month projection and stale/concurrent evidence guards passed.'

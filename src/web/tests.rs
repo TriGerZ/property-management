@@ -785,6 +785,53 @@ fn historical_financial_tracking_requires_an_explicit_valid_boundary() {
     }
 }
 
+#[test]
+fn unstarted_fixed_tracking_cutoff_requires_deliberate_choice() {
+    let today = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+    let old = NaiveDate::from_ymd_opt(2027, 2, 1).unwrap();
+    assert!(tracking_date_candidate(true, old, Some(old), today, today));
+    assert!(!tracking_date_candidate(true, old, None, today, today));
+    assert!(!tracking_date_candidate(
+        true,
+        old,
+        old.succ_opt(),
+        today,
+        today
+    ));
+    assert!(!tracking_date_candidate(
+        false,
+        old,
+        Some(old),
+        today,
+        today
+    ));
+    assert!(!tracking_date_candidate(
+        true,
+        old,
+        Some(old),
+        today.pred_opt().unwrap(),
+        today
+    ));
+    assert!(!tracking_date_candidate(
+        true,
+        today,
+        Some(today),
+        today,
+        today
+    ));
+    assert!(!tracking_date_candidate(true, old, Some(old), old, today));
+    assert!(tracking_date_change(true, "", today).is_err());
+    assert!(tracking_date_change(true, "tampered", today).is_err());
+    assert_eq!(
+        tracking_date_change(true, "align", today).unwrap(),
+        Some(today)
+    );
+    assert_eq!(tracking_date_change(true, "keep", today).unwrap(), None);
+    assert_eq!(tracking_date_change(false, "", today).unwrap(), None);
+    assert!(tracking_date_change(false, "align", today).is_err());
+    assert!(tracking_date_change(false, "keep", today).is_err());
+}
+
 #[tokio::test]
 async fn invalid_lease_dates_amounts_and_tenant_fail_before_database_access() {
     let pool = closed_pool().await;

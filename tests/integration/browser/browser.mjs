@@ -929,6 +929,71 @@ async function exerciseEffectiveLeaseTerms(browser) {
   } finally { await context.close(); }
 }
 
+async function exerciseTrackingDateChoice(browser) {
+  for (const width of [320, 390, 1280]) {
+    const property = await createProperty(`Suivi fictif ${width}`);
+    const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: width < 760, hasTouch: width < 760, deviceScaleFactor: 1 });
+    try {
+      const page = await context.newPage();
+      await page.goto(new URL(`/properties/${property}/lease`, base).href);
+      const today = await page.locator("#wizard").getAttribute("data-today");
+      const first = offset => new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 + offset, 1)).toISOString().slice(0, 10);
+      const old = first(2);
+      const start = first(1);
+      const changed = start.slice(0, 7) + "-02";
+      const created = await page.request.post(new URL("/leases", base).href, { maxRedirects: 0, headers: { Origin: base.origin }, form: {
+        id: "0", property_id: property, tenant_name: "Locataire fictif suivi", tenant_email: "", kind: "empty",
+        start_on: old, end_on: "", signed_on: today, rent: "900", charges: "60", charge_type: "provisions", due_day: "31", deposit: "900", advance_months: "1",
+        ...(width === 390 ? { tracking_mode: "date", tracking_start_on: old } : {}),
+      } });
+      assert.equal(created.status(), 303);
+      await page.goto(new URL(`/properties/${property}/leases`, base).href);
+      await page.getByRole("link", { name: "Modifier le bail" }).click();
+      const wizard = page.locator("#wizard");
+      const next = wizard.getByRole("button", { name: /^(Continuer|Vérifier)$/ });
+      await next.click();
+      const choice = wizard.getByLabel("Début du suivi financier après correction");
+      await choice.waitFor({ state: "hidden" });
+      const startField = wizard.locator('[name="start_on"]');
+      await startField.fill(start);
+      await choice.waitFor({ state: "visible" });
+      assert.equal(await choice.inputValue(), "");
+      assert.equal(await choice.evaluate(field => field.checkValidity()), false);
+      await next.click();
+      await choice.waitFor({ state: "visible" });
+      await choice.focus();
+      assert(await choice.evaluate(field => field === document.activeElement));
+      await checkAccessibility(page, `${width}px explicit tracking date choice`);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+      const hit = await choice.boundingBox();
+      assert(hit && hit.height >= 44 && hit.width >= 44, `${width}px tracking choice touch target`);
+      await choice.selectOption("keep");
+      await startField.fill(changed);
+      assert.equal(await choice.inputValue(), "", "Changing the date invalidates the prior choice");
+      await startField.fill(old);
+      await choice.waitFor({ state: "hidden" });
+      assert.equal(await choice.isDisabled(), true);
+      await startField.fill(start);
+      await choice.waitFor({ state: "visible" });
+      const selected = width === 390 ? "keep" : "align";
+      await choice.selectOption(selected);
+      await next.click();
+      await next.click();
+      const summary = wizard.locator("#review");
+      assert.match(await summary.textContent(), selected === "align" ? /Depuis le nouveau début/ : /Garder le/);
+      const saved = page.waitForResponse(response => response.request().method() === "POST");
+      await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
+      assert.equal((await saved).status(), 303);
+      await page.getByRole("link", { name: "Modifier le bail" }).click();
+      await next.click();
+      const expected = (selected === "align" ? start : old).split("-").reverse().join("/");
+      await page.getByText(`Suivi financier depuis le ${expected}.`, { exact: true }).waitFor();
+      assert.equal(await wizard.locator('[name="start_on"]').inputValue(), start);
+      console.log(`Explicit tracking date choice passed: ${width}px (${selected})`);
+    } finally { await context.close(); }
+  }
+}
+
 async function exerciseWebKitSmoke() {
   const safariEngine = await webkit.launch();
   try {
@@ -973,6 +1038,7 @@ try {
   await exercisePartialDateCorrection(browser);
   await exerciseDepositBasis(browser);
   await exerciseEffectiveLeaseTerms(browser);
+  await exerciseTrackingDateChoice(browser);
 } finally {
   await browser.close();
 }
