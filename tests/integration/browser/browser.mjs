@@ -395,7 +395,8 @@ async function exerciseListNavigation(browser) {
     assert.equal(new URL(page.url()).searchParams.get("page"), "2");
     for (const id of [...first, ...second]) {
       await post(`/rent/${id}/identity`, { ownership: "personal", tenant_name: "Locataire fictif navigation", tenant_address: "Adresse fictive", rental_address: "Adresse fictive", owner_name: "Bailleur fictif", owner_address: "Adresse fictive" });
-      await post("/payments", { due_id: id, amount: "120", received_on: "2024-12-31", external_reference: `NAV-${property}-${id}` });
+      await page.goto(new URL(`/rent/${id}`, base).href);
+      await post("/payments", { due_id: id, due_version: await page.locator("#payment-form [name=due_version]").inputValue(), amount: "120", received_on: "2024-12-31", external_reference: `NAV-${property}-${id}` });
       await post(`/receipts/${id}`, {});
     }
     await page.goto(new URL(`/documents?property=${property}&document_type=quittance&search=${encodeURIComponent("Érable & Cie")}`, base).href);
@@ -536,7 +537,7 @@ async function exerciseIssuerSetup(browser) {
     const snapshot = page.locator("details.panel").filter({ hasText: "Coordonnées conservées pour cette échéance" });
     assert.match(await snapshot.textContent(), /SCI fictive.*43 rue Fictive/);
     await post("/payments", {
-      due_id: due[1], amount: "40", received_on: paymentDate, external_reference: "ISSUER-SCI-1",
+      due_id: due[1], due_version: await page.locator("#payment-form [name=due_version]").inputValue(), amount: "40", received_on: paymentDate, external_reference: "ISSUER-SCI-1",
     });
     await post("/settings", { ...profile, address: "", receipt_city: "" });
     await page.goto(new URL('/rent/' + due[1], base).href);
@@ -556,7 +557,7 @@ async function exerciseIssuerSetup(browser) {
     await payment.getByRole("button", { name: "Générer le reçu" }).waitFor();
     await post("/payment-receipts/" + paymentId, {});
     await post("/payments", {
-      due_id: due[1], amount: "60", received_on: paymentDate, external_reference: "ISSUER-SCI-2",
+      due_id: due[1], due_version: await page.locator("#payment-form [name=due_version]").inputValue(), amount: "60", received_on: paymentDate, external_reference: "ISSUER-SCI-2",
     });
     await post("/settings", { ...profile, address: "", receipt_city: "" });
     await page.goto(new URL('/rent/' + due[1], base).href);

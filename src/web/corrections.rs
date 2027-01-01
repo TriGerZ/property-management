@@ -35,11 +35,26 @@ pub(super) struct Change {
 #[derive(FromRow)]
 pub(super) struct Target {
     pub(super) id: i64,
+    version: String,
     pub(super) label: String,
     pub(super) tenant_name: String,
     pub(super) period_start: NaiveDate,
     pub(super) period_end: NaiveDate,
     pub(super) balance: i64,
+}
+
+impl Target {
+    pub(super) fn reference(&self) -> String {
+        format!("{}:{}", self.version, self.balance)
+    }
+}
+
+fn target_id(reference: &str) -> Option<i64> {
+    reference
+        .split(':')
+        .next()
+        .and_then(|id| id.parse().ok())
+        .filter(|id| *id > 0)
 }
 
 #[derive(Default)]
@@ -58,11 +73,15 @@ impl Review {
 }
 
 // The same owner restriction applies to the picker and to direct submissions.
-const TARGETS: &str = "SELECT l.id,l.label,l.tenant_name,l.period_start,l.period_end,l.expected-l.paid AS balance
-    FROM rent_dues s JOIN rent_dues t ON s.ownership=t.ownership AND s.owner_name=t.owner_name
-    AND s.owner_address=t.owner_address JOIN rent_ledger l ON l.id=t.id
-    WHERE s.id=$1 AND s.id<>t.id AND NOT s.reconciliation_required AND NOT t.reconciliation_required AND s.identity_confirmed AND t.identity_confirmed AND NOT l.issued
-    AND ($2::bigint IS NULL OR t.id=$2) ORDER BY l.period_start DESC,l.id";
+const TARGETS: &str = concat!(
+    "SELECT l.id,",
+    super::due_amendments::due_version_sql!(),
+    " AS version,l.label,l.tenant_name,l.period_start,l.period_end,l.expected-l.paid AS balance
+    FROM rent_dues s JOIN rent_dues d ON s.ownership=d.ownership AND s.owner_name=d.owner_name
+    AND s.owner_address=d.owner_address JOIN rent_ledger l ON l.id=d.id
+    WHERE s.id=$1 AND s.id<>d.id AND NOT s.reconciliation_required AND NOT d.reconciliation_required AND s.identity_confirmed AND d.identity_confirmed AND NOT l.issued
+    AND ($2::bigint IS NULL OR d.id=$2) ORDER BY l.period_start DESC,l.id"
+);
 
 pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
     let Some(id) = id else {
@@ -172,7 +191,9 @@ pub struct Correction {
     revision: i64,
     kind: String,
     reason: String,
-    target: Option<i64>,
+    target: Option<String>,
+    #[serde(default)]
+    source_version: String,
     amount: Option<String>,
     received_on: Option<NaiveDate>,
     refund_on: Option<NaiveDate>,
@@ -239,6 +260,8 @@ pub async fn correct_payment(
     let source = f.due_id;
     let target = if f.kind == "transfer" {
         f.target
+            .as_deref()
+            .and_then(target_id)
             .filter(|t| *t != source)
             .ok_or(AppError::Invalid("Choisissez une autre échéance."))?
     } else {
@@ -268,17 +291,21 @@ pub async fn correct_payment(
         "Versement déjà modifié. Actualisez la page.",
     ))?;
     protect_history(&mut tx, source, date, id).await?;
-    if target != source
-        && sqlx::query(TARGETS)
+    if target != source {
+        super::due_amendments::verify_payment_version(&mut tx, source, &f.source_version).await?;
+        let current: Target = sqlx::query_as(TARGETS)
             .bind(source)
             .bind(target)
             .fetch_optional(&mut *tx)
             .await?
-            .is_none()
-    {
-        return Err(AppError::Invalid(
-            "Vérifiez le bailleur et l’échéance de destination.",
-        ));
+            .ok_or(AppError::Invalid(
+                "Vérifiez le bailleur et l’échéance de destination.",
+            ))?;
+        if f.target.as_deref() != Some(current.reference().as_str()) {
+            return Err(AppError::Invalid(
+                "L’échéance de destination a changé. Vérifiez ses coordonnées et son nouveau solde avant de la sélectionner à nouveau.",
+            ));
+        }
     }
     if f.kind != "refund" {
         let has_refund: bool = sqlx::query_scalar(
@@ -308,6 +335,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transfer_targets_include_the_due_version_and_balance() {
+        let day = NaiveDate::from_ymd_opt(2024, 4, 9).unwrap();
+        let target = Target {
+            id: 20,
+            version: "20:8:5:3".into(),
+            label: "Fictitious property".into(),
+            tenant_name: "Fictitious tenant".into(),
+            period_start: day,
+            period_end: day,
+            balance: -100,
+        };
+        assert_eq!(target.reference(), "20:8:5:3:-100");
+        assert_eq!(target_id(&target.reference()), Some(20));
+        assert_eq!(target_id("invalid"), None);
+        assert_eq!(target_id("0:8:5:3:100"), None);
+    }
+
+    #[test]
     fn corrections_preserve_bank_dates_and_bound_refunds_to_the_actual_excess() {
         let day = NaiveDate::from_ymd_opt(2024, 4, 9).unwrap();
         let today = day.succ_opt().unwrap();
@@ -318,6 +363,7 @@ mod tests {
             refund_on: Some(today),
             due_id: 1,
             target: None,
+            source_version: String::new(),
             revision: 0,
             reason: "Test".into(),
         };

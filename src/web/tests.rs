@@ -882,6 +882,7 @@ async fn invalid_payment_amount_and_reference_fail_before_database_access() {
     ] {
         let form = PaymentForm {
             due_id: 1,
+            due_version: "1:2:0:0".into(),
             external_reference: reference.into(),
             received_on: day,
             amount: amount.into(),
