@@ -8,6 +8,7 @@ COPY src ./src
 COPY templates ./templates
 COPY static ./static
 COPY migrations ./migrations
+COPY fonts ./fonts
 # Cargo compares modification times, and copied sources can be older than the placeholder build.
 COPY LICENSE ./
 COPY scripts/collect-licenses.py ./scripts/
