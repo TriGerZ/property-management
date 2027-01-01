@@ -1586,6 +1586,8 @@ async fn render_impl(
 #[derive(Deserialize)]
 pub struct PaymentForm {
     due_id: i64,
+    #[serde(default)]
+    due_version: String,
     external_reference: String,
     received_on: NaiveDate,
     amount: String,
@@ -1645,20 +1647,22 @@ pub async fn create_payment(
     }
     let mut tx = pool.begin().await?;
     let issued = lock_due(&mut tx, f.due_id).await?;
+    // A replayed form remains a duplicate after a payment or receipt changed
+    // the observed snapshot. The unique constraint also covers cross-route races.
+    let duplicate: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE external_reference=$1)")
+            .bind(reference)
+            .fetch_one(&mut *tx)
+            .await?;
+    if duplicate {
+        return Err(AppError::DuplicatePaymentReference);
+    }
     if issued {
-        // A replayed form stays a duplicate even after its receipt was issued.
-        let duplicate: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE external_reference=$1)")
-                .bind(reference)
-                .fetch_one(&mut *tx)
-                .await?;
-        if duplicate {
-            return Err(AppError::DuplicatePaymentReference);
-        }
         return Err(AppError::Invalid(
             "Quittance déjà émise ; paiement supplémentaire à rapprocher séparément",
         ));
     }
+    due_amendments::verify_payment_version(&mut tx, f.due_id, &f.due_version).await?;
     let payment_id = sqlx::query_scalar::<_,i64>(
         "INSERT INTO payments(due_id,external_reference,received_on,amount_cents) VALUES($1,$2,$3,$4)
          ON CONFLICT (external_reference) DO NOTHING RETURNING id",
