@@ -14,6 +14,7 @@ SELECT coalesce(count(*) > 0 AND bool_and(success) AND min(version)=1
     coalesce(max(version)>=13, false) AS has_terms,
     coalesce(max(version)>=14, false) AS has_due_snapshot_changes,
     coalesce(max(version)>=16, false) AS has_document_reviews,
+    coalesce(max(version)>=18, false) AS has_receipt_request_changes,
     coalesce(max(version),0) AS schema_version
 FROM _sqlx_migrations \gset
 \if :supported
@@ -27,7 +28,8 @@ WITH expected(name, introduced_in) AS (
         ('payments',1),('receipts',1),('landlord',2),('payment_receipts',4),
         ('payment_changes',7),('lease_reviews',8),('receipt_requests',8),
         ('payment_receipt_deliveries',11),('lease_term_history',13),('due_snapshot_changes',14),
-        ('document_review_events',16),('document_rectification_pdfs',16)
+        ('document_review_events',16),('document_rectification_pdfs',16),
+        ('receipt_request_changes',18)
 ), actual(name) AS (
     SELECT tablename::text FROM pg_tables WHERE schemaname='public'
 )
@@ -48,6 +50,8 @@ WITH table_contents(name, rows) AS (
     UNION ALL SELECT 'rent_dues', jsonb_agg(to_jsonb(t) ORDER BY id) FROM rent_dues t
     -- Migration 15 adds unmatched credit fields to payments and payment_changes;
     -- both complete row hashes already include all new and historical values.
+    -- Migration 17 adds allocation-release revisions to payment_changes;
+    -- the same complete row hashes also preserve repeated match evidence.
     UNION ALL SELECT 'payments', jsonb_agg(to_jsonb(t) ORDER BY id) FROM payments t
 \if :has_changes
     UNION ALL SELECT 'payment_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM payment_changes t
@@ -65,6 +69,9 @@ WITH table_contents(name, rows) AS (
 \if :has_document_reviews
     UNION ALL SELECT 'document_review_events', jsonb_agg(to_jsonb(t) ORDER BY id) FROM document_review_events t
     UNION ALL SELECT 'document_rectification_pdfs', jsonb_agg(to_jsonb(t) ORDER BY review_event_id) FROM document_rectification_pdfs t
+\endif
+\if :has_receipt_request_changes
+    UNION ALL SELECT 'receipt_request_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM receipt_request_changes t
 \endif
     UNION ALL SELECT '_sqlx_migrations', jsonb_agg(to_jsonb(t) ORDER BY version) FROM _sqlx_migrations t
 )

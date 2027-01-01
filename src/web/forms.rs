@@ -93,6 +93,26 @@ impl Draft {
             && self.value("revision", "") == revision.borrow().to_string()
             && self.value("kind", "") == kind
     }
+    pub fn request(&self, kind: &str, id: impl Borrow<i64>, revision: &str) -> bool {
+        self.matches(kind, id) && self.value("request_revision", "") == revision
+    }
+    pub fn payment(&self, id: impl Borrow<i64>, version: &str) -> bool {
+        !version.is_empty()
+            && self.matches("payment", id)
+            && self.value("due_version", "") == version
+    }
+    pub fn correction_observed(
+        &self,
+        id: impl Borrow<i64>,
+        revision: impl Borrow<i64>,
+        kind: &str,
+        source_version: &str,
+    ) -> bool {
+        self.correction(id, revision, kind)
+            && (!matches!(kind, "transfer" | "unmatch")
+                || (!source_version.is_empty()
+                    && self.value("source_version", "") == source_version))
+    }
     pub fn due_amendment(&self, id: impl Borrow<i64>, version: &str, kind: &str) -> bool {
         self.matches("due_amendment", id)
             && self.value("version", "") == version
@@ -125,6 +145,7 @@ enum Target {
     Identity(i64),
     DueAmendment(i64),
     Request(i64),
+    RequestCorrection(i64),
     Reconciliation(i64),
     Receipt(i64),
     PaymentReceipt(i64),
@@ -155,6 +176,7 @@ impl Target {
             ["", "rent", n, "identity"] => Some(Self::Identity(id(n)?)),
             ["", "rent", n, "amendment"] => Some(Self::DueAmendment(id(n)?)),
             ["", "rent", n, "request"] => Some(Self::Request(id(n)?)),
+            ["", "rent", n, "request", "correction"] => Some(Self::RequestCorrection(id(n)?)),
             ["", "rent", n, "reconciliation"] => Some(Self::Reconciliation(id(n)?)),
             ["", "receipts", n] => Some(Self::Receipt(id(n)?)),
             ["", "payment-receipts", n] => Some(Self::PaymentReceipt(id(n)?)),
@@ -203,6 +225,7 @@ impl Target {
             Self::Identity(n) => ("identity", n, rent_path(n)),
             Self::DueAmendment(n) => ("due_amendment", n, rent_path(n)),
             Self::Request(n) => ("request", n, rent_path(n)),
+            Self::RequestCorrection(n) => ("request_correction", n, rent_path(n)),
             Self::Reconciliation(n) => ("reconciliation", n, rent_path(n)),
             Self::Receipt(n) => ("receipt", n, rent_path(n)),
             Self::PaymentReceipt(n) => ("payment_receipt", n, "/rent".into()),
@@ -244,6 +267,7 @@ impl Target {
             | Self::Identity(_)
             | Self::DueAmendment(_)
             | Self::Request(_)
+            | Self::RequestCorrection(_)
             | Self::Reconciliation(_)
             | Self::Receipt(_) => Some(draft.id),
             Self::Correction(_) => draft
@@ -417,6 +441,42 @@ mod tests {
     }
 
     #[test]
+    fn payment_and_transfer_drafts_never_replay_against_changed_snapshots() {
+        let payment = Target::Payment.draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("due_id".into(), "12".into()),
+                ("due_version".into(), "12:7:0:0".into()),
+                ("amount".into(), "bad".into()),
+                ("external_reference".into(), "Test-reference".into()),
+            ]),
+        );
+        assert!(payment.payment(12_i64, "12:7:0:0"));
+        assert!(!payment.payment(13_i64, "12:7:0:0"));
+        assert!(!payment.payment(12_i64, "12:8:0:0"));
+        assert!(!payment.payment(12_i64, ""));
+        let stale = payment.payment(12_i64, "12:8:0:0");
+        assert_eq!(payment.retained("amount", "100,00", stale), "100,00");
+        assert_eq!(payment.retained("external_reference", "", stale), "");
+
+        let transfer = Target::Correction(7).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("due_id".into(), "12".into()),
+                ("revision".into(), "3".into()),
+                ("kind".into(), "transfer".into()),
+                ("source_version".into(), "12:7:5:3".into()),
+                ("target".into(), "20:8:6000".into()),
+            ]),
+        );
+        assert!(transfer.correction_observed(7_i64, 3_i64, "transfer", "12:7:5:3"));
+        assert!(!transfer.correction_observed(7_i64, 3_i64, "transfer", "12:8:5:3"));
+        assert!(!transfer.correction_observed(7_i64, 4_i64, "transfer", "12:7:5:3"));
+        assert!(!transfer.correction_observed(7_i64, 3_i64, "correct", "12:7:5:3"));
+        assert!(!transfer.correction_observed(7_i64, 3_i64, "transfer", ""));
+    }
+
+    #[test]
     fn amendment_recovery_never_replays_stale_or_other_form_values() {
         let draft = Target::DueAmendment(12).draft(
             "Saisie invalide",
@@ -432,6 +492,30 @@ mod tests {
         assert!(!draft.due_amendment(13_i64, "12:7:0:0", "terms"));
         let stale = draft.due_amendment(12_i64, "12:8:0:0", "terms");
         assert_eq!(draft.retained("rent", "100,00", stale), "100,00");
+    }
+
+    #[test]
+    fn request_recovery_never_reuses_a_stale_or_other_form_revision() {
+        let draft = Target::RequestCorrection(12).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("request_revision".into(), "12:7:9:false".into()),
+                ("reason".into(), "Mistaken date".into()),
+            ]),
+        );
+        assert!(draft.request("request_correction", 12_i64, "12:7:9:false"));
+        assert!(!draft.request("request_correction", 12_i64, "12:7:10:false"));
+        assert!(!draft.request("request_correction", 12_i64, "12:7:9:true"));
+        assert!(!draft.request("request", 12_i64, "12:7:9:false"));
+        assert!(!draft.request("request_correction", 13_i64, "12:7:9:false"));
+        assert_eq!(
+            draft.retained(
+                "reason",
+                "",
+                draft.request("request_correction", 12_i64, "12:7:10:false")
+            ),
+            ""
+        );
     }
 
     #[test]

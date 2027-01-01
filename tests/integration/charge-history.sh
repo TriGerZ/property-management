@@ -16,6 +16,9 @@ command -v pdftotext >/dev/null || { echo 'Install Poppler (poppler-utils) to ve
 sql() {
     docker exec -i "$db_container" sh /opt/pm/as-owner.sh psql -X -qAt -v ON_ERROR_STOP=1 -U "$db_user" -d "$db_name" -c "$1"
 }
+due_version() {
+    sql "SELECT concat(d.id,':',d.xmin::text,':',coalesce((SELECT max(id) FROM payments p WHERE p.due_id=d.id),0),':',coalesce((SELECT max(id) FROM payment_changes c WHERE c.from_due=d.id OR c.due_id=d.id),0)) FROM rent_dues d WHERE d.id=$1"
+}
 [[ "$(sql 'SELECT current_database()')" == "$db_name" ]]
 [[ "$(sql "SELECT count(*) FROM properties WHERE label='Charge history integration fixture'")" == 0 ]]
 tmp="$(mktemp -d)"
@@ -75,7 +78,7 @@ partial_due="$(sql "SELECT id FROM rent_dues WHERE lease_id=$lease_id AND period
 # The fictional fixture explicitly establishes the historical party identities.
 sql "UPDATE rent_dues SET identity_confirmed=true WHERE lease_id=$lease_id"
 # Issue new documents after editing both charge mode and monthly amounts.
-post 303 /payments "due_id=$full_due&external_reference=CHARGE-HISTORY-FULL&received_on=2024-02-05&amount=1000"
+post 303 /payments "due_id=$full_due&due_version=$(due_version "$full_due")&external_reference=CHARGE-HISTORY-FULL&received_on=2024-02-05&amount=1000"
 post 303 "/receipts/$full_due" ''
 download "/receipts/$full_due" "$tmp/full.pdf"
 pdftotext -layout "$tmp/full.pdf" "$tmp/full.txt"
@@ -83,7 +86,7 @@ grep -Fq 'Forfait de charges : 100,00 €' "$tmp/full.txt"
 grep -Fq 'Loyer hors charges : 900,00 €' "$tmp/full.txt"
 assert_absent 'Provision pour charges' "$tmp/full.txt"
 
-post 303 /payments "due_id=$partial_due&external_reference=CHARGE-HISTORY-PARTIAL&received_on=2024-01-16&amount=200"
+post 303 /payments "due_id=$partial_due&due_version=$(due_version "$partial_due")&external_reference=CHARGE-HISTORY-PARTIAL&received_on=2024-01-16&amount=200"
 partial_payment="$(sql "SELECT id FROM payments WHERE external_reference='CHARGE-HISTORY-PARTIAL'")"
 [[ "$partial_payment" =~ ^[0-9]+$ ]]
 post 303 "/payment-receipts/$partial_payment" ''
@@ -96,7 +99,7 @@ assert_absent 'Provision pour charges' "$tmp/partial.txt"
 
 download "/rent/$legacy_due" "$tmp/legacy.html"
 grep -Fq 'Mode des charges non historisé' "$tmp/legacy.html"
-post 303 /payments "due_id=$legacy_due&external_reference=CHARGE-HISTORY-LEGACY&received_on=2024-03-05&amount=320"
+post 303 /payments "due_id=$legacy_due&due_version=$(due_version "$legacy_due")&external_reference=CHARGE-HISTORY-LEGACY&received_on=2024-03-05&amount=320"
 post 303 "/receipts/$legacy_due" ''
 download "/receipts/$legacy_due" "$tmp/legacy.pdf"
 pdftotext -layout "$tmp/legacy.pdf" "$tmp/legacy.txt"

@@ -1178,6 +1178,7 @@ struct Page {
     tasks: Vec<Due>,
     payments: Vec<Payment>,
     review: corrections::Review,
+    request_changes: Vec<delivery::RequestChange>,
     partial_receipts: Vec<Payment>,
     partial_receipt_tasks: Vec<Payment>,
     deposit_tasks: Vec<compliance::DepositTask>,
@@ -1440,8 +1441,8 @@ async fn render_impl(
     if matches!(section, "" | "rent" | "documents" | "due") {
         dues = sqlx::query_as::<_, Due>(
             "SELECT ledger.*,coalesce(requested_on::text,'') requested,
-             coalesce(email_agreed,false) consent,coalesce(delivered_on::text,'') delivered,
-             coalesce(channel,'') channel, receipt_requests.due_id IS NOT NULL AS delivery_tracked FROM rent_ledger ledger LEFT JOIN receipt_requests ON due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
+             state.request_revision,state.consent,coalesce(delivered_on::text,'') delivered,
+             coalesce(channel,'') channel, state.delivery_tracked FROM rent_ledger ledger JOIN receipt_request_state state ON state.due_id=ledger.id WHERE ($1::bigint IS NULL OR property_id=$1)
              AND (NOT $2 OR issued) AND ($3::bigint IS NULL OR id=$3) ORDER BY period_start DESC,id",
         )
         .bind(scope)
@@ -1450,6 +1451,11 @@ async fn render_impl(
         .fetch_all(&pool)
         .await?;
     }
+    let request_changes = if due_id.is_some() {
+        delivery::request_changes(&pool, due_id, None).await?
+    } else {
+        vec![]
+    };
     let payments = if let Some(key) = due_id {
         if dues.is_empty() {
             return Err(AppError::Missing);
@@ -1622,6 +1628,7 @@ async fn render_impl(
             tasks,
             payments,
             review,
+            request_changes,
             partial_receipts,
             partial_receipt_tasks,
             deposit_tasks,
@@ -1659,6 +1666,8 @@ async fn render_impl(
 #[derive(Deserialize)]
 pub struct PaymentForm {
     due_id: i64,
+    #[serde(default)]
+    due_version: String,
     external_reference: String,
     received_on: NaiveDate,
     amount: String,
@@ -1718,20 +1727,22 @@ pub async fn create_payment(
     }
     let mut tx = pool.begin().await?;
     let issued = lock_due(&mut tx, f.due_id).await?;
+    // A replayed form remains a duplicate after a payment or receipt changed
+    // the observed snapshot. The unique constraint also covers cross-route races.
+    let duplicate: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE external_reference=$1)")
+            .bind(reference)
+            .fetch_one(&mut *tx)
+            .await?;
+    if duplicate {
+        return Err(AppError::DuplicatePaymentReference);
+    }
     if issued {
-        // A replayed form stays a duplicate even after its receipt was issued.
-        let duplicate: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE external_reference=$1)")
-                .bind(reference)
-                .fetch_one(&mut *tx)
-                .await?;
-        if duplicate {
-            return Err(AppError::DuplicatePaymentReference);
-        }
         return Err(AppError::Invalid(
             "Quittance déjà émise ; paiement supplémentaire à rapprocher séparément",
         ));
     }
+    due_amendments::verify_payment_version(&mut tx, f.due_id, &f.due_version).await?;
     let payment_id = sqlx::query_scalar::<_,i64>(
         "INSERT INTO payments(due_id,external_reference,received_on,amount_cents) VALUES($1,$2,$3,$4)
          ON CONFLICT (external_reference) DO NOTHING RETURNING id",

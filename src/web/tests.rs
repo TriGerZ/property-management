@@ -18,6 +18,7 @@ fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
         last_payment: Some(day),
         issued: false,
         requested: String::new(),
+        request_revision: "12:7:-:false".into(),
         consent: false,
         delivered: String::new(),
         channel: String::new(),
@@ -52,6 +53,7 @@ fn example_page() -> Page {
         last_payment: Some(period),
         issued: false,
         requested: String::new(),
+        request_revision: "12:7:-:false".into(),
         consent: false,
         delivered: String::new(),
         channel: String::new(),
@@ -117,6 +119,7 @@ fn example_page() -> Page {
         tasks: vec![older, due],
         payments: vec![credit.clone()],
         review: Default::default(),
+        request_changes: vec![],
         partial_receipts: vec![],
         partial_receipt_tasks: vec![credit],
         deposit_tasks: vec![],
@@ -140,6 +143,44 @@ fn example_page() -> Page {
         filter: "all".into(),
         browse: Default::default(),
     }
+}
+
+#[test]
+fn preissue_request_forms_distinguish_initial_recording_correction_and_history() {
+    let mut page = example_page();
+    page.section = "due".into();
+    let initial = page.render().unwrap();
+    assert!(initial.contains("name=\"request_revision\" value=\"12:7:-:false\""));
+    assert!(!initial.contains("action=\"/rent/12/request/correction\""));
+    page.dues[0].requested = "2026-12-01".into();
+    page.dues[0].delivery_tracked = true;
+    page.dues[0].consent = true;
+    page.dues[0].request_revision = "12:7:9:false".into();
+    let tracked = page.render().unwrap();
+    assert!(tracked.contains("action=\"/rent/12/request/correction\""));
+    assert!(tracked.contains("name=\"retract\" value=\"yes\""));
+    assert!(!tracked.contains("action=\"/rent/12/request\""));
+    page.dues[0].requested.clear();
+    page.request_changes.push(delivery::RequestChange {
+        due_id: 12,
+        old_requested_on: page.today.pred_opt(),
+        old_email_agreed: true,
+        new_requested_on: None,
+        new_email_agreed: true,
+        reason: "Mistaken date <audit>".into(),
+        changed_on: page.today,
+    });
+    let withdrawn = page.render().unwrap();
+    assert!(withdrawn.contains("Enregistrer la demande reçue"));
+    assert!(withdrawn.contains("Historique des rectifications de la demande"));
+    assert!(withdrawn.contains("Aucune demande enregistrée · Accord pour courriel recueilli"));
+    assert!(!withdrawn.contains("Mistaken date <audit>"));
+    assert!(!withdrawn.contains("name=\"retract\""));
+    page.dues[0].reconciliation_required = true;
+    let held = page.render().unwrap();
+    assert!(held.contains("Historique des rectifications de la demande"));
+    assert!(!held.contains("action=\"/rent/12/request/correction\""));
+    assert!(!held.contains("action=\"/rent/12/request\""));
 }
 
 #[test]
@@ -882,6 +923,7 @@ async fn invalid_payment_amount_and_reference_fail_before_database_access() {
     ] {
         let form = PaymentForm {
             due_id: 1,
+            due_version: "1:2:0:0".into(),
             external_reference: reference.into(),
             received_on: day,
             amount: amount.into(),

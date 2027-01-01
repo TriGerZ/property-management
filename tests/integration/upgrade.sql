@@ -107,4 +107,26 @@ BEGIN
  ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='NEW-STANDALONE' AND due_id IS NULL AND amount_cents=1000);
  ASSERT NOT EXISTS (SELECT FROM allocated_payments WHERE external_reference='NEW-STANDALONE');
 END $$;
+-- A version-16 first match must remain the independently verified owner.
+INSERT INTO payments(external_reference,received_on,amount_cents,bank_source) VALUES('PREFIX16-MATCH','2024-03-05',1200,'Fictitious statement');
+INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason,bank_ownership,bank_owner_name,bank_owner_address)
+SELECT id,NULL,2,amount_cents,received_on,'allocate','Fictitious verification','personal','Fictitious owner','Fictitious address'
+FROM payments WHERE external_reference='PREFIX16-MATCH';
+\i migrations/0017_released_bank_credits.sql
+DO $$
+BEGIN
+ ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='NEW-STANDALONE' AND due_id IS NULL AND amount_cents=1000);
+ ASSERT EXISTS (SELECT FROM allocated_payments WHERE external_reference='old' AND due_id=1 AND amount_cents=10500 AND received_on='2024-01-15');
+ ASSERT EXISTS (SELECT FROM receipts WHERE due_id=1 AND pdf='archived');
+ ASSERT EXISTS (SELECT FROM payment_changes WHERE kind='refund' AND refund_on IS NULL AND refund_cents IS NULL);
+ ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='PREFIX16-MATCH' AND due_id=2 AND original_ownership IS NULL AND verified_ownership='personal' AND verified_owner_name='Fictitious owner');
+END $$;
+\i migrations/0018_receipt_request_changes.sql
+DO $$
+BEGIN
+ ASSERT NOT EXISTS (SELECT FROM receipt_request_changes);
+ ASSERT EXISTS (SELECT FROM receipt_requests WHERE due_id=1 AND requested_on='2024-01-15' AND delivered_on='2024-01-16' AND signed_confirmed AND channel='email');
+ ASSERT EXISTS (SELECT FROM receipt_request_state WHERE due_id=1 AND issued_on IS NOT NULL AND delivery_tracked AND consent AND requested_on='2024-01-15');
+ ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
+END $$;
 ROLLBACK;
