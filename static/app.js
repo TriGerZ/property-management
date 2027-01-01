@@ -59,6 +59,9 @@ if (form) {
     fields.charge_type.setCustomValidity(ordinaryNew && sharing && !flatAllowed && fields.charge_type.value === "flat"
       ? "Choisissez les provisions pour cette location nue." : "");
     const depositHelp = document.querySelector("#deposit-help");
+    if (fields.deposit_basis_correction_reason) {
+      fields.deposit_basis_correction_reason.required = fields.correct_deposit_basis.checked;
+    }
     const initialBasis = ordinaryNew && (fields.start_on.value >= form.dataset.today
       || !fields.tracking_start_on?.value || fields.tracking_start_on.value === fields.start_on.value);
     const originalRent = cents(fields.deposit_basis_rent.value) ?? (initialBasis ? rent : null);

@@ -68,18 +68,20 @@
 {% if !edit.deposit_plan_editable && edit.deposit_basis_rent_cents.is_some() %}
 {% let basis_rent=edit.deposit_basis_rent_cents.unwrap_or_default() %}
 <p>Conditions d’origine du dépôt enregistrées : {{ self.money(basis_rent) }} € hors charges · {% if edit.deposit_basis_kind.as_deref()==Some("empty") %}location nue{% else if edit.deposit_basis_kind.as_deref()==Some("furnished") %}location meublée{% else %}autre régime{% endif %}.</p>
-<input type="hidden" name="deposit_basis_rent" value="{{ self.money(basis_rent) }}"><input type="hidden" name="deposit_basis_kind" value="{{ edit.deposit_basis_kind.as_deref().unwrap_or_default() }}">
-{% if let Some(months)=edit.deposit_basis_advance_months %}<input type="hidden" name="deposit_basis_advance" value="{{ months }}"><p class="muted small">Périodicité d’origine : {% if *months==1 %}chaque mois{% else if *months==2 %}tous les deux mois{% else %}chaque trimestre{% endif %}.</p>{% else %}
-<label>Périodicité d’origine du dépôt (si vérifiée)<select name="deposit_basis_advance"><option value="">Inconnue</option><option value="1" {% if l.deposit_basis_advance=="1" %}selected{% endif %}>Chaque mois</option><option value="2" {% if l.deposit_basis_advance=="2" %}selected{% endif %}>Tous les deux mois</option><option value="3" {% if l.deposit_basis_advance=="3" %}selected{% endif %}>Chaque trimestre</option></select></label>
 {% endif %}
-<p class="muted small">Les modifications de loyer ne modifient pas ces conditions d’origine. Si elles sont erronées, vérifiez le contrat et conservez le dépôt réel ; ne le modifiez pas pour contourner ce contrôle.</p>
-{% else %}
-<details class="correction" {% if !l.deposit_basis_rent.is_empty() || !l.deposit_basis_kind.is_empty() || !l.deposit_basis_advance.is_empty() %}open{% endif %}><summary>Conditions d’origine du dépôt (bail ancien)</summary><p>Ajoutez ces informations uniquement si elles sont vérifiées dans le contrat d’origine. N’utilisez pas le loyer révisé. Pour un bail saisi avec ses conditions initiales, la base est enregistrée automatiquement.</p>
+<details class="correction" id="deposit-basis-fields" {% if !self.lease_error().is_empty() || l.correct_deposit_basis.as_deref()==Some("yes") || (edit.deposit_basis_rent_cents.is_none() && !l.deposit_basis_rent.is_empty()) %}open{% endif %}>
+<summary>{% if l.id>0 && !edit.deposit_plan_editable %}Vérifier ou rectifier le dépôt contractuel{% else %}Conditions d’origine du dépôt (contrat signé ou bail ancien){% endif %}</summary>
+<p>Renseignez uniquement les informations vérifiées dans le contrat d’origine, pas les conditions du loyer révisé. {% if edit.deposit_plan_editable %}Lors de la confirmation de la signature, ces informations sont nécessaires, même si un changement de loyer est prévu.{% endif %}</p>
 <label>Loyer hors charges d’origine (€)<input name="deposit_basis_rent" inputmode="decimal" value="{{ l.deposit_basis_rent }}"></label>
 <label>Type de bail à la constitution du dépôt<select name="deposit_basis_kind"><option value="">Inconnu</option><option value="empty" {% if l.deposit_basis_kind=="empty" %}selected{% endif %}>Location nue</option><option value="furnished" {% if l.deposit_basis_kind=="furnished" %}selected{% endif %}>Location meublée</option><option value="other" {% if l.deposit_basis_kind=="other" %}selected{% endif %}>Autre régime</option></select></label>
-<label>Périodicité d’origine du dépôt<select name="deposit_basis_advance"><option value="">Inconnue</option><option value="1" {% if l.deposit_basis_advance=="1" %}selected{% endif %}>Chaque mois</option><option value="2" {% if l.deposit_basis_advance=="2" %}selected{% endif %}>Tous les deux mois</option><option value="3" {% if l.deposit_basis_advance=="3" %}selected{% endif %}>Chaque trimestre</option></select></label></details>
+<label>Périodicité d’origine du dépôt<select name="deposit_basis_advance"><option value="">Inconnue</option><option value="1" {% if l.deposit_basis_advance=="1" %}selected{% endif %}>Chaque mois</option><option value="2" {% if l.deposit_basis_advance=="2" %}selected{% endif %}>Tous les deux mois</option><option value="3" {% if l.deposit_basis_advance=="3" %}selected{% endif %}>Chaque trimestre</option></select></label>
+{% if l.id>0 && !edit.deposit_plan_editable %}
+<label><input type="checkbox" name="correct_deposit_basis" value="yes" {% if l.correct_deposit_basis.as_deref()==Some("yes") %}checked{% endif %}>Je confirme une rectification des faits contractuels du dépôt, pas une révision du dépôt en cours de bail.</label>
+<label>Motif et justificatif de la rectification<input name="deposit_basis_correction_reason" maxlength="200" value="{{ l.deposit_basis_correction_reason }}"></label>
+<p class="muted small">L’historique avant/après sera conservé. Pour un régime particulier, décrivez le contrôle manuel et son justificatif. Le montant réellement reçu ou restitué reste indépendant.</p>
 {% endif %}
-{% if l.id>0 %}<p class="muted small">Rectifiez uniquement une erreur de saisie du montant contractuel, sans augmenter le dépôt en cours de bail.</p>{% endif %}
+</details>
+{% if l.id>0 && !edit.deposit_plan_editable %}<p class="muted small">Ne modifiez le montant contractuel que pour rectifier une erreur de saisie d’après le contrat, dans la section ci-dessus.</p>{% endif %}
 <label>Paiement du loyer à l’avance<select name="advance_months"><option value="">À vérifier</option>
 <option value="1" {% if l.advance_months=="1" %}selected{% endif %}>Chaque mois</option>
 <option value="2" {% if l.advance_months=="2" %}selected{% endif %}>Tous les deux mois</option>

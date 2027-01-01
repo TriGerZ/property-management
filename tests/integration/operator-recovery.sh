@@ -68,6 +68,7 @@ grep -Eq '^due_snapshot_changes\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^document_review_events\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^document_rectification_pdfs\|[1-9][0-9]*\|' "$sandbox/before"
 grep -Eq '^receipt_request_changes\|[1-9][0-9]*\|' "$sandbox/before"
+grep -Eq '^lease_deposit_basis_changes\|[1-9][0-9]*\|' "$sandbox/before"
 head -c 64 "$archive" > "$sandbox/truncated.gpg"
 if "${op[@]}" restore "$sandbox/truncated.gpg" >"$sandbox/rejected" 2>&1; then
   echo 'Truncated archive accepted.' >&2; exit 1
@@ -85,7 +86,7 @@ if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-amendments" 2>&1; then
   echo 'Missing due amendment inventory table accepted.' >&2; exit 1
 fi
 docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER TABLE missing_due_snapshot_changes RENAME TO due_snapshot_changes'
-for relation in document_review_events document_rectification_pdfs receipt_request_changes; do
+for relation in document_review_events document_rectification_pdfs receipt_request_changes lease_deposit_basis_changes; do
   docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "ALTER TABLE $relation RENAME TO missing_$relation"
   if "${op[@]}" inventory "$recovered" > "$sandbox/invalid-document" 2>&1; then
     echo 'Missing document inventory table accepted.' >&2; exit 1
@@ -232,6 +233,7 @@ SQL
     grep -q '^receipt_request_changes|1|' "$sandbox/early-before"
   fi
 
+  if grep -Eq '^lease_deposit_basis_changes\|' "$sandbox/early-before"; then echo 'Inventoried deposit correction evidence before migration 19.' >&2; exit 1; fi
   archive=$("${op[@]}" save "$legacy_project" --legacy)
   recovered=$("${op[@]}" restore "$archive")
   [[ "$recovered" =~ ^pm-recovered-[a-f0-9]{24}$ ]]
@@ -267,6 +269,7 @@ SQL
   grep -q '^payment_receipts|0|' "$sandbox/early-upgraded"
   grep -q '^lease_term_history|0|' "$sandbox/early-upgraded"
   grep -q '^due_snapshot_changes|0|' "$sandbox/early-upgraded"
+  grep -q '^lease_deposit_basis_changes|0|' "$sandbox/early-upgraded"
   grep -q '^document_review_events|0|' "$sandbox/early-upgraded"
   grep -q '^document_rectification_pdfs|0|' "$sandbox/early-upgraded"
   if (( version == 18 )); then

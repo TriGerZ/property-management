@@ -781,6 +781,31 @@ async function exerciseDepositBasis(browser) {
     assert.match(await page.locator("body").textContent(), /Loyer hors charges d’origine déclaré pour le dépôt : 900,00 €/);
     assert.doesNotMatch(await page.locator("body").textContent(), /Dépôt excessif/);
     await checkAccessibility(page, "original deposit review on narrow phone");
+    // The signed contract actually recorded a furnished tenancy and a
+    // €1,800 deposit. Correct the fact, not the current €850 rent proposal.
+    await page.goto(new URL(`/properties/${property}/leases`, base).href);
+    await page.getByRole("link", { name: "Modifier le bail" }).click();
+    await next.click();
+    await wizard.locator('[name="kind"]').selectOption("furnished");
+    await next.click();
+    await wizard.locator('[name="deposit"]').fill("1800");
+    const evidence = wizard.locator("#deposit-basis-fields");
+    await evidence.locator("summary").click();
+    assert.equal(await evidence.locator('[name="deposit_basis_rent"]').inputValue(), "900,00");
+    await evidence.locator('[name="deposit_basis_kind"]').selectOption("furnished");
+    await evidence.locator('[name="correct_deposit_basis"]').check();
+    await evidence.locator('[name="deposit_basis_correction_reason"]').fill("Contrat fictif vérifié");
+    await checkAccessibility(page, "reasoned deposit correction on narrow phone");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+    await next.click();
+    const corrected = page.waitForResponse(response => response.request().method() === "POST");
+    await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
+    assert.equal((await corrected).status(), 303);
+    await page.getByRole("link", { name: "Obligations du bail" }).click();
+    const history = page.locator("details").filter({ hasText: "Historique des rectifications du dépôt contractuel" });
+    await history.locator("summary").click();
+    assert.match(await history.textContent(), /Contrat fictif vérifié/);
+    await checkAccessibility(page, "deposit correction history on narrow phone");
   } finally { await context.close(); }
 }
 

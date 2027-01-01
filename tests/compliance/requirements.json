@@ -174,9 +174,19 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "85000|90000|90000"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/compliance.rs",
+          "anchor": "fn deposit_correction_requires_explicit_verified_facts_and_reason()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "90000|empty|180000|furnished|Original signed contract verified"
         }
       ],
-      "application_policy": "Existing unchanged deposits are preserved as declarations. Changed positive deposits require the original recorded terms for ordinary tracked contracts; missing original evidence is not inferred from current rent. ANIL: https://www.anil.org/votre-besoin/gerer-un-bien/bailleur/gestion-de-la-location/"
+      "application_policy": "Existing unchanged deposits are preserved as declarations. A factual correction of contractual deposit/basis requires an observed lease row version, verified original terms and reason with immutable before/after evidence; particular regimes require documented manual verification. Missing original evidence is not inferred from current rent or regime. ANIL: https://www.anil.org/votre-besoin/gerer-un-bien/bailleur/gestion-de-la-location/"
     },
     {
       "id": "LEGAL-DIAGNOSTIC-001",

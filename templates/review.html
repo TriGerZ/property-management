@@ -29,6 +29,10 @@
 <a class="btn" href="/properties/{{ lease.property_id }}/lease?edit={{ lease.id }}">Modifier le bail</a>
 </section>
 {% endif %}
+{% if !deposit_basis_changes.is_empty() %}
+<details class="panel"><summary>Historique des rectifications du dépôt contractuel</summary>
+{% for change in deposit_basis_changes %}<article class="pending-period"><h3>Rectification · {{ change.changed_on.format("%d/%m/%Y") }}</h3><p>Motif et justificatif : {{ change.reason }}</p><dl class="data-list"><div><dt>Avant</dt><dd>{{ change.before() }}</dd></div><div><dt>Après</dt><dd>{{ change.after() }}</dd></div></dl></article>{% endfor %}
+</details>{% endif %}
 <form id="lease-review-questions" data-keys-recorded="{% if lease.keys_returned_on.is_some() %}yes{% else %}no{% endif %}" method="post" action="/leases/{{ lease.id }}/review">
 <input type="hidden" name="revision" value="{{ lease.revision }}">
 <input type="hidden" name="lease_keys_on" value="{{ self.keys_label() }}">

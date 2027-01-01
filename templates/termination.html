@@ -50,6 +50,8 @@
     <input type="hidden" name="deposit_basis_rent" value="{{ l.deposit_basis_rent }}">
     <input type="hidden" name="deposit_basis_kind" value="{{ l.deposit_basis_kind }}">
     <input type="hidden" name="deposit_basis_advance" value="{{ l.deposit_basis_advance }}">
+    {% if l.correct_deposit_basis.as_deref()==Some("yes") %}<input type="hidden" name="correct_deposit_basis" value="yes">{% endif %}
+    <input type="hidden" name="deposit_basis_correction_reason" value="{{ l.deposit_basis_correction_reason }}">
     <input type="hidden" name="exit_key" value="{{ review.key }}">
     {% if !review.blocked %}
     {% if let Some(r) = review.replacement %}
