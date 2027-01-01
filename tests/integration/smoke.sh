@@ -1547,7 +1547,7 @@ stale_credit="due_id=$stale_jan&external_reference=STALE-FINANCIAL-1&amount=120&
 post 400 /payments "$stale_credit&due_version="
 post 303 "/rent/$stale_jan/amendment" "kind=terms&version=$stale_version&rent=125&charges=25&charge_type=provisions&due_on=2024-01-05&reason=Revised"
 post 400 /payments "$stale_credit&due_version=$stale_version"
-grep -Fq 'L’échéance a changé.' "$tmp/response"
+grep -Fq "L’échéance a changé." "$tmp/response"
 assert_absent 'value="STALE-FINANCIAL-1"' "$tmp/response"
 grep -Fq 'name="amount" required inputmode="decimal" value="150,00"' "$tmp/response"
 stale_version=$(due_version "$stale_jan")
@@ -1585,7 +1585,7 @@ post 400 "$stale_move_path" "due_id=$stale_jan&revision=0&kind=transfer&target=$
 post 400 "$stale_move_path" "due_id=$stale_jan&revision=0&kind=transfer&source_version=$stale_source&target=$stale_mar&reason=Unversioned+target"
 post 303 "/rent/$stale_mar/amendment" "kind=identity&version=$(due_version "$stale_mar")&reason=Tenant+correction&${stale_parties/Stale+tenant/Target+tenant}"
 post 400 "$stale_move_path" "$move_form"
-grep -Fq 'L’échéance de destination a changé.' "$tmp/response"
+grep -Fq "L’échéance de destination a changé." "$tmp/response"
 assert_absent "value=\"$stale_target\"" "$tmp/response"
 [[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$stale_move_payment") == 0 ]]
 
