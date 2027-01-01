@@ -184,6 +184,11 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "90000|empty|180000|furnished|Original signed contract verified"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "le type et la périodicité"
         }
       ],
       "application_policy": "Existing unchanged deposits are preserved as declarations. A factual correction of contractual deposit/basis requires an observed lease row version, verified original terms and reason with immutable before/after evidence; particular regimes require documented manual verification. Missing original evidence is not inferred from current rent or regime. ANIL: https://www.anil.org/votre-besoin/gerer-un-bien/bailleur/gestion-de-la-location/"

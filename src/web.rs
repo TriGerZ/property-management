@@ -600,14 +600,13 @@ async fn save_lease(
         deposit_basis_advance_months: Option<i16>,
         deposit_basis_provisional: bool,
         start_on: NaiveDate,
-        signed_on: Option<NaiveDate>,
         rent_cents: Option<i64>,
         initial_scheduled_rent: Option<i64>,
         has_financial_history: bool,
     }
     let existing = if f.id > 0 {
         let existing: ExistingDeposit = sqlx::query_as(
-            "SELECT financial_tracking,xmin::text version,deposit_cents,deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,deposit_basis_provisional,start_on,signed_on,rent_cents,
+            "SELECT financial_tracking,xmin::text version,deposit_cents,deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,deposit_basis_provisional,start_on,rent_cents,
              (SELECT h.rent_cents FROM lease_term_history h WHERE lease_id=leases.id AND valid_until>$3 ORDER BY valid_until LIMIT 1) initial_scheduled_rent,
              (EXISTS(SELECT FROM lease_term_history h WHERE lease_id=leases.id) OR EXISTS(SELECT FROM rent_dues d WHERE lease_id=leases.id)) has_financial_history
              FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
@@ -680,9 +679,10 @@ async fn save_lease(
     // has been constituted. Correct its initial terms until signing/start
     // becomes effective, but never substitute a later scheduled rent.
     let open_plan = existing.as_ref().is_some_and(|lease| {
-        lease.deposit_basis_provisional
-            && lease.start_on > today
-            && lease.signed_on.is_none_or(|day| day > today)
+        // The provisional marker is evidence that a signature was not yet
+        // confirmed. Time passing over a proposed signature date is not a
+        // signing event.
+        lease.deposit_basis_provisional && lease.start_on > today
     });
     let effective = f
         .terms_effective_on
@@ -736,23 +736,40 @@ async fn save_lease(
             .is_some_and(|lease| !lease.has_financial_history);
     if signing_now
         && let (Some(signed_basis), Some(previous)) = (supplied_basis.as_ref(), existing.as_ref())
-        && Some(signed_basis.rent) != rent
     {
-        // If a real signature and an explicit later amendment coexist, do
-        // not treat that amendment as a draft correction of the signed rent.
-        let prior_rent = previous.initial_scheduled_rent.or(previous.rent_cents);
-        let already_scheduled = previous.initial_scheduled_rent == Some(signed_basis.rent)
-            && rent == previous.rent_cents;
-        let new_amendment = effective.is_some() && rent != previous.rent_cents;
-        if prior_rent != Some(signed_basis.rent) || !(already_scheduled || new_amendment) {
+        // Only rent and charges have an effective-date history. Do not
+        // accept a different original regime/frequency through the ordinary
+        // signing form: that requires a separately evidenced correction.
+        if signed_basis.kind != f.kind || signed_basis.advance != terms.advance {
             return Err(LeaseSaveError::Validation(
                 AppError::Invalid(
-                    "Confirmez d’abord les conditions initiales du bail signé, puis renseignez séparément leur changement effectif.",
+                    "Pour confirmer la signature, le type et la périodicité d’origine du dépôt doivent correspondre aux conditions du contrat signé.",
                 ),
                 LeaseStep::Financial,
             ));
         }
-        plan_rewrite = false;
+        // A genuine rewrite of an uncontracted initial proposal may use
+        // the new rent. Otherwise verify the rent applicable at the start,
+        // never the latest future rent merely because the amounts match.
+        if !(plan_rewrite && Some(signed_basis.rent) == rent) {
+            let prior_rent = previous.initial_scheduled_rent.or(previous.rent_cents);
+            let already_scheduled = previous.initial_scheduled_rent == Some(signed_basis.rent)
+                && rent == previous.rent_cents;
+            let new_amendment = effective.is_some() && rent != previous.rent_cents;
+            if prior_rent != Some(signed_basis.rent)
+                || (Some(signed_basis.rent) != rent && !(already_scheduled || new_amendment))
+            {
+                return Err(LeaseSaveError::Validation(
+                    AppError::Invalid(
+                        "Confirmez d’abord les conditions initiales du bail signé, puis renseignez séparément leur changement effectif.",
+                    ),
+                    LeaseStep::Financial,
+                ));
+            }
+            // If signature and amendment coexist, retain the previous
+            // initial rent instead of treating the amendment as a draft edit.
+            plan_rewrite = false;
+        }
     }
     let initial_basis = if f.id == 0
         && !archived
@@ -1570,7 +1587,7 @@ async fn render_impl(
              rent_cents,charges_cents,
              coalesce(charge_type,'') charge_type,coalesce(due_day::text,'') due_day,
              deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,
-             (deposit_basis_provisional AND start_on>current_date AND (signed_on IS NULL OR signed_on>current_date)) AS deposit_plan_editable,
+             (deposit_basis_provisional AND start_on>current_date) AS deposit_plan_editable,
              coalesce(replace((deposit_cents/100.0)::numeric(15,2)::text,'.',','),'') deposit,
              CASE WHEN start_on>current_date THEN 'À venir' WHEN end_on<current_date THEN 'Terminé'
              ELSE 'En cours' END status,financial_tracking,

@@ -2129,6 +2129,17 @@ plan_terms="${plan_terms/start_on=$deposit_month/start_on=$deposit_next_month}"
 post 303 /leases "id=0&$plan_terms"
 plan_lease=$(sql "SELECT id FROM leases WHERE property_id=$plan_prop")
 [[ $(sql "SELECT deposit_basis_provisional FROM leases WHERE id=$plan_lease") == t ]]
+deposit_signed_today=$(sql 'SELECT current_date')
+plan_before_signature=$(sql "SELECT to_jsonb(l) FROM leases l WHERE id=$plan_lease")
+# An unsigned ordinary monthly plan cannot be signed by declaring a
+# contradictory original special regime or advance frequency.
+post 400 /leases "id=$plan_lease&${plan_terms/deposit=900/deposit=5000}&signed_on=$deposit_signed_today&deposit_basis_rent=900&deposit_basis_kind=other&deposit_basis_advance=1"
+grep -Fq 'le type et la périodicité' "$tmp/response"
+post 400 /leases "id=$plan_lease&${plan_terms/advance_months=1/advance_months=3}&signed_on=$deposit_signed_today&deposit_basis_rent=900&deposit_basis_kind=empty&deposit_basis_advance=1"
+grep -Fq 'le type et la périodicité' "$tmp/response"
+[[ $(sql "SELECT to_jsonb(l) FROM leases l WHERE id=$plan_lease") == "$plan_before_signature" ]]
+[[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$plan_lease") == 0 ]]
+[[ $(sql "SELECT count(*) FROM lease_deposit_basis_changes WHERE lease_id=$plan_lease") == 0 ]]
 post 400 /leases "id=$plan_lease&${plan_terms/rent=900/rent=850}"
 grep -Fq 'Dépôt excessif' "$tmp/response"
 plan_edit="${plan_terms/rent=900/rent=850}"
@@ -2161,6 +2172,62 @@ signed_lease=$(sql "SELECT id FROM leases WHERE property_id=$signed_prop")
 [[ $(sql "SELECT deposit_basis_provisional FROM leases WHERE id=$signed_lease") == f ]]
 post 303 /leases "id=$signed_lease&${signed_terms/rent=900/rent=850}&terms_effective_on=$deposit_next_month"
 [[ $(sql "SELECT rent_cents||'|'||deposit_cents||'|'||deposit_basis_rent_cents FROM leases WHERE id=$signed_lease") == '85000|90000|90000' ]]
+# A later effective amendment (after start), whether submitted at signature
+# or already scheduled, cannot establish the latest rent as the original.
+deposit_later_month=$(sql "SELECT (date_trunc('month',current_date)+interval '2 months')::date")
+for scheduled_first in no yes; do
+  post 303 /properties "id=0&label=Later+deposit+plan+$scheduled_first&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal"
+  later_prop=$(sql "SELECT id FROM properties WHERE label='Later deposit plan $scheduled_first'")
+  later_terms="${plan_terms/property_id=$plan_prop/property_id=$later_prop}"
+  post 303 /leases "id=0&$later_terms"
+  later_lease=$(sql "SELECT id FROM leases WHERE property_id=$later_prop")
+  later_amendment="id=$later_lease&${later_terms/rent=900/rent=1000}&terms_effective_on=$deposit_later_month"
+  if [[ "$scheduled_first" == yes ]]; then
+    post 303 /leases "$later_amendment"
+    [[ $(sql "SELECT rent_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_provisional FROM leases WHERE id=$later_lease") == '100000|90000|true' ]]
+    later_amendment="id=$later_lease&${later_terms/rent=900/rent=1000}"
+  fi
+  later_before=$(sql "SELECT to_jsonb(l) FROM leases l WHERE id=$later_lease")
+  later_history=$(sql "SELECT coalesce(jsonb_agg(to_jsonb(h) ORDER BY valid_until),'[]') FROM lease_term_history h WHERE lease_id=$later_lease")
+  post 400 /leases "${later_amendment/deposit=900/deposit=1000}&signed_on=$deposit_signed_today&deposit_basis_rent=1000&deposit_basis_kind=empty&deposit_basis_advance=1"
+  grep -Fq 'Confirmez' "$tmp/response"
+  [[ $(sql "SELECT to_jsonb(l) FROM leases l WHERE id=$later_lease") == "$later_before" ]]
+  [[ $(sql "SELECT coalesce(jsonb_agg(to_jsonb(h) ORDER BY valid_until),'[]') FROM lease_term_history h WHERE lease_id=$later_lease") == "$later_history" ]]
+  post 303 /leases "$later_amendment&signed_on=$deposit_signed_today&deposit_basis_rent=900&deposit_basis_kind=empty&deposit_basis_advance=1"
+  [[ $(sql "SELECT rent_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_provisional||'|'||deposit_cents FROM leases WHERE id=$later_lease") == '100000|90000|false|90000' ]]
+  [[ $(sql "SELECT rent_cents FROM lease_term_history WHERE lease_id=$later_lease AND valid_until='$deposit_later_month'") == 90000 ]]
+done
+# Conversely, the first signed terms may genuinely differ from an unsigned
+# proposal when an initial rewrite has no earlier financial history.
+post 303 /properties 'id=0&label=First+signed+deposit+plan&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+first_prop=$(sql "SELECT id FROM properties WHERE label='First signed deposit plan'")
+first_terms="${plan_terms/property_id=$plan_prop/property_id=$first_prop}"
+post 303 /leases "id=0&$first_terms"
+first_lease=$(sql "SELECT id FROM leases WHERE property_id=$first_prop")
+first_sign="${first_terms/rent=900/rent=850}"
+first_sign="${first_sign/deposit=900/deposit=850}"
+post 303 /leases "id=$first_lease&$first_sign&signed_on=$deposit_signed_today&deposit_basis_rent=850&deposit_basis_kind=empty&deposit_basis_advance=1"
+[[ $(sql "SELECT rent_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_provisional||'|'||deposit_cents FROM leases WHERE id=$first_lease") == '85000|85000|false|85000' ]]
+[[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$first_lease") == 0 ]]
+# The passage of a proposed signature date is not evidence that the lease
+# was actually signed. Model that clock boundary on the fictional row.
+post 303 /properties 'id=0&label=Proposed+signature+fixture&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+proposed_prop=$(sql "SELECT id FROM properties WHERE label='Proposed signature fixture'")
+proposed_terms="${plan_terms/property_id=$plan_prop/property_id=$proposed_prop}"
+proposed_signature=$(sql 'SELECT current_date+1')
+post 303 /leases "id=0&$proposed_terms&signed_on=$proposed_signature"
+proposed_lease=$(sql "SELECT id FROM leases WHERE property_id=$proposed_prop")
+[[ $(sql "SELECT deposit_basis_provisional FROM leases WHERE id=$proposed_lease") == t ]]
+sql "UPDATE leases SET signed_on='$deposit_signed_today' WHERE id=$proposed_lease"
+get 200 "/leases/$proposed_lease/review"
+grep -Fq 'signature non confirmée' "$tmp/response"
+post 400 /leases "id=$proposed_lease&$proposed_terms&signed_on=$deposit_signed_today"
+grep -Fq 'Pour confirmer la signature' "$tmp/response"
+proposed_correction="${proposed_terms/rent=900/rent=850}"
+proposed_correction="${proposed_correction/deposit=900/deposit=850}"
+post 303 /leases "id=$proposed_lease&$proposed_correction&signed_on="
+[[ $(sql "SELECT rent_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_provisional||'|'||(signed_on IS NULL) FROM leases WHERE id=$proposed_lease") == '85000|85000|true|true' ]]
+[[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$proposed_lease") == 0 ]]
 echo 'Prospective rent amendments preserve original deposit terms while future unsigned plans remain editable.'
 
 # A factual error in the original regime and amount must be correctable
@@ -2212,5 +2279,19 @@ post 400 /leases "$correct_payload"
 [[ $(sql "SELECT count(*) FROM lease_deposit_basis_changes WHERE lease_id=$correct_lease") == 2 ]]
 post 303 /leases "$correct_new&$correct_basis&correct_deposit_basis=yes&deposit_basis_correction_reason=Final+factual+verification"
 [[ $(sql "SELECT count(*) FROM lease_deposit_basis_changes WHERE lease_id=$correct_lease") == 3 ]]
+[[ $(sql "SELECT to_jsonb(r) FROM lease_reviews r WHERE lease_id=$correct_lease") == "$correct_facts_before" ]]
+# A subsequent special-regime review still shows the recorded cash facts
+# and contractual discrepancy without assigning an ordinary legal deadline.
+post 303 /leases "${correct_new/kind=furnished/kind=other}"
+get 200 "/leases/$correct_lease/review"
+grep -Fq 'Vérification manuelle nécessaire' "$tmp/response"
+grep -Fq 'Dépôt contractuel déclaré : 1800,00 €' "$tmp/response"
+grep -Fq 'Montant reçu déclaré précédemment : 900,00 €' "$tmp/response"
+grep -Fq 'Montant de restitution déclaré précédemment : 900,00 €' "$tmp/response"
+grep -Fq 'Date de restitution déclarée précédemment : 02/02/2024' "$tmp/response"
+grep -Fq 'Le dépôt contractuel et le montant réellement reçu déclaré diffèrent' "$tmp/response"
+grep -Fq 'Final factual verification' "$tmp/response"
+assert_absent 'Date limite ordinaire' "$tmp/response"
+assert_absent 'Dépôt excessif' "$tmp/response"
 [[ $(sql "SELECT to_jsonb(r) FROM lease_reviews r WHERE lease_id=$correct_lease") == "$correct_facts_before" ]]
 echo 'Reasoned original deposit corrections preserve before/after evidence and real payment, receipt and deposit declarations.'

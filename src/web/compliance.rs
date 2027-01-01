@@ -780,18 +780,74 @@ impl<'a> Section<'a> {
     }
 }
 
+fn deposit_discrepancy(lease: &Contract, facts: &Facts) -> Option<&'static str> {
+    let contractual = lease.deposit_cents?;
+    let received = cents(facts.get("received")?).ok()?;
+    (contractual != received).then_some("Le dépôt contractuel et le montant réellement reçu déclaré diffèrent. Vérifiez les justificatifs ; aucune déclaration de mouvement n’a été modifiée.")
+}
+
+fn manual_deposit_notes(lease: &Contract, facts: &Facts) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(contractual) = lease.deposit_cents {
+        notes.push(format!(
+            "Dépôt contractuel déclaré : {}.",
+            crate::receipt::money(contractual)
+        ));
+    }
+    if let Some(received) = facts.get("received").and_then(|value| cents(value).ok()) {
+        notes.push(format!(
+            "Montant reçu déclaré précédemment : {}.",
+            crate::receipt::money(received)
+        ));
+    }
+    if let Some(note) = deposit_discrepancy(lease, facts) {
+        notes.push(note.into());
+    }
+    if facts
+        .get("deposit_state")
+        .is_some_and(|state| state == "returned")
+    {
+        notes.push("Restitution déclarée précédemment ; vérifiez les justificatifs sans présumer du solde ni du délai applicable.".into());
+        if let Some(amount) = facts
+            .get("deposit_returned_amount")
+            .and_then(|value| cents(value).ok())
+        {
+            notes.push(format!(
+                "Montant de restitution déclaré précédemment : {}.",
+                crate::receipt::money(amount)
+            ));
+        }
+        if let Some(day) = facts
+            .get("deposit_returned_on")
+            .and_then(|value| date(value).ok().flatten())
+        {
+            notes.push(format!(
+                "Date de restitution déclarée précédemment : {}.",
+                day.format("%d/%m/%Y")
+            ));
+        }
+        if let Some(reference) = facts
+            .get("deposit_reference")
+            .filter(|value| !value.trim().is_empty())
+        {
+            notes.push(format!("Justificatif déclaré précédemment : {reference}."));
+        }
+    }
+    notes
+}
+
 fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
     let Some(kind) = regime(&lease.kind, lease.qualifying_share) else {
+        let mut notes =
+            vec!["Vérification manuelle nécessaire. Aucun calcul de droit commun appliqué.".into()];
+        notes.extend(manual_deposit_notes(&lease, facts));
         return Ok(ReviewPage {
             lease,
             draft: Draft::default(),
             deposit_basis_changes: vec![],
             groups: vec![Group {
                 title: "Régime particulier ou inconnu",
-                notes: vec![
-                    "Vérification manuelle nécessaire. Aucun calcul de droit commun appliqué."
-                        .into(),
-                ],
+                notes,
                 ..Group::default()
             }],
         });
@@ -812,10 +868,7 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         lease.deposit_basis_advance_months,
     );
     if let (Some(basis), Some(deposit)) = (&basis, lease.deposit_cents) {
-        let basis_label = if lease.deposit_basis_provisional
-            && lease.start_on > lease.today
-            && lease.signed_on.is_none_or(|day| day > lease.today)
-        {
+        let basis_label = if lease.deposit_basis_provisional && lease.start_on > lease.today {
             "Loyer hors charges proposé à la constitution du dépôt (signature non confirmée)"
         } else {
             "Loyer hors charges d’origine déclaré pour le dépôt"
@@ -838,12 +891,8 @@ fn build(lease: Contract, facts: &Facts) -> Result<ReviewPage> {
         }
         entry.note("Conditions d’origine du dépôt ou montant à vérifier à partir du bail. Le loyer actuel ne permet pas de confirmer son plafond.");
     }
-    if let (Some(contractual), Some(received)) = (
-        lease.deposit_cents,
-        facts.get("received").and_then(|v| cents(v).ok()),
-    ) && contractual != received
-    {
-        entry.note("Le dépôt contractuel et le montant réellement reçu déclaré diffèrent. Vérifiez les justificatifs ; aucune déclaration de mouvement n’a été modifiée.");
+    if let Some(note) = deposit_discrepancy(&lease, facts) {
+        entry.note(note);
     }
     if terms.advance.is_none() {
         entry.note("Périodicité de paiement à vérifier.");
@@ -1813,6 +1862,38 @@ mod tests {
                 .is_ok()
         );
         assert!(validate_deposit_change(Some(90_000), Some(180_000), false, None, true).is_err());
+    }
+
+    #[test]
+    fn manual_regime_review_preserves_deposit_declarations_without_ordinary_calculation() {
+        let mut lease = example_contract("other");
+        lease.deposit_cents = Some(180_000);
+        let facts = Facts::from([
+            ("received".into(), "900".into()),
+            ("deposit_state".into(), "returned".into()),
+            ("deposit_returned_amount".into(), "900".into()),
+            ("deposit_returned_on".into(), "2026-12-10".into()),
+            ("deposit_reference".into(), "Fictional <transfer>".into()),
+        ]);
+        let html = build(lease, &facts).unwrap().render().unwrap();
+        for expected in [
+            "Vérification manuelle nécessaire",
+            "Dépôt contractuel déclaré : 1800,00 €",
+            "Montant reçu déclaré précédemment : 900,00 €",
+            "Le dépôt contractuel et le montant réellement reçu déclaré diffèrent",
+            "Montant de restitution déclaré précédemment : 900,00 €",
+            "Date de restitution déclarée précédemment : 10/12/2026",
+            "Fictional ",
+        ] {
+            assert!(html.contains(expected), "{expected}");
+        }
+        for absent in [
+            "Dépôt excessif",
+            "Date limite ordinaire",
+            "Fictional <transfer>",
+        ] {
+            assert!(!html.contains(absent), "{absent}");
+        }
     }
 
     #[test]
