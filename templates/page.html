@@ -159,6 +159,7 @@
           {% else %}
             <form id="property-editor" class="panel form-panel" method="post" action="/properties">
               <input type="hidden" name="id" value="{{ p.id }}">
+              {% if p.id>0 %}<input type="hidden" name="property_version" value="{{ p.property_version }}">{% endif %}
               <label>Nom du bien<input name="label" required maxlength="200" value="{{ draft.scoped("property", p.id, "label", p.label) }}" placeholder="Studio des Lilas"></label>
               <label>Adresse<input name="address" required maxlength="200" value="{{ draft.scoped("property", p.id, "address", p.address) }}"></label>
               <details {% if p.id>0 || draft.matches("property", p.id) %}open{% endif %}>
@@ -274,6 +275,7 @@
             </div>
           </div>
           <form class="panel form-panel" action="/settings" method="post">
+            <input type="hidden" name="profile_version" value="{{ profile.observed_version() }}">
             <h2>Coordonnées du bailleur</h2>
             <p class="muted">Le nom sera repris sur les quittances des nouveaux biens.</p>
             <label>Nom ou raison sociale<input name="name" required maxlength="200" value="{{ draft.scoped("settings", 0, "name", profile.name) }}"></label>

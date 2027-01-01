@@ -25,8 +25,10 @@ fingerprint() {
 before=$(fingerprint)
 # Exercise editing only after the guarded demo test confirmed its fictional fixture.
 [[ "$(curl --noproxy '*' -fsS --max-time 10 -H "X-Integration-Test-Token: $INTEGRATION_TEST_TOKEN" "$TEST_BASE_URL/integration-check")" == property-management:disposable-ready ]]
+profile_version=$(curl --noproxy '*' -fsS --max-time 30 "$TEST_BASE_URL/settings" | sed -n 's/.*name="profile_version" value="\([^"]*\)".*/\1/p')
+[[ -n "$profile_version" ]]
 test "$(curl --noproxy '*' -fsS --max-time 30 -o /dev/null -w '%{http_code}' -H "Origin: $TEST_BASE_URL" \
-  -d 'name=Lou+Fable&address=1+place+Imaginaire&email=demo-edited@example.invalid&phone=&receipt_city=Ville-Rêve' \
+  -d "name=Lou+Fable&address=1+place+Imaginaire&email=demo-edited@example.invalid&phone=&receipt_city=Ville-Rêve&profile_version=$profile_version" \
   "$TEST_BASE_URL/settings")" = 303
 bash scripts/demo.sh --no-build --test-project "$project"
 bash tests/integration/demo.sh

@@ -65,6 +65,19 @@ impl Draft {
             fallback.to_string()
         }
     }
+    pub(super) fn discard_if_stale(
+        &mut self,
+        kind: &str,
+        id: i64,
+        field: &str,
+        version: &str,
+        message: &'static str,
+    ) {
+        if self.matches(kind, id) && self.value(field, "") != version {
+            self.values.clear();
+            self.message = message;
+        }
+    }
     pub fn partial(&self, id: impl Borrow<i64>, start: impl ToString, end: impl ToString) -> bool {
         self.matches("partial", id)
             && self.value("start", "") == start.to_string()
@@ -412,10 +425,25 @@ pub async fn recover_forms(State(pool): State<PgPool>, request: Request, next: N
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(bytes))
         .expect("known valid request");
-    let values = Form::<BTreeMap<String, String>>::from_request(copy, &())
+    let mut values = Form::<BTreeMap<String, String>>::from_request(copy, &())
         .await
         .map(|Form(v)| v)
         .unwrap_or_default();
+    // A failed typed decode can contain duplicate singleton fields. The
+    // recovery map collapses such keys, so its apparent revision is not a
+    // trustworthy observation. Reload versioned owner editors rather than
+    // reattaching these malformed inputs to a current revision.
+    if status == StatusCode::UNPROCESSABLE_ENTITY {
+        match target {
+            Target::Settings => {
+                values.remove("profile_version");
+            }
+            Target::Property => {
+                values.remove("property_version");
+            }
+            _ => {}
+        }
+    }
     let message = response.extensions().get::<ErrorMessage>().map(|v| v.0).unwrap_or("Vérifiez les champs saisis, notamment les dates, les montants et les choix obligatoires.");
     let mut draft = target.draft(message, values);
     if let Some(context) = &context {
@@ -477,6 +505,49 @@ mod tests {
             draft.retained("amount", "900", draft.correction(7_i64, 3_i64, "correct")),
             "invalide"
         );
+    }
+
+    #[test]
+    fn owner_form_recovery_requires_matching_observation() {
+        let fields = |version: &str| {
+            BTreeMap::from([
+                ("id".into(), "7".into()),
+                ("property_version".into(), version.into()),
+                ("landlord_name".into(), "Old owner".into()),
+                ("label".into(), "Draft label".into()),
+            ])
+        };
+        let mut current = Target::Property.draft("Validation", fields("12"));
+        current.discard_if_stale("property", 7, "property_version", "12", "Stale");
+        assert_eq!(
+            current.scoped("property", 7, "label", "Latest label"),
+            "Draft label"
+        );
+        for old in ["11", "", "bad"] {
+            let mut draft = Target::Property.draft("Validation", fields(old));
+            draft.discard_if_stale("property", 7, "property_version", "12", "Stale");
+            assert_eq!(draft.message, "Stale");
+            assert_eq!(
+                draft.scoped("property", 7, "landlord_name", "Latest owner"),
+                "Latest owner"
+            );
+            assert_eq!(
+                draft.scoped("property", 7, "label", "Latest label"),
+                "Latest label"
+            );
+        }
+        let mut absent = Target::Settings.draft(
+            "Validation",
+            BTreeMap::from([
+                ("profile_version".into(), "new".into()),
+                ("name".into(), "First draft".into()),
+            ]),
+        );
+        absent.discard_if_stale("settings", 0, "profile_version", "new", "Stale");
+        assert_eq!(absent.scoped("settings", 0, "name", ""), "First draft");
+        absent.discard_if_stale("settings", 0, "profile_version", "13", "Stale");
+        assert_eq!(absent.scoped("settings", 0, "name", "Winner"), "Winner");
+        assert_eq!(absent.message, "Stale");
     }
 
     #[test]

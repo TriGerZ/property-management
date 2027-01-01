@@ -77,8 +77,26 @@ payment_version_data() {
   fi
   printf '%s' "$data"
 }
+form_version() {
+  request -fsS "$base$1" | sed -n "s/.*name=\"$2\" value=\"\([^\"]*\)\".*/\1/p"
+}
+property_profile_version_data() {
+  local route="$1" data="$2" key observed
+  if [[ "$route" == /settings && "$data" != *profile_version=* ]]; then
+    observed=$(form_version /settings profile_version)
+    [[ -n "$observed" ]]
+    data+="&profile_version=$observed"
+  elif [[ "$route" == /properties && "$data" =~ (^|\&)id=([1-9][0-9]*)($|\&) && "$data" != *property_version=* ]]; then
+    key=${BASH_REMATCH[2]}
+    observed=$(form_version "/properties/$key/edit" property_version)
+    [[ -n "$observed" ]]
+    data+="&property_version=$observed"
+  fi
+  printf '%s' "$data"
+}
 post() {
   local expected="$1" route="$2" data="$3" actual
+  data=$(property_profile_version_data "$route" "$data")
   data=$(lease_version_data "$route" "$data")
   data=$(payment_version_data "$route" "$data")
   actual="$(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$data" "$base$route")"
@@ -148,7 +166,7 @@ start_lock() {
   lock_pid=$!
   exec {lock_fd}>"$fifo"
   printf 'BEGIN;\n%s;\n' "$statement" >&"$lock_fd"
-  wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='$lock_name' AND state='idle in transaction' AND query LIKE 'SELECT id FROM % FOR UPDATE%'"
+  wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='$lock_name' AND state='idle in transaction' AND (query LIKE 'SELECT id FROM % FOR UPDATE%' OR query LIKE 'LOCK TABLE landlord IN SHARE MODE%' OR query LIKE 'SELECT singleton FROM landlord%FOR UPDATE%')"
 }
 race() {
   local lock="$1" first_route="$2" first_data="$3" second_route="$4" second_data="$5" first_pid second_pid
@@ -191,6 +209,18 @@ issue_document() {
   grep -Fq "href=\"$route\"" "$tmp/response"
   assert_absent "action=\"$route\"" "$tmp/response"
 }
+initial_a=$(form_version /settings profile_version)
+initial_b=$(form_version /settings profile_version)
+[[ "$initial_a" == new && "$initial_b" == new ]]
+# A missing or malformed observation cannot masquerade as an initial save.
+[[ $(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d 'name=Ignored&address=Ignored&phone=&email=' "$base/settings") == 400 ]]
+post 400 /settings 'name=Ignored&address=Ignored&phone=&email=&profile_version=bad'
+[[ $(sql 'SELECT count(*) FROM landlord') == 0 ]]
+race 'LOCK TABLE landlord IN SHARE MODE' /settings "name=Premier+A&address=Adresse+A&phone=&email=&profile_version=$initial_a" /settings "name=Premier+B&address=Adresse+B&phone=&email=&profile_version=$initial_b"
+expect_race_pair '303,400'
+[[ $(sql 'SELECT count(*) FROM landlord') == 1 ]]
+initial_saved=$(sql "SELECT name||'|'||address FROM landlord")
+[[ "$initial_saved" == 'Premier A|Adresse A' || "$initial_saved" == 'Premier B|Adresse B' ]]
 post 303 /settings 'name=Bailleur+test&address=2+rue+Fictive&receipt_city=Ville+Fictive&phone=&email='
 [[ $(request -fsS -H "X-Integration-Test-Token: $token" "$base/integration-check") == property-management:disposable-ready ]]
 post 303 /properties 'id=0&label=Appartement+test&address=1+rue+Exemple&kind=Studio&rooms=1&surface=20&ownership=personal'
@@ -2971,3 +3001,114 @@ refund_credit REFUND-UNRELATED-A 300 2024-01-03
 post 303 "/payment-receipts/$refund_credit_id?version=$(due_version "$refund_due")" ''
 get 200 "/payment-receipts/$refund_credit_id"
 echo 'Refunded chronological prefixes require a manual partial receipt; earlier and unrelated credits, immutable archives, handovers and exact final receipts passed.'
+
+# Ordinary stale property and profile forms must never restore an outdated
+# owner on a newly confirmed due. All observed versions come from actual GETs.
+owner_existing_max_due=$(sql 'SELECT coalesce(max(id),0) FROM rent_dues')
+owner_existing_due_hash=$(sql "SELECT coalesce(md5(string_agg(to_jsonb(d)::text,',' ORDER BY id)),'') FROM rent_dues d WHERE id<=$owner_existing_max_due")
+owner_existing_pdf_hash=$(sql "SELECT coalesce((SELECT md5(string_agg(md5(pdf),',' ORDER BY due_id)) FROM receipts),'')||coalesce((SELECT md5(string_agg(md5(pdf),',' ORDER BY payment_id)) FROM payment_receipts),'')")
+profile_a=$(form_version /settings profile_version)
+profile_b=$(form_version /settings profile_version)
+[[ -n "$profile_a" && "$profile_a" == "$profile_b" ]]
+profile_new='name=Corrected+Fictional+Owner&address=Corrected+Fictional+Address&receipt_city=Corrected+Fictional+City&phone=&email='
+post 303 /settings "$profile_new&profile_version=$profile_b"
+post 400 /settings "name=Stale+Fictional+Owner&address=Stale+Fictional+Address&receipt_city=Stale+Fictional+City&phone=123&email=&profile_version=$profile_a"
+grep -Fq 'Les paramètres du bailleur ont changé' "$tmp/response"
+grep -Fq 'value="Corrected Fictional Owner"' "$tmp/response"
+assert_absent 'value="Stale Fictional Owner"' "$tmp/response"
+assert_absent 'value="123"' "$tmp/response"
+[[ $(sql "SELECT name||'|'||address||'|'||receipt_city FROM landlord") == 'Corrected Fictional Owner|Corrected Fictional Address|Corrected Fictional City' ]]
+[[ $(sql 'SELECT phone FROM landlord') == '' ]]
+# A current validation error retains the draft and revision, but an absent or
+# malformed token cannot rebind the posted draft to the current revision.
+profile_fresh=$(form_version /settings profile_version)
+post 400 /settings "name=&address=Draft+address&phone=456&email=&receipt_city=Draft+city&profile_version=$profile_fresh"
+grep -Fq 'value="Draft address"' "$tmp/response"
+grep -Fq "name=\"profile_version\" value=\"$profile_fresh\"" "$tmp/response"
+[[ $(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d 'name=Ignored&address=Ignored&phone=&email=' "$base/settings") == 400 ]]
+assert_absent 'value="Ignored"' "$tmp/response"
+post 400 /settings 'name=Ignored&address=Ignored&phone=&email=&profile_version=1x'
+assert_absent 'value="Ignored"' "$tmp/response"
+post 422 /settings "name=Ignored&address=Ignored&phone=&email=&profile_version=$profile_a&profile_version=$profile_fresh"
+assert_absent 'value="Ignored"' "$tmp/response"
+post 400 /settings "$profile_new&profile_version=new"
+# Same row: simultaneous submissions with an identical observation, one wins.
+race 'SELECT singleton FROM landlord FOR UPDATE' /settings "$profile_new&profile_version=$profile_fresh" /settings "$profile_new&profile_version=$profile_fresh"
+expect_race_pair '303,400'
+profile_fresh=$(form_version /settings profile_version)
+post 303 /settings "${profile_new/phone=/phone=456}&profile_version=$profile_fresh"
+[[ $(sql 'SELECT phone FROM landlord') == 456 ]]
+[[ $(sql "SELECT name||'|'||address||'|'||receipt_city FROM landlord") == 'Corrected Fictional Owner|Corrected Fictional Address|Corrected Fictional City' ]]
+
+post 303 /properties 'id=0&label=Observed+ownership+fixture&address=Observed+street&kind=Studio&rooms=1&surface=30&ownership=personal&use_profile=true'
+owner_prop=$(sql "SELECT id FROM properties WHERE label='Observed ownership fixture'")
+property_a=$(form_version "/properties/$owner_prop/edit" property_version)
+property_b=$(form_version "/properties/$owner_prop/edit" property_version)
+[[ -n "$property_a" && "$property_a" == "$property_b" ]]
+property_new="id=$owner_prop&label=Observed+ownership+fixture&address=Observed+street&kind=Studio&rooms=1&surface=30&ownership=sci&use_profile=false&landlord_name=Corrected+Fictional+SCI&landlord_address=Corrected+SCI+Office"
+property_stale="id=$owner_prop&label=Stale+label&address=Observed+street&kind=Studio&rooms=1&surface=30&ownership=personal&use_profile=true"
+post 303 /properties "$property_new&property_version=$property_b"
+post 400 /properties "$property_stale&property_version=$property_a"
+grep -Fq 'Ce bien a changé' "$tmp/response"
+grep -Fq 'value="Corrected Fictional SCI"' "$tmp/response"
+assert_absent 'value="Stale label"' "$tmp/response"
+[[ $(sql "SELECT label||'|'||ownership||'|'||use_profile||'|'||landlord_name||'|'||landlord_address FROM properties WHERE id=$owner_prop") == 'Observed ownership fixture|sci|false|Corrected Fictional SCI|Corrected SCI Office' ]]
+property_fresh=$(form_version "/properties/$owner_prop/edit" property_version)
+post 400 /properties "${property_new/surface=30/surface=-1}&property_version=$property_fresh"
+grep -Fq "name=\"property_version\" value=\"$property_fresh\"" "$tmp/response"
+grep -Fq 'value="-1"' "$tmp/response"
+[[ $(request -sS -o "$tmp/response" -w '%{http_code}' -H "Origin: $base" -d "$property_stale" "$base/properties") == 400 ]]
+assert_absent 'value="Stale label"' "$tmp/response"
+post 400 /properties "$property_stale&property_version=bad"
+assert_absent 'value="Stale label"' "$tmp/response"
+post 422 /properties "$property_stale&property_version=$property_a&property_version=$property_fresh"
+assert_absent 'value="Stale label"' "$tmp/response"
+race "SELECT id FROM properties WHERE id=$owner_prop FOR UPDATE" /properties "$property_new&property_version=$property_fresh" /properties "$property_new&property_version=$property_fresh"
+expect_race_pair '303,400'
+# An edit duplicate-confirmation screen carries the original edit observation.
+post 303 /properties 'id=0&label=Duplicate+observed+target&address=Duplicate+observed+street&kind=Studio&rooms=1&surface=30&ownership=personal'
+matching=$(sql "SELECT id FROM properties WHERE label='Duplicate observed target'")
+property_duplicate="id=$owner_prop&label=Duplicate+observed+target&address=Duplicate+observed+street&kind=Studio&rooms=1&surface=30&ownership=sci&use_profile=false&landlord_name=Corrected+Fictional+SCI&landlord_address=Corrected+SCI+Office"
+property_fresh=$(form_version "/properties/$owner_prop/edit" property_version)
+post 409 /properties "$property_duplicate&property_version=$property_fresh"
+grep -Fq "name=\"property_version\" value=\"$property_fresh\"" "$tmp/response"
+grep -Fq "name=\"confirm_duplicate\" value=\"$matching\"" "$tmp/response"
+post 303 /properties "${property_new/label=Observed+ownership+fixture/label=Fresh+label}&property_version=$property_fresh"
+post 400 /properties "$property_duplicate&property_version=$property_fresh&confirm_duplicate=$matching"
+grep -Fq 'value="Fresh label"' "$tmp/response"
+assert_absent 'value="Duplicate observed target"' "$tmp/response"
+property_fresh=$(form_version "/properties/$owner_prop/edit" property_version)
+post 409 /properties "$property_duplicate&property_version=$property_fresh"
+post 303 /properties "$property_duplicate&property_version=$property_fresh&confirm_duplicate=$matching"
+[[ $(sql "SELECT ownership||'|'||landlord_name||'|'||landlord_address FROM properties WHERE id=$owner_prop") == 'sci|Corrected Fictional SCI|Corrected SCI Office' ]]
+# New profile-linked creation still works after settings updates. Confirm a
+# due beginning today on both properties, regardless of the calendar day.
+post 303 /properties 'id=0&label=Observed+profile+fixture&address=Observed+profile+street&kind=Studio&rooms=1&surface=30&ownership=personal&use_profile=true'
+profile_prop=$(sql "SELECT id FROM properties WHERE label='Observed profile fixture'")
+owner_today=$(sql 'SELECT current_date')
+owner_month_end=$(sql "SELECT (date_trunc('month',current_date)+interval '1 month - 1 day')::date")
+for owner_fixture in "$owner_prop" "$profile_prop"; do
+  post 303 /leases "id=0&property_id=$owner_fixture&tenant_name=Fictional+Owner+Guard+Tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=0&rent=100&charges=0&start_on=$owner_today&end_on=$owner_month_end"
+  owner_lease=$(sql "SELECT id FROM leases WHERE property_id=$owner_fixture")
+  if [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$owner_lease") == 0 ]]; then
+    owner_lease_version=$(sql "SELECT xmin::text FROM leases WHERE id=$owner_lease")
+    post 303 /partial "lease_id=$owner_lease&lease_revision=$owner_lease_version&start=$owner_today&end=$owner_month_end&due_on=$owner_today&rent=100&charges=0&charge_type=provisions"
+  fi
+  owner_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$owner_lease")
+  if [[ "$owner_fixture" == "$owner_prop" ]]; then
+    [[ $(sql "SELECT ownership||'|'||owner_name||'|'||owner_address||'|'||identity_confirmed FROM rent_dues WHERE id=$owner_due") == 'sci|Corrected Fictional SCI|Corrected SCI Office|true' ]]
+  else
+    [[ $(sql "SELECT ownership||'|'||owner_name||'|'||owner_address||'|'||identity_confirmed FROM rent_dues WHERE id=$owner_due") == 'personal|Corrected Fictional Owner|Corrected Fictional Address|true' ]]
+  fi
+done
+[[ $(sql "SELECT coalesce(md5(string_agg(to_jsonb(d)::text,',' ORDER BY id)),'') FROM rent_dues d WHERE id<=$owner_existing_max_due") == "$owner_existing_due_hash" ]]
+[[ $(sql "SELECT coalesce((SELECT md5(string_agg(md5(pdf),',' ORDER BY due_id)) FROM receipts),'')||coalesce((SELECT md5(string_agg(md5(pdf),',' ORDER BY payment_id)) FROM payment_receipts),'')") == "$owner_existing_pdf_hash" ]]
+# The final loop left the profile-linked due in owner_due. The generated
+# document must use its confirmed owner and the corrected current city.
+post 303 /payments "due_id=$owner_due&amount=100&received_on=$owner_today&external_reference=OWNER-VERSION-FICTIVE"
+post 303 "/receipts/$owner_due?version=$(due_version "$owner_due")" ''
+get 200 "/receipts/$owner_due"
+pdftotext -layout "$tmp/response" "$tmp/owner-version.pdf.txt"
+grep -Fq 'Corrected Fictional Owner' "$tmp/owner-version.pdf.txt"
+grep -Fq 'Corrected Fictional City' "$tmp/owner-version.pdf.txt"
+echo 'Observed property and settings versions, initial/row races, draft recovery, duplicate confirmation and new confirmed owners passed.'

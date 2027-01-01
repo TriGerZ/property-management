@@ -24,12 +24,15 @@ assert.equal(guard.status, 200, "Disposable integration guard rejected the test 
 assert.equal(await guard.text(), "property-management:disposable-empty",
   "The browser suite requires its own empty database");
 
+const initialProfile = await fetch(new URL("/settings", base), { signal: AbortSignal.timeout(10_000) });
+const initialProfileVersion = /name="profile_version" value="([^"]+)"/.exec(await initialProfile.text())?.[1];
+assert.equal(initialProfileVersion, "new");
 const settings = await fetch(new URL("/settings", base), {
   method: "POST",
   headers: { Origin: base.origin },
   body: new URLSearchParams({
     name: "Bailleur fictif navigateur", address: "2 rue Fictive", email: "",
-    phone: "", receipt_city: "Ville Fictive",
+    phone: "", receipt_city: "Ville Fictive", profile_version: initialProfileVersion,
   }),
   redirect: "manual",
   signal: AbortSignal.timeout(10_000),
@@ -564,6 +567,12 @@ async function exerciseIssuerSetup(browser) {
   const propertyLabel = "SCI fictive contrôle émetteur";
   const profile = { name: "Bailleur fictif navigateur", address: "2 rue Fictive", email: "", phone: "", receipt_city: "Ville Fictive" };
   const post = async (path, form, status = 303) => {
+    if (path === "/settings") {
+      const observed = await page.request.get(new URL(path, base).href);
+      const profile_version = /name="profile_version" value="([^"]+)"/.exec(await observed.text())?.[1];
+      assert(profile_version, "Observe the current settings form before editing");
+      form = { ...form, profile_version };
+    }
     const response = await page.request.post(new URL(path, base).href, {
       form, headers: { Origin: base.origin }, maxRedirects: 0,
     });
@@ -1048,6 +1057,82 @@ async function exerciseRefundedReceiptPrefix(browser) {
   }
 }
 
+async function exerciseObservedOwnerForms(browser) {
+  for (const width of [320, 390, 1280]) {
+    const mobile = width < 600;
+    const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: mobile, hasTouch: mobile });
+    const a = await context.newPage();
+    const b = await context.newPage();
+    const save = async (page, button, status, keyboard = false) => {
+      const response = page.waitForResponse(r => r.request().method() === "POST");
+      if (keyboard) { await button.focus(); await button.press("Enter"); }
+      else await button.click();
+      assert.equal((await response).status(), status);
+    };
+    const error = async (page, label, pattern) => {
+      await page.locator("#form-error").waitFor();
+      await page.waitForFunction(() => document.activeElement?.id === "form-error");
+      assert.match(await page.locator("#form-error").textContent(), pattern);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+      await checkAccessibility(page, `${width}px stale ${label} form`);
+    };
+    try {
+      const property = await createProperty(`Bien fictif observation ${width}`);
+      const propertyUrl = new URL(`/properties/${property}/edit`, base).href;
+      await a.goto(propertyUrl);
+      await b.goto(propertyUrl);
+      const field = (page, name) => page.locator(`#property-editor [name="${name}"]`);
+      const propertyVersion = await field(a, "property_version").inputValue();
+      assert.equal(await field(b, "property_version").inputValue(), propertyVersion);
+      await field(a, "label").fill("Nom obsolète fictif");
+      await field(b, "ownership").selectOption("sci");
+      await field(b, "landlord_name").fill(`SCI fictive ${width}`);
+      await field(b, "landlord_address").fill(`Adresse SCI fictive ${width}`);
+      await save(b, b.getByRole("button", { name: "Enregistrer le bien" }), 303);
+      await b.waitForURL(/\/overview$/);
+      await save(a, a.getByRole("button", { name: "Enregistrer le bien" }), 400, true);
+      await error(a, "property", /Ce bien a changé.*informations enregistrées sont affichées/);
+      assert.equal(await field(a, "label").inputValue(), `Bien fictif observation ${width}`);
+      assert.equal(await field(a, "ownership").inputValue(), "sci");
+      assert.equal(await field(a, "use_profile").inputValue(), "false");
+      assert.equal(await field(a, "landlord_name").inputValue(), `SCI fictive ${width}`);
+      assert.notEqual(await field(a, "property_version").inputValue(), propertyVersion);
+      await field(a, "label").fill(`Nom revu fictif ${width}`);
+      await save(a, a.getByRole("button", { name: "Enregistrer le bien" }), 303);
+      await a.waitForURL(/\/overview$/);
+      await b.goto(propertyUrl);
+      assert.equal(await field(b, "label").inputValue(), `Nom revu fictif ${width}`);
+      assert.equal(await field(b, "ownership").inputValue(), "sci");
+
+      const settings = new URL("/settings", base).href;
+      await a.goto(settings);
+      await b.goto(settings);
+      const profile = (page, name) => page.locator(`form[action="/settings"] [name="${name}"]`);
+      const profileVersion = await profile(a, "profile_version").inputValue();
+      assert.equal(await profile(b, "profile_version").inputValue(), profileVersion);
+      await profile(a, "phone").fill("0102030405");
+      await profile(b, "name").fill(`Bailleur fictif corrigé ${width}`);
+      await profile(b, "address").fill(`Adresse fictive corrigée ${width}`);
+      await profile(b, "receipt_city").fill(`Ville fictive ${width}`);
+      await save(b, b.getByRole("button", { name: "Enregistrer", exact: true }), 303);
+      await b.waitForURL(/\/settings\?saved$/);
+      await save(a, a.getByRole("button", { name: "Enregistrer", exact: true }), 400, true);
+      await error(a, "settings", /paramètres du bailleur ont changé.*coordonnées enregistrées sont affichées/);
+      assert.equal(await profile(a, "name").inputValue(), `Bailleur fictif corrigé ${width}`);
+      assert.equal(await profile(a, "address").inputValue(), `Adresse fictive corrigée ${width}`);
+      assert.equal(await profile(a, "receipt_city").inputValue(), `Ville fictive ${width}`);
+      assert.notEqual(await profile(a, "phone").inputValue(), "0102030405");
+      assert.notEqual(await profile(a, "profile_version").inputValue(), profileVersion);
+      await profile(a, "phone").fill(`0102030${width}`);
+      await save(a, a.getByRole("button", { name: "Enregistrer", exact: true }), 303);
+      await a.waitForURL(/\/settings\?saved$/);
+      assert.equal(await profile(a, "name").inputValue(), `Bailleur fictif corrigé ${width}`);
+      assert.equal(await profile(a, "phone").inputValue(), `0102030${width}`);
+      console.log(`Observed property and settings forms passed: ${width}px`);
+    } finally { await context.close(); }
+  }
+}
+
 async function exerciseWebKitSmoke() {
   const safariEngine = await webkit.launch();
   try {
@@ -1094,6 +1179,7 @@ try {
   await exerciseEffectiveLeaseTerms(browser);
   await exerciseTrackingDateChoice(browser);
   await exerciseRefundedReceiptPrefix(browser);
+  await exerciseObservedOwnerForms(browser);
 } finally {
   await browser.close();
 }
