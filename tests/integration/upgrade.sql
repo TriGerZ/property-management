@@ -129,4 +129,12 @@ BEGIN
  ASSERT EXISTS (SELECT FROM receipt_request_state WHERE due_id=1 AND issued_on IS NOT NULL AND delivery_tracked AND consent AND requested_on='2024-01-15');
  ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
 END $$;
+\i migrations/0019_deposit_basis.sql
+DO $$
+BEGIN
+ ASSERT NOT EXISTS (SELECT FROM leases WHERE deposit_basis_rent_cents IS NOT NULL OR deposit_basis_kind IS NOT NULL OR deposit_basis_advance_months IS NOT NULL OR deposit_basis_provisional);
+ ASSERT EXISTS (SELECT FROM receipts WHERE pdf='archived');
+ ASSERT EXISTS (SELECT FROM receipt_request_state WHERE due_id=1 AND issued_on IS NOT NULL AND delivery_tracked AND consent AND requested_on='2024-01-15');
+ ASSERT EXISTS (SELECT FROM bank_credit_states WHERE external_reference='PREFIX16-MATCH' AND verified_owner_name='Fictitious owner');
+END $$;
 ROLLBACK;

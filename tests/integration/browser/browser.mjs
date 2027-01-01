@@ -739,6 +739,51 @@ async function exercisePartialDateCorrection(browser) {
   } finally { await context.close(); }
 }
 
+async function exerciseDepositBasis(browser) {
+  const property = await createProperty("Conditions d’origine fictives");
+  const context = await browser.newContext({ viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.goto(new URL(`/properties/${property}/lease`, base).href);
+    const businessDate = await page.locator("#wizard").getAttribute("data-today");
+    const start = businessDate.slice(0, 7) + "-01";
+    const nextMonth = new Date(start + "T00:00:00Z");
+    nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+    const effective = nextMonth.toISOString().slice(0, 10);
+    const created = await fetch(new URL("/leases", base), {
+      method: "POST", redirect: "manual", headers: { Origin: base.origin },
+      body: new URLSearchParams({
+        id: "0", property_id: property, tenant_name: "Locataire fictif dépôt",
+        tenant_email: "", kind: "empty", start_on: start, end_on: "",
+        rent: "900", charges: "60", charge_type: "provisions", due_day: "5",
+        deposit: "900", advance_months: "1",
+      }),
+    });
+    assert.equal(created.status, 303);
+    await page.goto(new URL(`/properties/${property}/leases`, base).href);
+    await page.getByRole("link", { name: "Modifier le bail" }).click();
+    const wizard = page.locator("#wizard");
+    const next = wizard.getByRole("button", { name: /^(Continuer|Vérifier)$/ });
+    await next.click();
+    await next.click();
+    await wizard.locator('[name="rent"]').fill("850");
+    await wizard.locator('[name="terms_effective_on"]').fill(effective);
+    assert.equal(await wizard.locator('[name="deposit"]').inputValue(), "900,00");
+    assert.match(await wizard.locator("#deposit-help").textContent(), /Plafond ordinaire d’origine : 900,00 €/);
+    assert(await wizard.locator('[name="deposit"]').evaluate(field => field.checkValidity()));
+    await checkAccessibility(page, "deposit original basis after prospective rent decrease");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+    await next.click();
+    const saved = page.waitForResponse(response => response.request().method() === "POST");
+    await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
+    assert.equal((await saved).status(), 303);
+    await page.getByRole("link", { name: "Obligations du bail" }).click();
+    assert.match(await page.locator("body").textContent(), /Loyer hors charges d’origine déclaré pour le dépôt : 900,00 €/);
+    assert.doesNotMatch(await page.locator("body").textContent(), /Dépôt excessif/);
+    await checkAccessibility(page, "original deposit review on narrow phone");
+  } finally { await context.close(); }
+}
+
 async function exerciseWebKitSmoke() {
   const safariEngine = await webkit.launch();
   try {
@@ -781,6 +826,7 @@ try {
   await exerciseIssuerSetup(browser);
   await exerciseBankCredits(browser);
   await exercisePartialDateCorrection(browser);
+  await exerciseDepositBasis(browser);
 } finally {
   await browser.close();
 }

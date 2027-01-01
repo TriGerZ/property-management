@@ -46,6 +46,7 @@ WITH table_contents(name, rows) AS (
 \if :has_landlord
     UNION ALL SELECT 'landlord', jsonb_agg(to_jsonb(t) ORDER BY singleton) FROM landlord t
 \endif
+    -- Migration 19 adds original deposit basis columns; the complete row hash preserves them.
     UNION ALL SELECT 'leases', jsonb_agg(to_jsonb(t) ORDER BY id) FROM leases t
     UNION ALL SELECT 'rent_dues', jsonb_agg(to_jsonb(t) ORDER BY id) FROM rent_dues t
     -- Migration 15 adds unmatched credit fields to payments and payment_changes;

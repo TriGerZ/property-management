@@ -59,12 +59,19 @@ if (form) {
     fields.charge_type.setCustomValidity(ordinaryNew && sharing && !flatAllowed && fields.charge_type.value === "flat"
       ? "Choisissez les provisions pour cette location nue." : "");
     const depositHelp = document.querySelector("#deposit-help");
-    const cap = fields.kind.value === "other" || rent === null ? null
-      : fields.advance_months.value === "3" ? 0
-        : rent * (fields.kind.value === "furnished" ? 2 : 1);
-    depositHelp.textContent = cap === null
-      ? "Vérifiez le plafond applicable à ce contrat."
-      : "Plafond ordinaire hors charges : " + Math.floor(cap / 100) + "," + String(cap % 100).padStart(2, "0") + " €.";
+    const initialBasis = ordinaryNew && (fields.start_on.value >= form.dataset.today
+      || !fields.tracking_start_on?.value || fields.tracking_start_on.value === fields.start_on.value);
+    const originalRent = cents(fields.deposit_basis_rent.value) ?? (initialBasis ? rent : null);
+    const originalKind = fields.deposit_basis_kind.value || (initialBasis ? fields.kind.value : "");
+    const originalAdvance = fields.deposit_basis_advance.value || (initialBasis ? fields.advance_months.value : "");
+    const cap = !originalKind || originalKind === "other" || originalRent === null ? null
+      : originalAdvance === "3" ? 0
+        : originalRent * (originalKind === "furnished" ? 2 : 1);
+    depositHelp.textContent = form.dataset.depositPlan === "yes"
+      ? "Projet de bail : le plafond sera vérifié sur les conditions initiales proposées, pas sur un changement ultérieur."
+      : cap === null
+      ? "Conditions d’origine inconnues : vérifiez le contrat, pas le loyer actuel."
+      : (originalAdvance ? "Plafond ordinaire d’origine : " : "Plafond maximal d’origine (périodicité à vérifier) : ") + Math.floor(cap / 100) + "," + String(cap % 100).padStart(2, "0") + " €.";
     if (ordinaryNew && cap !== null && cents(fields.deposit.value) > cap)
       fields.deposit.setCustomValidity("Le dépôt dépasse le plafond ordinaire indiqué.");
     const total = rent === null || charges === null ? null : rent + charges;

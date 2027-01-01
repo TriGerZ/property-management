@@ -2054,3 +2054,96 @@ for protected_kind in request credit receipt; do
 done
 
 echo 'Clipped unpaid historical periods can be retired and reconfirmed without invented amounts; protected periods remain protected.'
+
+# Deposit constitution is a different fact from prospective schedule changes.
+post 303 /properties 'id=0&label=Deposit+basis+fixture&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+deposit_prop=$(sql "SELECT id FROM properties WHERE label='Deposit basis fixture'")
+deposit_month=$(sql "SELECT date_trunc('month',current_date)::date")
+deposit_next_month=$(sql "SELECT (date_trunc('month',current_date)+interval '1 month')::date")
+deposit_terms="property_id=$deposit_prop&tenant_name=Fictional+tenant&tenant_email=&kind=empty&charge_type=provisions&due_day=5&advance_months=1&deposit=900&rent=900&charges=60&start_on=$deposit_month&end_on="
+post 400 /leases "id=0&${deposit_terms/deposit=900/deposit=900.01}"
+grep -Fq 'Dépôt excessif' "$tmp/response"
+post 303 /leases "id=0&$deposit_terms"
+deposit_lease=$(sql "SELECT id FROM leases WHERE property_id=$deposit_prop")
+[[ $(sql "SELECT deposit_basis_rent_cents||'|'||deposit_basis_kind||'|'||deposit_basis_advance_months FROM leases WHERE id=$deposit_lease") == '90000|empty|1' ]]
+deposit_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$deposit_lease AND period_start='$deposit_month'")
+deposit_original=$(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE id=$deposit_due")
+deposit_decrease="id=$deposit_lease&${deposit_terms/rent=900/rent=850}&terms_effective_on=$deposit_next_month"
+post 303 /leases "$deposit_decrease"
+[[ $(sql "SELECT rent_cents||'|'||deposit_cents||'|'||deposit_basis_rent_cents FROM leases WHERE id=$deposit_lease") == '85000|90000|90000' ]]
+[[ $(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE id=$deposit_due") == "$deposit_original" ]]
+[[ $(sql "SELECT rent_cents FROM lease_term_history WHERE lease_id=$deposit_lease AND valid_until='$deposit_next_month'") == 90000 ]]
+get 200 "/leases/$deposit_lease/review"
+grep -Fq 'Loyer hors charges d’origine déclaré pour le dépôt : 900,00 €' "$tmp/response"
+assert_absent 'Dépôt excessif' "$tmp/response"
+# An operator cannot silently overwrite the recorded basis even with a
+# current row version, or apply a new regime to enlarge the original cap.
+post 400 /leases "$deposit_decrease&deposit_basis_rent=1000&deposit_basis_kind=empty&deposit_basis_advance=1"
+grep -Fq 'conditions d’origine du dépôt sont déjà enregistrées' "$tmp/response"
+post 400 /leases "${deposit_decrease/deposit=900/deposit=900.01}"
+post 400 /leases "${deposit_decrease/kind=empty/kind=furnished}&deposit_basis_rent=900&deposit_basis_kind=furnished&deposit_basis_advance=1"
+[[ $(sql "SELECT deposit_cents FROM leases WHERE id=$deposit_lease") == 90000 ]]
+
+post 303 /properties 'id=0&label=Deposit+increase+fixture&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+deposit_up_prop=$(sql "SELECT id FROM properties WHERE label='Deposit increase fixture'")
+deposit_up_terms="${deposit_terms/property_id=$deposit_prop/property_id=$deposit_up_prop}"
+post 303 /leases "id=0&$deposit_up_terms"
+deposit_up_lease=$(sql "SELECT id FROM leases WHERE property_id=$deposit_up_prop")
+deposit_increase="id=$deposit_up_lease&${deposit_up_terms/rent=900/rent=1000}&terms_effective_on=$deposit_next_month"
+post 303 /leases "$deposit_increase"
+post 400 /leases "${deposit_increase/deposit=900/deposit=950}"
+post 400 /leases "${deposit_increase/kind=empty/kind=furnished}"'&deposit_basis_rent=900&deposit_basis_kind=furnished&deposit_basis_advance=1'
+deposit_type_change="${deposit_increase/kind=empty/kind=furnished}"
+post 303 /leases "$deposit_type_change"
+post 400 /leases "${deposit_type_change/deposit=900/deposit=950}"
+[[ $(sql "SELECT kind||'|'||deposit_basis_kind||'|'||rent_cents||'|'||deposit_cents FROM leases WHERE id=$deposit_up_lease") == 'furnished|empty|100000|90000' ]]
+
+# A genuine legacy row provides no proof of the initial contractual basis.
+sql "UPDATE leases SET deposit_basis_rent_cents=NULL,deposit_basis_kind=NULL,deposit_basis_advance_months=NULL WHERE id=$deposit_lease"
+post 303 /leases "$deposit_decrease"
+[[ $(sql "SELECT deposit_basis_rent_cents IS NULL FROM leases WHERE id=$deposit_lease") == t ]]
+get 200 "/leases/$deposit_lease/review"
+grep -Fq 'Conditions d’origine du dépôt ou montant à vérifier' "$tmp/response"
+assert_absent 'Dépôt excessif' "$tmp/response"
+post 400 /leases "${deposit_decrease/deposit=900/deposit=885}"
+post 400 /leases "${deposit_decrease/deposit=900/deposit=910}&deposit_basis_rent=900&deposit_basis_kind=empty&deposit_basis_advance=1"
+post 303 /leases "${deposit_decrease/deposit=900/deposit=885}&deposit_basis_rent=900&deposit_basis_kind=empty&deposit_basis_advance=1"
+[[ $(sql "SELECT deposit_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_kind||'|'||deposit_basis_advance_months FROM leases WHERE id=$deposit_lease") == '88500|90000|empty|1' ]]
+# A future, unsigned plan is not a signed deposit. Initial corrections may
+# revalidate and adjust both amounts without creating obsolete financial history.
+post 303 /properties 'id=0&label=Unsigned+deposit+plan&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+plan_prop=$(sql "SELECT id FROM properties WHERE label='Unsigned deposit plan'")
+plan_terms="${deposit_terms/property_id=$deposit_prop/property_id=$plan_prop}"
+plan_terms="${plan_terms/start_on=$deposit_month/start_on=$deposit_next_month}"
+post 303 /leases "id=0&$plan_terms"
+plan_lease=$(sql "SELECT id FROM leases WHERE property_id=$plan_prop")
+[[ $(sql "SELECT deposit_basis_provisional FROM leases WHERE id=$plan_lease") == t ]]
+post 400 /leases "id=$plan_lease&${plan_terms/rent=900/rent=850}"
+grep -Fq 'Dépôt excessif' "$tmp/response"
+plan_edit="${plan_terms/rent=900/rent=850}"
+plan_edit="${plan_edit/deposit=900/deposit=850}"
+post 303 /leases "id=$plan_lease&$plan_edit"
+[[ $(sql "SELECT rent_cents||'|'||deposit_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_provisional FROM leases WHERE id=$plan_lease") == '85000|85000|85000|true' ]]
+[[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$plan_lease") == 0 ]]
+plan_edit2="${plan_edit/rent=850/rent=825}"
+plan_edit2="${plan_edit2/deposit=850/deposit=825}"
+post 303 /leases "id=$plan_lease&$plan_edit2"
+[[ $(sql "SELECT rent_cents||'|'||deposit_cents||'|'||deposit_basis_rent_cents FROM leases WHERE id=$plan_lease") == '82500|82500|82500' ]]
+deposit_signed_today=$(sql 'SELECT current_date')
+# Actual signature closes the proposal; subsequent legitimate rent amendments
+# no longer force historical deposit changes.
+post 303 /leases "id=$plan_lease&$plan_edit2&signed_on=$deposit_signed_today"
+[[ $(sql "SELECT deposit_basis_provisional FROM leases WHERE id=$plan_lease") == f ]]
+post 303 /leases "id=$plan_lease&${plan_edit2/rent=825/rent=800}&signed_on=$deposit_signed_today&terms_effective_on=$deposit_next_month"
+[[ $(sql "SELECT rent_cents||'|'||deposit_cents||'|'||deposit_basis_rent_cents FROM leases WHERE id=$plan_lease") == '80000|82500|82500' ]]
+# A future lease signed before its start has a non-provisional deposit basis
+# from creation and must preserve it during a subsequent rent amendment.
+post 303 /properties 'id=0&label=Signed+deposit+plan&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+signed_prop=$(sql "SELECT id FROM properties WHERE label='Signed deposit plan'")
+signed_terms="${plan_terms/property_id=$plan_prop/property_id=$signed_prop}&signed_on=$deposit_signed_today"
+post 303 /leases "id=0&$signed_terms"
+signed_lease=$(sql "SELECT id FROM leases WHERE property_id=$signed_prop")
+[[ $(sql "SELECT deposit_basis_provisional FROM leases WHERE id=$signed_lease") == f ]]
+post 303 /leases "id=$signed_lease&${signed_terms/rent=900/rent=850}&terms_effective_on=$deposit_next_month"
+[[ $(sql "SELECT rent_cents||'|'||deposit_cents||'|'||deposit_basis_rent_cents FROM leases WHERE id=$signed_lease") == '85000|90000|90000' ]]
+echo 'Prospective rent amendments preserve original deposit terms while future unsigned plans remain editable.'
