@@ -103,8 +103,17 @@ impl RentReturn {
             _ => return None,
         };
         let month = q.month.as_deref()?;
-        if !month.is_empty() && super::month_date(month).is_none() {
-            return None;
+        if !month.is_empty() {
+            let bytes = month.as_bytes();
+            // Chrono accepts some whitespace in numeric date fields. Only
+            // canonical HTML month values may be carried in return context.
+            if bytes.len() != 7
+                || bytes[4] != b'-'
+                || !bytes[..4].iter().chain(&bytes[5..]).all(u8::is_ascii_digit)
+                || super::month_date(month).is_none()
+            {
+                return None;
+            }
         }
         let filter = match q.filter.as_deref() {
             Some("received") => "received",
@@ -765,6 +774,14 @@ mod rent_return_tests {
             "/payments",
             "/payments?from=https%3A%2F%2Fevil.invalid&month=",
             "/payments?from=rent&month=2026-99",
+            "/payments?from=rent&month=2026-%0A1",
+            "/payments?from=rent&month=2026-%0D1",
+            "/payments?from=rent&month=2026-%091",
+            "/payments?from=rent&month=2026-%201",
+            "/payments?from=rent&month=2026-+1",
+            "/payments?from=rent&month=%202026-1",
+            "/payments?from=rent&month=2026-1",
+            "/payments?from=rent&month=2026-%C2%A01",
             "/payments?from=rent&month=&property=evil",
             "/payments?from=rent&month=&page=evil",
             "/payments?from=rent&from=property&month=",

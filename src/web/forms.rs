@@ -380,12 +380,11 @@ pub async fn recover_forms(State(pool): State<PgPool>, request: Request, next: N
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|location| context.decorate_due_path(location))
+                .and_then(|location| header::HeaderValue::from_str(&location).ok())
         }) {
-            // Constructed from validated typed values and a server-owned path.
-            response.headers_mut().insert(
-                header::LOCATION,
-                header::HeaderValue::from_str(&location).expect("valid relative location"),
-            );
+            // Fall back to the handler's original redirect if the optional
+            // context cannot be represented, never panic after a mutation.
+            response.headers_mut().insert(header::LOCATION, location);
         }
         return response;
     }

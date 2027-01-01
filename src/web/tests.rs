@@ -2198,6 +2198,22 @@ async fn rent_context_only_decorates_known_due_redirects_and_safe_recovery() {
             "/payments?from=rent&month=2024-99&property=7".into(),
             "/rent/12".into(),
         ),
+        (
+            "/payments?from=rent&month=2026-%0A1&property=7".into(),
+            "/rent/12".into(),
+        ),
+        (
+            "/payments?from=rent&month=2026-%0D1&property=7".into(),
+            "/rent/12".into(),
+        ),
+        (
+            "/payments?from=rent&month=2026-%091&property=7".into(),
+            "/rent/12".into(),
+        ),
+        (
+            "/payments?from=rent&month=2026-%201&property=7".into(),
+            "/rent/12".into(),
+        ),
         ("/payments".into(), "/rent/12".into()),
     ] {
         let response = app.clone().oneshot(request(&path)).await.unwrap();
