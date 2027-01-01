@@ -2037,16 +2037,18 @@ fn document_review_tasks_remain_distinct_from_bank_and_deposit_actions() {
             archive: false,
         },
     });
-    page.browse.document_reviews.push(document_review::ReviewState {
-        partial: false,
-        id: 456,
-        label: "Bien fictif".into(),
-        tenant: "Locataire fictif".into(),
-        period_start: page.today,
-        blocked: false,
-        rectification: "rectification_open".into(),
-        replacement_pending: false,
-    });
+    page.browse
+        .document_reviews
+        .push(document_review::ReviewState {
+            partial: false,
+            id: 456,
+            label: "Bien fictif".into(),
+            tenant: "Locataire fictif".into(),
+            period_start: page.today,
+            blocked: false,
+            rectification: "rectification_open".into(),
+            replacement_pending: false,
+        });
     page.month_filter = "2024-01".into();
     assert!(!page.all_actions_resolved());
     assert!(page.document_reviewed(false, 456_i64));
