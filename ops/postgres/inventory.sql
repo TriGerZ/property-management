@@ -1,5 +1,6 @@
 \set ON_ERROR_STOP on
 SET TIME ZONE 'UTC';
+SET bytea_output = 'hex';
 SET search_path = pg_catalog, public;
 -- The restore command inventories the database before applying migrations.
 -- Accept only contiguous, successful migration ledgers. A future migration
@@ -42,63 +43,75 @@ SELECT NOT EXISTS (
 \else
 DO $$ BEGIN RAISE EXCEPTION 'Public tables do not match the recorded migration version; inventory is not verified'; END $$;
 \endif
-WITH table_contents(name, rows) AS (
-    SELECT 'properties', jsonb_agg(to_jsonb(t) ORDER BY id) FROM properties t
+-- Version 2 hashes the complete canonical JSON of each row individually, then
+-- hashes their ordered, fixed-length (32-byte) digests. Never aggregate the
+-- JSON text/bytea payloads themselves: JSONB arrays are limited to 256 MiB.
+-- Counts, order, and all columns (including archived PDF bytes) remain covered.
+SELECT 'inventory_format', 2;
+WITH table_contents(name, row_count, row_digests) AS (
+    SELECT 'properties', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM properties t
 \if :has_landlord
-    UNION ALL SELECT 'landlord', jsonb_agg(to_jsonb(t) ORDER BY singleton) FROM landlord t
+    UNION ALL SELECT 'landlord', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY singleton) FROM landlord t
 \endif
     -- Migration 19 adds original deposit basis columns; the complete row hash preserves them.
-    UNION ALL SELECT 'leases', jsonb_agg(to_jsonb(t) ORDER BY id) FROM leases t
-    UNION ALL SELECT 'rent_dues', jsonb_agg(to_jsonb(t) ORDER BY id) FROM rent_dues t
+    UNION ALL SELECT 'leases', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM leases t
+    UNION ALL SELECT 'rent_dues', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM rent_dues t
     -- Migration 15 adds unmatched credit fields to payments and payment_changes;
     -- both complete row hashes already include all new and historical values.
     -- Migration 17 adds allocation-release revisions to payment_changes;
     -- the same complete row hashes also preserve repeated match evidence.
-    UNION ALL SELECT 'payments', jsonb_agg(to_jsonb(t) ORDER BY id) FROM payments t
+    UNION ALL SELECT 'payments', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM payments t
 \if :has_changes
-    UNION ALL SELECT 'payment_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM payment_changes t
+    UNION ALL SELECT 'payment_changes', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM payment_changes t
 \endif
-    UNION ALL SELECT 'receipts', jsonb_agg(to_jsonb(t) ORDER BY due_id) FROM receipts t
+    UNION ALL SELECT 'receipts', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY due_id) FROM receipts t
 \if :has_payment_receipts
-    UNION ALL SELECT 'payment_receipts', jsonb_agg(to_jsonb(t) ORDER BY payment_id) FROM payment_receipts t
+    UNION ALL SELECT 'payment_receipts', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY payment_id) FROM payment_receipts t
 \endif
 \if :has_terms
-    UNION ALL SELECT 'lease_term_history', jsonb_agg(to_jsonb(t) ORDER BY lease_id,valid_until) FROM lease_term_history t
+    UNION ALL SELECT 'lease_term_history', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY lease_id,valid_until) FROM lease_term_history t
 \endif
 \if :has_due_snapshot_changes
-    UNION ALL SELECT 'due_snapshot_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM due_snapshot_changes t
+    UNION ALL SELECT 'due_snapshot_changes', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM due_snapshot_changes t
 \endif
 \if :has_document_reviews
-    UNION ALL SELECT 'document_review_events', jsonb_agg(to_jsonb(t) ORDER BY id) FROM document_review_events t
-    UNION ALL SELECT 'document_rectification_pdfs', jsonb_agg(to_jsonb(t) ORDER BY review_event_id) FROM document_rectification_pdfs t
+    UNION ALL SELECT 'document_review_events', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM document_review_events t
+    UNION ALL SELECT 'document_rectification_pdfs', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY review_event_id) FROM document_rectification_pdfs t
 \endif
 \if :has_receipt_request_changes
-    UNION ALL SELECT 'receipt_request_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM receipt_request_changes t
+    UNION ALL SELECT 'receipt_request_changes', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM receipt_request_changes t
 \endif
 \if :has_deposit_basis_changes
-    UNION ALL SELECT 'lease_deposit_basis_changes', jsonb_agg(to_jsonb(t) ORDER BY id) FROM lease_deposit_basis_changes t
+    UNION ALL SELECT 'lease_deposit_basis_changes', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM lease_deposit_basis_changes t
 \endif
-    UNION ALL SELECT '_sqlx_migrations', jsonb_agg(to_jsonb(t) ORDER BY version) FROM _sqlx_migrations t
+\if :has_reviews
+    UNION ALL SELECT 'lease_reviews', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY id) FROM lease_reviews t
+    UNION ALL SELECT 'receipt_requests', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY due_id) FROM receipt_requests t
+\endif
+\if :has_deliveries
+    UNION ALL SELECT 'payment_receipt_deliveries', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY payment_id) FROM payment_receipt_deliveries t
+\endif
+    UNION ALL SELECT '_sqlx_migrations', count(*),
+        string_agg(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), ''::bytea ORDER BY version) FROM _sqlx_migrations t
 )
-SELECT name, jsonb_array_length(coalesce(rows, '[]'::jsonb)),
-    encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex')
+SELECT name, row_count, encode(sha256(coalesce(row_digests, ''::bytea)), 'hex')
 FROM table_contents ORDER BY name;
 SELECT sequencename, last_value FROM pg_sequences
 WHERE schemaname = 'public' ORDER BY sequencename;
--- Older archives can be inventoried before applying the review migration.
-\if :has_reviews
-WITH reviews(name, rows) AS (
-    SELECT 'lease_reviews', jsonb_agg(to_jsonb(t) ORDER BY id) FROM lease_reviews t
-    UNION ALL SELECT 'receipt_requests', jsonb_agg(to_jsonb(t) ORDER BY due_id) FROM receipt_requests t
-)
-SELECT name, jsonb_array_length(coalesce(rows, '[]'::jsonb)),
-    encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex')
-FROM reviews ORDER BY name;
-\endif
-
--- Delivery tracking was introduced separately; old archives have no partial delivery table.
-\if :has_deliveries
-WITH tracking AS (SELECT jsonb_agg(to_jsonb(t) ORDER BY payment_id) AS rows FROM payment_receipt_deliveries t)
-SELECT 'payment_receipt_deliveries', jsonb_array_length(coalesce(rows, '[]'::jsonb)),
-    encode(sha256(convert_to(coalesce(rows, '[]'::jsonb)::text, 'UTF8')), 'hex') FROM tracking;
-\endif
