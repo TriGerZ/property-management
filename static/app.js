@@ -5,6 +5,7 @@ if (form) {
   const output = form.querySelector("output");
   const fields = form.elements;
   let index = 0;
+  let trackingChoiceStart = fields.start_on.value;
   // Mirror the server's decimal syntax and per-field maximum in cents.
   const amountPattern = String.raw`\s*[0-9]+([,.][0-9]{0,2})?\s*`;
   const amountFormat = new RegExp("^" + amountPattern + "$");
@@ -40,6 +41,15 @@ if (form) {
       fields.tracking_mode.setCustomValidity(needsChoice ? "Choisissez le début du suivi financier." : "");
       fields.tracking_start_on.required = mode === "date";
       fields.tracking_start_on.setCustomValidity(mode === "start" && cutoff ? "Effacez la date ou choisissez un suivi à partir de cette date." : "");
+    }
+    if (fields.tracking_date_choice) {
+      const start = fields.start_on.value;
+      const applies = chosen && start && start >= form.dataset.today && start < form.dataset.trackingCutoff;
+      if (start !== trackingChoiceStart || !applies) fields.tracking_date_choice.value = "";
+      trackingChoiceStart = start;
+      document.querySelector("#tracking-date-choice").hidden = !applies;
+      fields.tracking_date_choice.disabled = !applies;
+      fields.tracking_date_choice.required = Boolean(applies);
     }
     const archiveOnly = form.dataset.archiveOnly === "yes" || (fields.archived?.value === "yes" && !fields.tracking_mode?.value && !fields.tracking_start_on?.value);
     for (const field of [...amountFields, fields.charge_type, fields.due_day]) field.required = !archiveOnly;
@@ -93,7 +103,8 @@ if (form) {
       const review = document.querySelector("#review");
       review.replaceChildren();
       for (const field of form.querySelectorAll("label input, select")) {
-        if (field === fields.free_window || field.closest("#qualifying-share-label")?.hidden) continue;
+        if (field === fields.free_window || field.closest("#qualifying-share-label")?.hidden
+          || (field === fields.tracking_date_choice && field.disabled)) continue;
         const line = document.createElement("p");
         if ((field === fields.tracking_start_on || field === fields.terms_effective_on) && !field.value) continue;
         if (field.type === "checkbox" && !field.checked) continue;

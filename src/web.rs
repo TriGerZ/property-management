@@ -247,6 +247,8 @@ pub struct LeaseForm {
     #[serde(default)]
     tracking_mode: String,
     #[serde(default)]
+    tracking_date_choice: String,
+    #[serde(default)]
     qualifying_share: String,
     #[serde(default)]
     advance_months: String,
@@ -332,6 +334,52 @@ fn new_tracking(
             "Le début du suivi financier doit se situer dans la période du bail.",
         ))?;
     Ok((true, Some(day)))
+}
+
+// Only a not-yet-started lease with an original fixed cutoff can be
+// reconfirmed without inventing rent for historical days. Old default and
+// explicit-date entries have identical stored facts, so never guess intent.
+fn tracking_date_candidate(
+    tracked: bool,
+    old_start: NaiveDate,
+    cutoff: Option<NaiveDate>,
+    start: NaiveDate,
+    today: NaiveDate,
+) -> bool {
+    tracked && old_start > today && cutoff == Some(old_start) && start >= today && start < old_start
+}
+
+fn tracking_date_change(
+    eligible: bool,
+    choice: &str,
+    start: NaiveDate,
+) -> Result<Option<NaiveDate>> {
+    match (eligible, choice) {
+        (true, "align") => Ok(Some(start)),
+        (true, "keep") | (false, "") => Ok(None),
+        (true, "") => Err(AppError::Invalid(
+            "Le nouveau début du bail précède le début du suivi financier. Choisissez de suivre les loyers dès le nouveau début ou de conserver la date de suivi enregistrée.",
+        )),
+        _ => Err(AppError::Invalid(
+            "Ce choix de suivi financier n’est plus disponible. Rechargez la fiche du bail.",
+        )),
+    }
+}
+
+// Read all revisions, not just the current review. Cleared or retired facts
+// still exclude this narrow pre-start exception. Nonfinancial review answers
+// alone are not evidence of a movement. Use the same predicate in the UI and
+// after acquiring the lease lock (fresh statement, not a pre-lock snapshot).
+macro_rules! no_tracking_evidence {
+    () => {
+        "NOT EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=l.id)
+         AND NOT EXISTS(SELECT FROM lease_term_history h WHERE h.lease_id=l.id)
+         AND NOT EXISTS(SELECT FROM lease_deposit_basis_changes c WHERE c.lease_id=l.id)
+         AND NOT EXISTS(SELECT FROM lease_reviews r CROSS JOIN LATERAL jsonb_each_text(r.facts) f
+            WHERE r.lease_id=l.id AND f.key IN ('paid','actual','statement','received','deductions',
+                'deposit_state','deposit_keys','deposit_returned_on','deposit_returned_amount',
+                'deposit_reference','deposit_correction_reason') AND coalesce(f.value,'')<>'')"
+    };
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -600,13 +648,14 @@ async fn save_lease(
         deposit_basis_advance_months: Option<i16>,
         deposit_basis_provisional: bool,
         start_on: NaiveDate,
+        tracking_start_on: Option<NaiveDate>,
         rent_cents: Option<i64>,
         initial_scheduled_rent: Option<i64>,
         has_financial_history: bool,
     }
     let existing = if f.id > 0 {
         let existing: ExistingDeposit = sqlx::query_as(
-            "SELECT financial_tracking,xmin::text version,deposit_cents,deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,deposit_basis_provisional,start_on,rent_cents,
+            "SELECT financial_tracking,xmin::text version,deposit_cents,deposit_basis_rent_cents,deposit_basis_kind,deposit_basis_advance_months,deposit_basis_provisional,start_on,tracking_start_on,rent_cents,
              (SELECT h.rent_cents FROM lease_term_history h WHERE lease_id=leases.id AND valid_until>$3 ORDER BY valid_until LIMIT 1) initial_scheduled_rent,
              (EXISTS(SELECT FROM lease_term_history h WHERE lease_id=leases.id) OR EXISTS(SELECT FROM rent_dues d WHERE lease_id=leases.id)) has_financial_history
              FROM leases WHERE id=$1 AND property_id=$2 FOR UPDATE",
@@ -647,6 +696,33 @@ async fn save_lease(
             LeaseStep::Dates,
         ));
     }
+    let tracking_date_eligible = if existing.as_ref().is_some_and(|lease| {
+        tracking_date_candidate(
+            lease.financial_tracking,
+            lease.start_on,
+            lease.tracking_start_on,
+            start,
+            today,
+        )
+    }) {
+        // Schedulers and financial/review mutations serialize on the lease.
+        // Re-read evidence after the FOR UPDATE above, including events that
+        // committed while this transaction was waiting for that lock.
+        sqlx::query_scalar::<_, bool>(concat!(
+            "SELECT ",
+            no_tracking_evidence!(),
+            " FROM leases l WHERE l.id=$1"
+        ))
+        .bind(f.id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        false
+    };
+    let revised_cutoff = at_step(
+        tracking_date_change(tracking_date_eligible, &f.tracking_date_choice, start),
+        LeaseStep::Dates,
+    )?;
     let archived = if f.archived.is_empty() && existing_tracking != Some(false) {
         false
     } else {
@@ -910,7 +986,7 @@ async fn save_lease(
     sqlx::query(
         "UPDATE leases SET qualifying_share=$2, advance_months=$3, signed_on=$4, energy_class=$5,
         financial_tracking=CASE WHEN $6 THEN $7 ELSE financial_tracking END,
-        tracking_start_on=CASE WHEN $6 THEN $8 ELSE tracking_start_on END,
+        tracking_start_on=CASE WHEN $6 THEN $8 ELSE coalesce($13,tracking_start_on) END,
         deposit_basis_rent_cents=$9, deposit_basis_kind=$10, deposit_basis_advance_months=$11, deposit_basis_provisional=$12 WHERE id=$1",
     )
     .bind(lease_id)
@@ -925,6 +1001,7 @@ async fn save_lease(
     .bind(deposit_basis.as_ref().map(|basis| basis.kind.as_str()))
     .bind(deposit_basis.as_ref().and_then(|basis| basis.advance))
     .bind(deposit_basis_provisional)
+    .bind(revised_cutoff)
     .execute(&mut *tx)
     .await?;
     if let Some(correction) = correction {
@@ -1116,6 +1193,7 @@ struct Lease {
     display_due_day: String,
     financial_tracking: bool,
     tracking_start_on: String,
+    tracking_date_editable: bool,
 }
 #[derive(Clone, FromRow)]
 struct Payment {
@@ -1615,6 +1693,8 @@ async fn render_impl(
              CASE WHEN l.start_on>current_date THEN 'À venir' WHEN l.end_on<current_date THEN 'Terminé'
              ELSE 'En cours' END status,l.financial_tracking,
              coalesce(greatest(l.start_on,l.tracking_start_on)::text,'') tracking_start_on,
+             (l.financial_tracking AND l.start_on>current_date AND coalesce(l.tracking_start_on=l.start_on,false)
+               AND ", no_tracking_evidence!(), ") tracking_date_editable,
              l.xmin::text lease_version,coalesce((SELECT max(valid_until)::text FROM lease_term_history history WHERE history.lease_id=l.id),'') terms_effective_on,
              reference.day::text display_terms_on,effective.rent_cents display_rent_cents,effective.charges_cents display_charges_cents,
              coalesce(effective.charge_type,'') display_charge_type,coalesce(effective.due_day::text,'') display_due_day
