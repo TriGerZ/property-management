@@ -1541,7 +1541,7 @@ post_request 303 "$request_due" 'requested_on=2024-08-05&consent=yes&delivered_o
 request_v1=$(request_revision "$request_due")
 [[ "$request_initial" != "$request_v1" ]]
 get 200 "/rent/$request_due"
-grep -Fq "name="request_revision" value="$request_v1"" "$tmp/response"
+grep -Fq 'name="request_revision" value="'"$request_v1"'"' "$tmp/response"
 grep -Fq 'Demande reçue le 05/08/2024' "$tmp/response"
 [[ $(sql "SELECT requested_on||'|'||email_agreed FROM receipt_requests WHERE due_id=$request_due") == '2024-08-05|true' ]]
 
