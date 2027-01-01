@@ -319,6 +319,14 @@ impl Amendment {
 }
 
 async fn amend_locked(db: &mut PgConnection, id: i64, form: &Amendment) -> Result<()> {
+    if form.kind == "terms" {
+        // Compliance reviews, due creation and departure establish their
+        // charge context under the lease lock. Take it before the due lock,
+        // in the same order as departure. Identity/payment edits do not
+        // change the mode evidence and keep their existing due-only locking.
+        sqlx::query("SELECT l.id FROM leases l JOIN rent_dues d ON d.lease_id=l.id WHERE d.id=$1 FOR UPDATE OF l")
+            .bind(id).fetch_optional(&mut *db).await?.ok_or(AppError::Missing)?;
+    }
     // All payment, document, transfer and departure operations take this same due lock.
     if lock_due(db, id).await? {
         return Err(AppError::Invalid(

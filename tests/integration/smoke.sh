@@ -2481,3 +2481,77 @@ grep -Fq 'Mode de charges prévu au' "$tmp/response"
 assert_absent 'Forfait : aucune régularisation ultérieure' "$tmp/response"
 [[ $(sql "SELECT count(*) FROM rent_dues WHERE lease_id=$future_lease") == 0 ]]
 echo 'Date-effective lease display and historical charge review evidence passed.'
+
+# A migrated schema-2 due retains NULL mode even when the mutable lease now
+# says provisions (see the actual migration fixture in upgrade.sql). Preserve
+# the review inputs but never calculate a definite balance/deadline from them.
+post 303 /properties 'id=0&label=Legacy+unknown+charge+review&address=Test&kind=Studio&rooms=1&surface=30&ownership=personal'
+legacy_charge_prop=$(sql "SELECT id FROM properties WHERE label='Legacy unknown charge review'")
+post 303 /leases "id=0&property_id=$legacy_charge_prop&tenant_name=Fictitious+legacy+charge&tenant_email=&kind=furnished&start_on=2024-01-01&end_on=2024-01-31&tracking_mode=start&charge_type=provisions&rent=100&charges=20&due_day=5&deposit=0"
+legacy_charge_lease=$(sql "SELECT id FROM leases WHERE property_id=$legacy_charge_prop")
+legacy_charge_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$legacy_charge_lease")
+sql "UPDATE rent_dues SET charge_type=NULL WHERE id=$legacy_charge_due" >/dev/null
+[[ $(sql "SELECT count(*) FROM lease_term_history WHERE lease_id=$legacy_charge_lease") == 0 ]]
+post_review 303 "/leases/$legacy_charge_lease/review" 'revision=0&paid=100&actual=99.99&statement=2024-02-01'
+get 200 "/leases/$legacy_charge_lease/review"
+grep -Fq 'Au moins une échéance conserve un mode de charges non renseigné' "$tmp/response"
+grep -Fq 'Aucun solde ni délai calculé sans exercice identifié' "$tmp/response"
+assert_absent 'À rembourser : 0,01 €' "$tmp/response"
+assert_absent 'Régularisation au plus tôt' "$tmp/response"
+[[ $(sql "SELECT (facts->>'paid')||'|'||(facts->>'actual')||'|'||(facts->>'statement') FROM lease_reviews WHERE lease_id=$legacy_charge_lease") == '100|99.99|2024-02-01' ]]
+legacy_review=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$legacy_charge_lease")
+legacy_context=$(sed -n 's/.*name="charge_context" value="\([^"]*\)".*/\1/p' "$tmp/response")
+legacy_amend="kind=terms&rent=100&charges=20&due_on=2024-01-05&charge_type=flat&reason=Fictional+confirmed+original+mode&version=$(due_version "$legacy_charge_due")"
+# Prove both requests wait on the same lease lock, in controlled order, not
+# merely sequential requests. A terms correction that commits first must
+# invalidate the old context even when ambiguity remains true (NULL -> flat).
+ordered_review_race() {
+  local first_route="$1" first_data="$2" second_route="$3" second_data="$4" first_pid second_pid
+  start_lock "SELECT id FROM leases WHERE id=$legacy_charge_lease FOR UPDATE"
+  request -sS -o "$tmp/race-first-body" -w '%{http_code}' -H "Origin: $base" -d "$first_data" "$base$first_route" >"$tmp/race-first-status" &
+  first_pid=$!
+  wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT%FROM leases%FOR UPDATE%'"
+  request -sS -o "$tmp/race-second-body" -w '%{http_code}' -H "Origin: $base" -d "$second_data" "$base$second_route" >"$tmp/race-second-status" &
+  second_pid=$!
+  wait_for_sql 2 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT%FROM leases%FOR UPDATE%'"
+  release_lock
+  wait "$first_pid"
+  wait "$second_pid"
+  race_first=$(cat "$tmp/race-first-status")
+  race_second=$(cat "$tmp/race-second-status")
+}
+ordered_review_race "/rent/$legacy_charge_due/amendment" "$legacy_amend" "/leases/$legacy_charge_lease/review" "revision=$legacy_review&charge_context=$legacy_context&paid=900"
+[[ "$race_first,$race_second" == '303,400' ]]
+[[ $(sql "SELECT count(*) FROM lease_reviews WHERE lease_id=$legacy_charge_lease") == 1 ]]
+[[ $(sql "SELECT charge_type FROM rent_dues WHERE id=$legacy_charge_due") == flat ]]
+[[ $(sql "SELECT count(*) FROM due_snapshot_changes WHERE due_id=$legacy_charge_due AND kind='terms' AND before_state->>'charge_type' IS NULL AND after_state->>'charge_type'='flat'") == 1 ]]
+get 200 "/leases/$legacy_charge_lease/review"
+grep -Fq 'Aucun solde ni délai calculé sans exercice identifié' "$tmp/response"
+legacy_context=$(sed -n 's/.*name="charge_context" value="\([^"]*\)".*/\1/p' "$tmp/response")
+# Review first is allowed to commit its observation, then the subsequent
+# correction safely changes what a fresh review can calculate.
+legacy_amend="kind=terms&rent=100&charges=20&due_on=2024-01-05&charge_type=provisions&reason=Fictional+corrected+evidence&version=$(due_version "$legacy_charge_due")"
+ordered_review_race "/leases/$legacy_charge_lease/review" "revision=$legacy_review&charge_context=$legacy_context&water=yes" "/rent/$legacy_charge_due/amendment" "$legacy_amend"
+[[ "$race_first,$race_second" == '303,303' ]]
+[[ $(sql "SELECT count(*) FROM lease_reviews WHERE lease_id=$legacy_charge_lease") == 2 ]]
+[[ $(sql "SELECT (facts->>'paid')||'|'||(facts->>'actual')||'|'||(facts->>'statement') FROM lease_reviews WHERE lease_id=$legacy_charge_lease ORDER BY id DESC LIMIT 1") == '100|99.99|2024-02-01' ]]
+get 200 "/leases/$legacy_charge_lease/review"
+grep -Fq 'À rembourser : 0,01 €' "$tmp/response"
+legacy_revision=$(sql "SELECT max(id) FROM lease_reviews WHERE lease_id=$legacy_charge_lease")
+legacy_observed=$(sed -n 's/.*name="charge_context" value="\([^"]*\)".*/\1/p' "$tmp/response")
+# ABA of the mode must not revive the form, even though its final mode and
+# ambiguity agree with the original observation.
+for mode in flat provisions; do
+  post 303 "/rent/$legacy_charge_due/amendment" "kind=terms&rent=100&charges=20&due_on=2024-01-05&charge_type=$mode&reason=Fictional+mode+correction&version=$(due_version "$legacy_charge_due")"
+done
+post 400 "/leases/$legacy_charge_lease/review" "revision=$legacy_revision&charge_context=$legacy_observed&paid=900"
+[[ $(sql "SELECT count(*) FROM lease_reviews WHERE lease_id=$legacy_charge_lease") == 2 ]]
+[[ $(sql "SELECT count(*) FROM due_snapshot_changes WHERE due_id=$legacy_charge_due AND kind='terms'") == 4 ]]
+# A future lease may hold explicit declarations, but they cannot establish
+# an actual annual balance before the tenancy begins.
+post_review 303 "/leases/$future_lease/review" 'revision=0&paid=100&actual=99.99&statement=2028-02-01'
+get 200 "/leases/$future_lease/review"
+grep -Fq "Le bail n’a pas débuté. Aucun solde ni délai calculé avant l’entrée" "$tmp/response"
+assert_absent 'À rembourser : 0,01 €' "$tmp/response"
+assert_absent 'Régularisation au plus tôt' "$tmp/response"
+echo 'Legacy unknown modes, future declarations, lease-serialized charge review races and ABA passed.'

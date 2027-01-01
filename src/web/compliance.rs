@@ -363,7 +363,8 @@ struct Contract {
     kind: String,
     charge_type: String,
     terms_on: NaiveDate,
-    prior_charge_mode_differs: bool,
+    charge_period_ambiguous: bool,
+    unknown_due_mode: bool,
     charge_context: String,
     rent_cents: Option<i64>,
     deposit_cents: Option<i64>,
@@ -383,9 +384,15 @@ struct Contract {
 
 impl Contract {
     fn charge_context_token(&self) -> String {
-        // A newly confirmed period may reveal a conflicting historic mode
-        // without changing the lease row or current term interval.
-        format!("{}:{}", self.charge_context, self.prior_charge_mode_differs)
+        // Historical evidence can change without altering the lease row or
+        // current term interval. The projection also includes a due fingerprint
+        // with terms-amendment revisions, preventing a mode ABA from reviving a form.
+        format!(
+            "{}:{}:{}",
+            self.charge_context,
+            self.charge_period_ambiguous,
+            self.start_on > self.today
+        )
     }
 
     fn charge_context_matches(&self, submitted: Option<&str>) -> bool {
@@ -398,9 +405,16 @@ impl Contract {
 async fn contract(db: &mut sqlx::PgConnection, id: i64) -> Result<Contract> {
     Ok(sqlx::query_as(concat!("SELECT l.id,l.property_id,l.tenant_name,p.label property_label,p.ownership property_ownership,coalesce(l.kind,'') kind,coalesce(effective.charge_type,'') charge_type,effective.rent_cents,l.deposit_cents,l.deposit_basis_rent_cents,l.deposit_basis_kind,l.deposit_basis_advance_months,l.deposit_basis_provisional,l.qualifying_share,l.advance_months,l.signed_on,l.energy_class,
     reference.day terms_on,(EXISTS(SELECT FROM lease_term_history earlier WHERE earlier.lease_id=l.id AND earlier.valid_until>l.start_on AND earlier.valid_until<=reference.day AND earlier.charge_type IS DISTINCT FROM effective.charge_type)
-    OR EXISTS(SELECT FROM rent_dues d WHERE d.lease_id=l.id AND d.cancelled_at IS NULL AND d.period_start<=reference.day AND d.period_end>=l.start_on AND d.charge_type IS NOT NULL AND d.charge_type IS DISTINCT FROM effective.charge_type)) prior_charge_mode_differs,
-    concat(l.xmin::text,':',coalesce(h.valid_until::text,'-'),':',coalesce(effective.charge_type,'-')) charge_context,
-    coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today,l.keys_returned_on,l.start_on FROM leases l JOIN properties p ON p.id=l.property_id", super::lease_terms::effective_terms_join!(), " WHERE l.id=$1"))
+    OR evidence.ambiguous) charge_period_ambiguous,evidence.unknown_mode unknown_due_mode,
+    concat(l.xmin::text,':',coalesce(h.valid_until::text,'-'),':',coalesce(effective.charge_type,'-'),':',evidence.revision) charge_context,
+    coalesce((SELECT max(id) FROM lease_reviews WHERE lease_id=$1),0) revision,current_date today,l.keys_returned_on,l.start_on FROM leases l JOIN properties p ON p.id=l.property_id", super::lease_terms::effective_terms_join!(), "
+    CROSS JOIN LATERAL (
+        SELECT coalesce(bool_or(d.charge_type IS NULL OR d.charge_type IS DISTINCT FROM effective.charge_type),false) ambiguous,
+        coalesce(bool_or(d.charge_type IS NULL),false) unknown_mode,
+        encode(sha256(convert_to(coalesce(string_agg(concat(d.id,':',coalesce(d.charge_type,'-'),':',
+            coalesce((SELECT max(c.id) FROM due_snapshot_changes c WHERE c.due_id=d.id AND c.kind='terms'),0)), ',' ORDER BY d.id),''),'UTF8')),'hex') revision
+        FROM rent_dues d WHERE d.lease_id=l.id AND d.cancelled_at IS NULL AND d.period_start<=reference.day AND d.period_end>=l.start_on
+    ) evidence WHERE l.id=$1"))
         .bind(id).fetch_one(db).await?)
 }
 
@@ -532,7 +546,7 @@ pub async fn save(
     ).bind(lease.revision).fetch_all(&mut *tx).await?;
     let had_charge_evidence = previous_charges.iter().any(|(_, value)| !value.is_empty());
     if lease.charge_type != "provisions"
-        && !lease.prior_charge_mode_differs
+        && !lease.charge_period_ambiguous
         && !had_charge_evidence
         && ["paid", "actual", "statement"]
             .into_iter()
@@ -548,7 +562,7 @@ pub async fn save(
         }
     }
     if lease.charge_type != "provisions"
-        && !lease.prior_charge_mode_differs
+        && !lease.charge_period_ambiguous
         && ["paid", "actual", "statement"]
             .into_iter()
             .all(|key| facts.get(key).is_none_or(String::is_empty))
@@ -1258,7 +1272,10 @@ fn charges(facts: &Facts, lease: &Contract) -> Result<Group> {
     let retained = ["paid", "actual", "statement"]
         .into_iter()
         .any(|key| facts.get(key).is_some_and(|value| !value.is_empty()));
-    let ambiguous = lease.prior_charge_mode_differs || (mode != "provisions" && retained);
+    let ambiguous = lease.charge_period_ambiguous || (mode != "provisions" && retained);
+    if lease.unknown_due_mode {
+        s.note("Au moins une échéance conserve un mode de charges non renseigné. Vérifiez les conditions de cette période avant toute régularisation.");
+    }
     if mode == "flat" {
         s.note("Forfait : aucune régularisation ultérieure pour les périodes au forfait.");
     } else if mode != "provisions" {
@@ -1268,9 +1285,12 @@ fn charges(facts: &Facts, lease: &Contract) -> Result<Group> {
         let paid = s.amount("paid", "Provisions versées sur l’exercice (€)")?;
         let actual = s.amount("actual", "Part récupérable justifiée (€)")?;
         let sent = s.day("statement", "Décompte et répartition envoyés le")?;
-        if ambiguous {
-            // No fiscal period is stored for these declarations. A change of
-            // charge method cannot settle, cancel or date earlier provisions.
+        if lease.start_on > lease.today {
+            s.note("Le bail n’a pas débuté. Aucun solde ni délai calculé avant l’entrée ; vérifiez les déclarations avant de les utiliser.");
+        } else if ambiguous {
+            // Neither the editable current contract nor merely knowing its
+            // previous terms establishes an individually unknown due mode.
+            // Migration 0006 deliberately leaves legacy snapshots unknown.
             s.note("Vérifiez quelles périodes relèvent des provisions et les déclarations conservées. Aucun solde ni délai calculé sans exercice identifié. Les périodes au forfait ne doivent pas être intégrées à une régularisation des provisions.");
         } else if let (Some(paid_cents), Some(cost), Some(day)) = (paid, actual, sent) {
             let statement = Charges::Provisions { paid_cents }
@@ -1726,7 +1746,8 @@ mod tests {
             kind: kind.into(),
             charge_type: "provisions".into(),
             terms_on: date("2026-12-31").unwrap().unwrap(),
-            prior_charge_mode_differs: false,
+            charge_period_ambiguous: false,
+            unknown_due_mode: false,
             charge_context: "1:-:provisions".into(),
             rent_cents: Some(90000),
             deposit_cents: Some(90000),
@@ -2364,7 +2385,7 @@ mod tests {
         );
         for mode in ["flat", "provisions"] {
             lease.charge_type = mode.into();
-            lease.prior_charge_mode_differs = true;
+            lease.charge_period_ambiguous = true;
             let group = charges(&facts, &lease).unwrap();
             assert!(
                 group
@@ -2387,7 +2408,23 @@ mod tests {
                 );
             }
         }
-        lease.prior_charge_mode_differs = false;
+        lease.charge_period_ambiguous = false;
+        lease.charge_type = "provisions".into();
+        lease.start_on = lease.today.succ_opt().unwrap();
+        let planned = charges(&facts, &lease).unwrap();
+        assert!(
+            planned
+                .notes
+                .iter()
+                .any(|note| note.contains("Le bail n’a pas débuté"))
+        );
+        assert!(
+            !planned
+                .notes
+                .iter()
+                .any(|note| note.contains("À rembourser") || note.contains("Complément"))
+        );
+        lease.start_on = lease.today;
         lease.charge_type = "flat".into();
         assert!(
             charges(&facts, &lease)
@@ -2409,10 +2446,13 @@ mod tests {
     fn effective_charge_context_invalidates_boundary_and_stale_review() {
         let mut lease = example_contract("furnished");
         assert!(!lease.charge_context_matches(None));
-        assert!(!lease.charge_context_matches(Some("1:2026-12-01:flat:false")));
-        assert!(lease.charge_context_matches(Some("1:-:provisions:false")));
+        assert!(!lease.charge_context_matches(Some("1:2026-12-01:flat:false:false")));
+        assert!(lease.charge_context_matches(Some("1:-:provisions:false:false")));
+        lease.start_on = lease.today.succ_opt().unwrap();
+        assert!(!lease.charge_context_matches(Some("1:-:provisions:false:false")));
+        lease.start_on = lease.today;
         lease.charge_context = "1:-:flat".into();
-        assert!(!lease.charge_context_matches(Some("1:-:provisions:false")));
+        assert!(!lease.charge_context_matches(Some("1:-:provisions:false:false")));
     }
 
     #[test]
