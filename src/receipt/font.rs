@@ -2,9 +2,19 @@
 //! shaping engine: unsupported scripts or marks must fail before issuance.
 use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Name, Pdf, Rect, Ref, Str};
+use read_fonts::tables::{
+    cmap::{CmapSubtable, PlatformId},
+    glyf::Glyf,
+    head::Head,
+    hmtx::Hmtx,
+    loca::Loca,
+    os2::{Os2, SelectionFlags},
+    post::Post,
+};
+use read_fonts::types::Tag;
+use read_fonts::{FontRef, TableProvider};
 use std::collections::{BTreeMap, BTreeSet};
 use subsetter::{GlyphRemapper, subset};
-use ttf_parser::{Face, GlyphId, Permissions};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const REGULAR: &[u8] = include_bytes!("../../fonts/NotoSans-Regular.ttf");
@@ -59,25 +69,63 @@ pub(super) fn normalized(text: &str) -> Result<String, &'static str> {
 
 pub(super) struct Font {
     bytes: &'static [u8],
-    face: Face<'static>,
+    cmap: CmapSubtable<'static>,
+    glyf: Glyf<'static>,
+    loca: Loca<'static>,
+    hmtx: Hmtx<'static>,
+    head: Head<'static>,
+    os2: Os2<'static>,
+    post: Post<'static>,
     name: Name<'static>,
     weight: u16,
+}
+
+struct GlyphMetrics {
+    id: u16,
+    advance: u16,
+    bounds: Option<[i16; 4]>,
 }
 
 impl Font {
     pub fn new(bold: bool) -> Result<Self, &'static str> {
         let bytes = if bold { BOLD } else { REGULAR };
-        let face = Face::parse(bytes, 0).map_err(|_| FONT_ERROR)?;
-        if face.is_variable()
-            || !face.is_outline_embedding_allowed()
-            || !face.is_subsetting_allowed()
-            || !matches!(face.permissions(), Some(Permissions::Installable))
+        let font = FontRef::new(bytes).map_err(|_| FONT_ERROR)?;
+        let os2 = font.os2().map_err(|_| FONT_ERROR)?;
+        let head = font.head().map_err(|_| FONT_ERROR)?;
+        // Both pinned static TrueType faces explicitly permit unrestricted
+        // embedding/subsetting, and use the OS/2 typographic line metrics.
+        if font.data_for_tag(Tag::new(b"fvar")).is_some()
+            || os2.fs_type() != 0
+            || !os2
+                .fs_selection()
+                .contains(SelectionFlags::USE_TYPO_METRICS)
+            || head.units_per_em() == 0
+            || os2.s_typo_ascender() <= 0
+            || os2.s_typo_descender() >= 0
+            || os2.s_cap_height().is_none_or(|height| height <= 0)
         {
+            return Err(FONT_ERROR);
+        }
+        let (_, record, cmap) = font
+            .cmap()
+            .map_err(|_| FONT_ERROR)?
+            .best_subtable()
+            .ok_or(FONT_ERROR)?;
+        let unicode_cmap = record.platform_id() == PlatformId::Unicode
+            || (record.platform_id() == PlatformId::Windows
+                && matches!(record.encoding_id(), 1 | 10));
+        if !unicode_cmap {
             return Err(FONT_ERROR);
         }
         Ok(Self {
             bytes,
-            face,
+            cmap,
+            head,
+            os2,
+            hmtx: font.hmtx().map_err(|_| FONT_ERROR)?,
+            loca: font.loca(None).map_err(|_| FONT_ERROR)?,
+            glyf: font.glyf().map_err(|_| FONT_ERROR)?,
+            post: font.post().map_err(|_| FONT_ERROR)?,
             // Six-letter distinct subset tags, one per font in each document.
             name: Name(if bold {
                 b"PMBOLD+NotoSans-Bold"
@@ -88,58 +136,75 @@ impl Font {
         })
     }
 
-    fn glyph(&self, ch: char) -> Result<(GlyphId, u16), &'static str> {
+    fn glyph(&self, ch: char) -> Result<GlyphMetrics, &'static str> {
         if !supported(ch) || is_combining_mark(ch) {
             return Err(UNSUPPORTED);
         }
-        let id = self
-            .face
-            .glyph_index(ch)
-            .filter(|id| id.0 != 0)
+        let glyph = self
+            .cmap
+            .map_codepoint(ch)
+            .filter(|id| id.to_u32() != 0)
             .ok_or(UNSUPPORTED)?;
-        let width = self
-            .face
-            .glyph_hor_advance(id)
-            .filter(|w| *w > 0)
+        let id = u16::try_from(glyph.to_u32()).map_err(|_| FONT_ERROR)?;
+        let advance = self
+            .hmtx
+            .advance(glyph)
+            .filter(|width| *width > 0)
             .ok_or(UNSUPPORTED)?;
-        // Missing outlines are permitted only for supported spacing scalars.
-        if self.face.glyph_bounding_box(id).is_none()
-            && !matches!(ch, ' ' | '\u{00a0}' | '\u{202f}')
-        {
+        // Empty outline and an unreadable outline are different states.
+        // Only supported spaces may be empty; the pinned face is TrueType.
+        let outline = self.loca.get(glyph, &self.glyf).ok_or(FONT_ERROR)?;
+        let bounds = outline
+            .glyph()
+            .filter(|outline| outline.number_of_contours() != 0)
+            .map(|outline| {
+                [
+                    outline.x_min(),
+                    outline.y_min(),
+                    outline.x_max(),
+                    outline.y_max(),
+                ]
+            });
+        if bounds.is_none() && !matches!(ch, ' ' | '\u{00a0}' | '\u{202f}') {
             return Err(UNSUPPORTED);
         }
-        Ok((id, width))
+        Ok(GlyphMetrics {
+            id,
+            advance,
+            bounds,
+        })
     }
 
     pub fn width(&self, ch: char) -> Result<u32, &'static str> {
-        Ok(u32::from(self.glyph(ch)?.1))
+        Ok(u32::from(self.glyph(ch)?.advance))
     }
 
     pub fn max_units(&self, points: f32, size: f32) -> u32 {
-        (points * f32::from(self.face.units_per_em()) / size).floor() as u32
+        (points * f32::from(self.head.units_per_em()) / size).floor() as u32
     }
 
     pub fn line_advance(&self, size: f32) -> f32 {
-        let metrics = f32::from(self.face.ascender()) - f32::from(self.face.descender());
-        (metrics * size / f32::from(self.face.units_per_em()) + 1.0).max(size + 3.5)
+        let metrics =
+            f32::from(self.os2.s_typo_ascender()) - f32::from(self.os2.s_typo_descender());
+        (metrics * size / f32::from(self.head.units_per_em()) + 1.0).max(size + 3.5)
     }
 
     // Check actual ink boxes, including left and right overhangs, not just
     // advances. A bad layout must not result in a clipped archived document.
     pub fn check_bounds(&self, text: &str, size: f32, x: f32, y: f32) -> Result<(), &'static str> {
-        let scale = size / f32::from(self.face.units_per_em());
+        let scale = size / f32::from(self.head.units_per_em());
         let mut advance = 0.0;
         for ch in text.chars() {
-            let (glyph, width) = self.glyph(ch)?;
-            if let Some(bbox) = self.face.glyph_bounding_box(glyph)
-                && (x + advance + f32::from(bbox.x_min) * scale < 36.0
-                    || x + advance + f32::from(bbox.x_max) * scale > 559.0
-                    || y + f32::from(bbox.y_min) * scale < 35.0
-                    || y + f32::from(bbox.y_max) * scale > 808.0)
+            let glyph = self.glyph(ch)?;
+            if let Some([x_min, y_min, x_max, y_max]) = glyph.bounds
+                && (x + advance + f32::from(x_min) * scale < 36.0
+                    || x + advance + f32::from(x_max) * scale > 559.0
+                    || y + f32::from(y_min) * scale < 35.0
+                    || y + f32::from(y_max) * scale > 808.0)
             {
                 return Err("Le texte dépasse la zone imprimable du document.");
             }
-            advance += f32::from(width) * scale;
+            advance += f32::from(glyph.advance) * scale;
         }
         Ok(())
     }
@@ -171,14 +236,14 @@ impl Font {
         );
         let mut cid_to_gid = vec![0, 0]; // CID 0 = .notdef; never used.
         let mut widths = Vec::new();
-        let scale = 1000.0 / f32::from(self.face.units_per_em());
+        let scale = 1000.0 / f32::from(self.head.units_per_em());
         for (index, ch) in chars.into_iter().enumerate() {
             let cid = u16::try_from(index + 1).map_err(|_| FONT_ERROR)?;
-            let (glyph, width) = self.glyph(ch)?;
-            let remapped_gid = remapper.remap(glyph.0);
+            let glyph = self.glyph(ch)?;
+            let remapped_gid = remapper.remap(glyph.id);
             cid_to_gid.extend_from_slice(&remapped_gid.to_be_bytes());
             cmap.pair(cid, ch);
-            widths.push(f32::from(width) * scale);
+            widths.push(f32::from(glyph.advance) * scale);
             encoding.insert(ch, cid);
         }
         let subset = subset(self.bytes, 0, &remapper).map_err(|_| FONT_ERROR)?;
@@ -201,22 +266,21 @@ impl Font {
             .cid_to_gid_map_stream(gid_map);
         cid.widths().consecutive(1, widths);
         drop(cid);
-        let bbox = self.face.global_bounding_box();
         pdf.font_descriptor(descriptor)
             .name(self.name)
             .family(Str(b"Noto Sans"))
             .weight(self.weight)
             .flags(FontFlags::SYMBOLIC)
             .bbox(Rect::new(
-                f32::from(bbox.x_min) * scale,
-                f32::from(bbox.y_min) * scale,
-                f32::from(bbox.x_max) * scale,
-                f32::from(bbox.y_max) * scale,
+                f32::from(self.head.x_min()) * scale,
+                f32::from(self.head.y_min()) * scale,
+                f32::from(self.head.x_max()) * scale,
+                f32::from(self.head.y_max()) * scale,
             ))
-            .italic_angle(self.face.italic_angle())
-            .ascent(f32::from(self.face.ascender()) * scale)
-            .descent(f32::from(self.face.descender()) * scale)
-            .cap_height(f32::from(self.face.capital_height().ok_or(FONT_ERROR)?) * scale)
+            .italic_angle(self.post.italic_angle().to_f32())
+            .ascent(f32::from(self.os2.s_typo_ascender()) * scale)
+            .descent(f32::from(self.os2.s_typo_descender()) * scale)
+            .cap_height(f32::from(self.os2.s_cap_height().ok_or(FONT_ERROR)?) * scale)
             .stem_v(if self.weight == 700 { 120.0 } else { 80.0 })
             .font_file2(font_file);
         pdf.stream(font_file, &subset).pair(
@@ -237,5 +301,33 @@ impl Encoding {
             bytes.extend_from_slice(&self.0.get(&ch).ok_or(FONT_ERROR)?.to_be_bytes());
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_static_metrics_and_spacing_match_font_tables() {
+        // Independent expected values from the pinned TTF cmap, hmtx and glyf
+        // tables, including a Vietnamese composite glyph with a descender.
+        for (bold, advance, bounds) in [
+            (false, 564, [55, -176, 513, 766]),
+            (true, 597, [47, -211, 551, 766]),
+        ] {
+            let font = Font::new(bold).unwrap();
+            assert_eq!(font.head.units_per_em(), 1000);
+            let accented = font.glyph('ệ').unwrap();
+            assert_eq!(accented.id, 797);
+            assert_eq!(accented.advance, advance);
+            assert_eq!(accented.bounds, Some(bounds));
+            for (ch, id) in [(' ', 3), ('\u{00a0}', 98)] {
+                let space = font.glyph(ch).unwrap();
+                assert_eq!(space.id, id);
+                assert_eq!(space.advance, 260);
+                assert_eq!(space.bounds, None);
+            }
+        }
     }
 }

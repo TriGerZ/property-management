@@ -9,3 +9,5 @@ Noto Sans Regular and Bold (static hinted TrueType, version 2.015) are unmodifie
 | `OFL.txt` (copied as `OFL-NotoSans.txt`) | `cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a` |
 
 Copyright 2022 The Noto Project Authors. See the complete upstream [SIL Open Font License 1.1](OFL-NotoSans.txt), separate from the application's MIT license. The fonts are built into the application from these pinned copies; no font download or host font selection occurs at runtime. The PDF embeds only the used glyphs, retaining the upstream copyright.
+
+The static table reader is `read-fonts` from the maintained [Fontations project](https://github.com/googlefonts/fontations), the parser underlying `skrifa`. Only static TrueType metadata is needed here, not a shaping or scaling engine. The former `ttf-parser` is explicitly excluded because [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192) identifies it as unmaintained; no advisory exception is introduced.
