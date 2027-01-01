@@ -104,6 +104,21 @@
           "anchor": "fn preissue_request_correction_requires_observed_revision_and_explicit_retraction()"
         },
         {
+          "suite": "unit",
+          "file": "src/web/delivery.rs",
+          "anchor": "fn partial_delivery_rejects_missing_or_stale_observation()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/forms.rs",
+          "anchor": "fn partial_delivery_recovery_never_reuses_stale_consent_or_handover()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "delivery_revision=$partial_old_consent&$partial_delivery&consent=yes"
+        },
+        {
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "par courriel avec accord"
@@ -114,7 +129,7 @@
           "anchor": "old_requested_on='2024-08-06' AND new_requested_on IS NULL AND old_email_agreed AND new_email_agreed"
         }
       ],
-      "application_policy": "A reasoned correction of an erroneous pre-issue declaration preserves the old and new facts without canceling an actual request, implying consent, or generating, signing or sending a document."
+      "application_policy": "A reasoned correction of an erroneous pre-issue declaration preserves the old and new facts without canceling an actual request, implying consent, or generating, signing or sending a document. Partial-receipt handover requires an observed current declaration to prevent an obsolete form from silently restoring earlier consent."
     },
     {
       "id": "LEGAL-LEASE-001",

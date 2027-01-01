@@ -96,6 +96,11 @@ impl Draft {
     pub fn request(&self, kind: &str, id: impl Borrow<i64>, revision: &str) -> bool {
         self.matches(kind, id) && self.value("request_revision", "") == revision
     }
+    pub fn partial_delivery(&self, id: impl Borrow<i64>, revision: &str) -> bool {
+        !revision.is_empty()
+            && self.matches("partial_delivery", id)
+            && self.value("delivery_revision", "") == revision
+    }
     pub fn payment(&self, id: impl Borrow<i64>, version: &str) -> bool {
         !version.is_empty()
             && self.matches("payment", id)
@@ -492,6 +497,37 @@ mod tests {
         assert!(!draft.due_amendment(13_i64, "12:7:0:0", "terms"));
         let stale = draft.due_amendment(12_i64, "12:8:0:0", "terms");
         assert_eq!(draft.retained("rent", "100,00", stale), "100,00");
+    }
+
+    #[test]
+    fn partial_delivery_recovery_never_reuses_stale_consent_or_handover() {
+        let draft = Target::PartialDelivery(7).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("delivery_revision".into(), "7:12:8:false".into()),
+                ("consent".into(), "yes".into()),
+                ("channel".into(), "email".into()),
+                ("delivered_on".into(), "2026-12-31".into()),
+                ("signed".into(), "yes".into()),
+            ]),
+        );
+        let fresh = draft.partial_delivery(7_i64, "7:12:8:false");
+        assert!(fresh);
+        assert_eq!(draft.retained("channel", "", fresh), "email");
+        for (id, version) in [
+            (7, "7:12:9:false"),
+            (7, "7:12:8:true"),
+            (7, "7:12:-:false"),
+            (8, "7:12:8:false"),
+            (7, ""),
+        ] {
+            let stale = draft.partial_delivery(id, version);
+            assert!(!stale);
+            assert_eq!(draft.retained("consent", "no", stale), "no");
+            assert_eq!(draft.retained("channel", "", stale), "");
+            assert_eq!(draft.retained("delivered_on", "", stale), "");
+            assert_eq!(draft.retained("signed", "", stale), "");
+        }
     }
 
     #[test]

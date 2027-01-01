@@ -87,6 +87,7 @@ fn example_page() -> Page {
         final_receipt_issued: false,
         reconciliation_required: false,
         delivery_tracked: false,
+        delivery_revision: "7:12:-:false".into(),
         consent: false,
         delivered: String::new(),
         channel: String::new(),
@@ -218,6 +219,7 @@ fn due_detail_separates_payment_and_receipt_actions() {
     page.payments[0].receipt_issued = true;
     let with_receipt = page.render().unwrap();
     assert!(with_receipt.contains("href=\"/payment-receipts/7\""));
+    assert!(with_receipt.contains("name=\"delivery_revision\" value=\"7:12:-:false\""));
     assert!(!with_receipt.contains("action=\"/payment-receipts/7?version="));
     page.dues[0].paid = page.dues[0].expected;
     let settled = page.render().unwrap();

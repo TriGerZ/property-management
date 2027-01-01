@@ -943,6 +943,7 @@ struct Payment {
     final_receipt_issued: bool,
     reconciliation_required: bool,
     delivery_tracked: bool,
+    delivery_revision: String,
     consent: bool,
     delivered: String,
     channel: String,
@@ -1461,10 +1462,11 @@ async fn render_impl(
             return Err(AppError::Missing);
         }
         sqlx::query_as::<_, Payment>(
-            "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
+            concat!("SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,",
+             delivery::partial_delivery_revision_sql!(), " AS delivery_revision,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
              coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
-             LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE due_id=$1 ORDER BY received_on,ledger.payment_id",
+             LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE due_id=$1 ORDER BY received_on,ledger.payment_id"),
         )
         .bind(key)
         .fetch_all(&pool)
@@ -1474,11 +1476,12 @@ async fn render_impl(
     };
     let mut partial_receipts = if section == "documents" {
         sqlx::query_as::<_, Payment>(
-            "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
+            concat!("SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,",
+             delivery::partial_delivery_revision_sql!(), " AS delivery_revision,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
              coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
              LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE receipt_issued
-             AND ($1::bigint IS NULL OR property_id=$1) ORDER BY received_on DESC,ledger.payment_id DESC",
+             AND ($1::bigint IS NULL OR property_id=$1) ORDER BY received_on DESC,ledger.payment_id DESC"),
         )
         .bind(scope)
         .fetch_all(&pool)
@@ -1488,12 +1491,13 @@ async fn render_impl(
     };
     let mut partial_receipt_tasks = if section.is_empty() {
         sqlx::query_as::<_, Payment>(
-            "SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,
+            concat!("SELECT ledger.*,delivery.payment_id IS NOT NULL AS delivery_tracked,",
+             delivery::partial_delivery_revision_sql!(), " AS delivery_revision,
              coalesce(delivery.email_agreed,false) consent,coalesce(delivery.delivered_on::text,'') delivered,
              coalesce(delivery.channel,'') channel FROM payment_receipt_ledger ledger
              LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE NOT ledger.reconciliation_required AND NOT final_receipt_issued AND (
              (receipt_eligible AND NOT receipt_issued) OR
-             (receipt_issued AND delivery.payment_id IS NOT NULL AND delivery.delivered_on IS NULL)) ORDER BY received_on,ledger.payment_id",
+             (receipt_issued AND delivery.payment_id IS NOT NULL AND delivery.delivered_on IS NULL)) ORDER BY received_on,ledger.payment_id"),
         )
         .fetch_all(&pool)
         .await?

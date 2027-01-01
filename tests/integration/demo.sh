@@ -56,8 +56,9 @@ grep -q 'Remise non renseignée (historique)' "$tmp/receipts"
 # saving consent. The fixture has no recorded handover; reject a blank attempt.
 superseded=$(sql 'SELECT payment_id FROM payment_receipt_ledger WHERE receipt_issued AND final_receipt_issued')
 [[ "$superseded" =~ ^[0-9]+$ ]]
+superseded_revision=$(sql "SELECT concat(ledger.payment_id,':',ledger.due_id,':',coalesce(delivery.xmin::text,'-'),':',ledger.final_receipt_issued::text) FROM payment_receipt_ledger ledger LEFT JOIN payment_receipt_deliveries delivery USING(payment_id) WHERE ledger.payment_id=$superseded")
 [[ $(curl --noproxy '*' -sS --max-time 30 -o "$tmp/rejected" -w '%{http_code}' \
-  -H "Origin: $base" -d 'consent=yes&delivered_on=&channel=' "$base/payment-receipts/$superseded/delivery") == 400 ]]
+  -H "Origin: $base" -d "delivery_revision=$superseded_revision&consent=yes&delivered_on=&channel=" "$base/payment-receipts/$superseded/delivery") == 400 ]]
 grep -q 'remise réellement effectuée' "$tmp/rejected"
 [[ $(sql 'SELECT count(*) FROM payment_receipt_deliveries WHERE delivered_on IS NULL') == 1 ]]
 
