@@ -681,7 +681,7 @@ async function exercisePartialDateCorrection(browser) {
     await page.goto(new URL(`/properties/${property}/leases`, base).href);
     await page.getByRole("link", { name: "Modifier le bail" }).click();
     const wizard = page.locator("#wizard");
-    const next = wizard.getByRole("button", { name: "Continuer" });
+    const next = wizard.getByRole("button", { name: /^(Continuer|Vérifier)$/ });
     await next.click();
     await wizard.locator('[name="end_on"]').fill("2024-01-20");
     await next.click();
