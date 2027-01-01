@@ -606,20 +606,31 @@ impl Page {
             {
                 continue;
             }
-            let needs_identity = !tx.receipt_issued && self.identity_required(tx.due_id);
+            let manual = tx.needs_manual_receipt();
+            let needs_identity = !manual && !tx.receipt_issued && self.identity_required(tx.due_id);
             if needs_identity && !identity_tasks.insert(tx.due_id) {
                 continue;
             }
-            if city_missing && !tx.receipt_issued && !needs_identity {
+            if city_missing && !tx.receipt_issued && !needs_identity && !manual {
                 continue;
             }
-            let detail = format!(
-                "{} · {} € reçus le {}",
-                tx.tenant_name,
-                self.display_money(tx.amount_cents),
-                tx.received_on.format("%d/%m/%Y")
-            );
-            let (title, href, label) = if tx.needs_delivery() {
+            let detail = if manual {
+                format!("{} · remboursement dans l’historique", tx.tenant_name)
+            } else {
+                format!(
+                    "{} · {} € reçus le {}",
+                    tx.tenant_name,
+                    self.display_money(tx.amount_cents),
+                    tx.received_on.format("%d/%m/%Y")
+                )
+            };
+            let (title, href, label) = if manual {
+                (
+                    format!("Reçu à établir manuellement · {}", tx.label),
+                    format!("/rent/{}#payment-{}", tx.due_id, tx.payment_id),
+                    "Vérifier le versement",
+                )
+            } else if tx.needs_delivery() {
                 (
                     format!("Reçu à remettre · {}", tx.label),
                     format!("/rent/{}#payment-delivery-{}", tx.due_id, tx.payment_id),

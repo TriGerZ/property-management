@@ -36,11 +36,17 @@
       "requirement": "A partial credit has its own receipt documenting the actual amount received, not a full receipt.",
       "source": "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000028806698/",
       "status": "tested",
+      "application_policy": "New partial PDF issuance refuses any chronological prefix with an explicitly linked refund revision, even if the remaining credit is zero or the actual refund date is unknown. Explicit current association and date of that same refunded credit are also retained for legacy post-refund corrections or transfers. The existing partial receipt action stays visible for manual preparation and transmission from actual evidence; this is not an exemption from Article 21.",
       "evidence": [
         {
           "suite": "unit",
           "file": "src/receipt.rs",
           "anchor": "fn partial_receipt_is_not_a_full_rent_receipt()"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/tests.rs",
+          "anchor": "fn refunded_prefix_keeps_manual_receipt_action_and_preserves_archives()"
         },
         {
           "suite": "backend",
@@ -51,6 +57,11 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "external_reference=FIX-BACKDATED&amount=400"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "/payment-receipts/$refund_candidate?version=$refund_version"
         }
       ]
     },

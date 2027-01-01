@@ -83,6 +83,7 @@ fn example_page() -> Page {
         external_reference: "EXAMPLE-001".into(),
         amount_cents: 40_000,
         receipt_eligible: true,
+        receipt_refund_prefix: false,
         receipt_issued: false,
         final_receipt_issued: false,
         reconciliation_required: false,
@@ -205,6 +206,49 @@ fn dashboard_prioritizes_global_actions_and_period_filters() {
     assert_eq!(
         page.display_money(123_456_789),
         "1\u{202f}234\u{202f}567,89"
+    );
+}
+
+#[test]
+fn refunded_prefix_keeps_manual_receipt_action_and_preserves_archives() {
+    let mut page = example_page();
+    page.payments[0].receipt_refund_prefix = true;
+    page.partial_receipt_tasks = page.payments.clone();
+    page.profile.receipt_city.clear();
+    page.browse.identity_pending.insert(12);
+    let actions = page.action_items();
+    let manual = actions
+        .iter()
+        .find(|action| action.href == "/rent/12#payment-7")
+        .unwrap();
+    assert!(manual.title.starts_with("Reçu à établir manuellement"));
+    assert_eq!(manual.label, "Vérifier le versement");
+    assert!(!manual.detail.contains("€ reçus"));
+    assert!(!page.all_actions_resolved());
+    page.section = "due".into();
+    page.profile.receipt_city = "Example city".into();
+    let detail = page.render().unwrap();
+    assert!(detail.contains("Reçu à établir manuellement"));
+    assert!(detail.contains("Le décompte affiche les affectations actuelles"));
+    assert!(!detail.contains("action=\"/payment-receipts/7?version="));
+    page.payments[0].receipt_issued = true;
+    page.payments[0].delivery_tracked = true;
+    page.partial_receipt_tasks = page.payments.clone();
+    let archived = page.render().unwrap();
+    assert!(archived.contains("href=\"/payment-receipts/7\""));
+    assert!(!archived.contains("Reçu à établir manuellement"));
+    assert!(
+        page.action_items()
+            .iter()
+            .any(|action| action.href == "/rent/12#payment-delivery-7")
+    );
+    page.payments[0].final_receipt_issued = true;
+    page.partial_receipt_tasks = page.payments.clone();
+    assert!(
+        !page
+            .action_items()
+            .iter()
+            .any(|action| action.href.starts_with("/rent/12#payment-7"))
     );
 }
 
