@@ -95,7 +95,7 @@ struct Credit {
     external_reference: String,
     original_date: NaiveDate,
     original_amount: i64,
-    original_source: String,
+    original_source: Option<String>,
     original_ownership: Option<String>,
     original_owner_name: Option<String>,
     original_owner_address: Option<String>,
@@ -103,7 +103,7 @@ struct Credit {
     received_on: NaiveDate,
     amount_cents: i64,
     revision: i64,
-    bank_source: String,
+    bank_source: Option<String>,
     bank_ownership: Option<String>,
     bank_owner_name: Option<String>,
     bank_owner_address: Option<String>,
@@ -120,6 +120,10 @@ impl Credit {
         self.due_id.is_none() && self.amount_cents > 0
     }
 
+    fn source(&self) -> &str {
+        self.bank_source.as_deref().unwrap_or_default()
+    }
+
     fn ownership(&self) -> &str {
         self.bank_ownership.as_deref().unwrap_or_default()
     }
@@ -133,14 +137,26 @@ impl Credit {
     }
 
     fn owner_matches(&self, target: &Target) -> bool {
-        match self.bank_ownership.as_deref() {
-            None => true, // Explicit verification remains mandatory.
-            Some(ownership) => {
-                ownership == target.ownership
-                    && self.owner_name() == target.owner_name
-                    && self.owner_address() == target.owner_address
-            }
-        }
+        let owner = (
+            target.ownership.as_str(),
+            target.owner_name.as_str(),
+            target.owner_address.as_str(),
+        );
+        let declared_matches = self
+            .bank_ownership
+            .as_deref()
+            .is_none_or(|ownership| (ownership, self.owner_name(), self.owner_address()) == owner);
+        !self.source().is_empty() && declared_matches && self.verified_owner_matches(owner)
+    }
+
+    fn verified_owner_matches(&self, owner: (&str, &str, &str)) -> bool {
+        self.verified_ownership.as_deref().is_none_or(|ownership| {
+            (
+                ownership,
+                self.verified_owner_name.as_deref().unwrap_or_default(),
+                self.verified_owner_address.as_deref().unwrap_or_default(),
+            ) == owner
+        })
     }
 }
 
@@ -183,6 +199,7 @@ const TARGET_QUERY: &str = "SELECT d.id,d.xmin::text AS version,l.label,l.tenant
 struct Change {
     payment_id: i64,
     kind: String,
+    from_due: Option<i64>,
     due_id: Option<i64>,
     amount_cents: i64,
     received_on: NaiveDate,
@@ -259,10 +276,10 @@ pub(super) async fn page_with_draft(pool: PgPool, draft: Draft) -> Result<Html<S
         .fetch_all(&pool)
         .await?;
     let changes = sqlx::query_as(
-        "SELECT c.payment_id,c.kind,c.due_id,c.amount_cents,c.received_on,c.reason,
+        "SELECT c.payment_id,c.kind,c.from_due,c.due_id,c.amount_cents,c.received_on,c.reason,
             c.recorded_at::date AS changed_on,c.bank_source,c.bank_ownership,c.bank_owner_name,c.bank_owner_address,c.refund_on,c.refund_cents
          FROM payment_changes c JOIN payments p ON p.id=c.payment_id
-         WHERE p.due_id IS NULL ORDER BY c.id",
+         JOIN bank_credit_states b ON b.id=p.id ORDER BY c.id",
     )
     .fetch_all(&pool).await?;
     Ok(Html(
@@ -304,13 +321,17 @@ pub struct ActionForm {
 }
 
 async fn lock_credit(db: &mut PgConnection, id: i64, revision: i64) -> Result<Credit> {
-    sqlx::query("SELECT id FROM payments WHERE id=$1 AND due_id IS NULL FOR UPDATE")
+    sqlx::query("SELECT id FROM payments WHERE id=$1 FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut *db)
         .await?
         .ok_or(AppError::Missing)?;
     // Read the latest state in a new statement after waiting for the row lock.
-    let credit: Credit = sqlx::query_as(CREDIT_QUERY).bind(id).fetch_one(db).await?;
+    let credit: Credit = sqlx::query_as(CREDIT_QUERY)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(AppError::Missing)?;
     if !credit.pending() || credit.revision != revision {
         return Err(AppError::Invalid(
             "Ce crédit a déjà été modifié. Rechargez la page.",
@@ -335,6 +356,19 @@ pub async fn action(
 ) -> Result<Redirect> {
     let reason = required(&f.reason)?;
     let mut tx = pool.begin().await?;
+    // A match must lock the destination before the bank credit, matching
+    // allocation corrections and preventing a due/payment lock cycle.
+    let target_due = if f.kind == "allocate" {
+        let target = target_id(&f.target)?;
+        if lock_due(&mut tx, target).await? {
+            return Err(AppError::Invalid(
+                "Quittance déjà émise ; laissez le crédit non rapproché.",
+            ));
+        }
+        Some(target)
+    } else {
+        None
+    };
     let credit = lock_credit(&mut tx, id, f.revision).await?;
     let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
         .fetch_one(&mut *tx)
@@ -346,10 +380,10 @@ pub async fn action(
                     "Confirmez le compte encaissant et l’échéance avec votre relevé bancaire.",
                 ));
             }
-            let target = target_id(&f.target)?;
-            if lock_due(&mut tx, target).await? {
+            let target = target_due.ok_or(AppError::Invalid("Échéance invalide."))?;
+            if credit.source().is_empty() {
                 return Err(AppError::Invalid(
-                    "Quittance déjà émise ; laissez le crédit non rapproché.",
+                    "Renseignez d’abord la source bancaire réelle de ce versement.",
                 ));
             }
             let target: Target = sqlx::query_as(TARGET_QUERY)
@@ -381,6 +415,14 @@ pub async fn action(
                 .map_err(|_| AppError::Invalid("Date de réception invalide."))?;
             let amount = positive_credit(&f.amount, date, today)?;
             let evidence = f.evidence.validate()?;
+            if evidence
+                .owner
+                .is_some_and(|owner| !credit.verified_owner_matches(owner))
+            {
+                return Err(AppError::Invalid(
+                    "Le compte vérifié lors du rapprochement ne peut pas être remplacé par un autre bailleur.",
+                ));
+            }
             let old_owner = credit
                 .bank_ownership
                 .as_deref()
@@ -389,7 +431,7 @@ pub async fn action(
                 == (
                     credit.amount_cents,
                     credit.received_on,
-                    credit.bank_source.as_str(),
+                    credit.source(),
                     old_owner,
                 )
             {
@@ -430,7 +472,7 @@ mod tests {
             external_reference: format!("Credit-{id}"),
             original_date: day,
             original_amount: 1000,
-            original_source: "Fictitious account".into(),
+            original_source: Some("Fictitious account".into()),
             original_ownership: ownership.map(str::to_owned),
             original_owner_name: ownership.map(|_| "Owner".into()),
             original_owner_address: ownership.map(|_| "Address".into()),
@@ -438,7 +480,7 @@ mod tests {
             received_on: day,
             amount_cents: amount,
             revision: 0,
-            bank_source: "Fictitious account".into(),
+            bank_source: Some("Fictitious account".into()),
             bank_ownership: ownership.map(str::to_owned),
             bank_owner_name: ownership.map(|_| "Owner".into()),
             bank_owner_address: ownership.map(|_| "Address".into()),
@@ -494,6 +536,24 @@ mod tests {
     }
 
     #[test]
+    fn released_credit_retains_verified_owner_and_requires_actual_bank_source() {
+        let target = example_target(1, "personal", "Owner");
+        let mut released = example_credit(2, None, None, 1000);
+        released.original_source = None;
+        released.bank_source = None;
+        assert!(released.pending());
+        assert!(!released.owner_matches(&target));
+        released.bank_source = Some("Reviewed statement".into());
+        assert!(released.owner_matches(&target));
+        released.verified_ownership = Some("personal".into());
+        released.verified_owner_name = Some("Owner".into());
+        released.verified_owner_address = Some("Address".into());
+        assert!(released.owner_matches(&target));
+        assert!(!released.owner_matches(&example_target(3, "sci", "Other")));
+        assert!(!released.verified_owner_matches(("sci", "Other", "Address")));
+    }
+
+    #[test]
     fn unmatched_credit_page_distinguishes_cash_from_allocation_and_escapes_text() {
         let mut known = example_credit(1, Some("personal"), None, 1000);
         known.external_reference = "FICTIVE <reference>".into();
@@ -511,6 +571,7 @@ mod tests {
             changes: vec![Change {
                 payment_id: 2,
                 kind: "allocate".into(),
+                from_due: None,
                 due_id: Some(10),
                 amount_cents: 1000,
                 received_on: day,

@@ -566,6 +566,7 @@ post 303 "$change" "due_id=$dst&revision=$revision&kind=refund&amount=40&refund_
 get 200 "/rent/$dst"
 grep -Fq "Date réelle du remboursement : 02/01/2025" "$tmp/response"
 refunded_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$pid")
+post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=unmatch&reason=Would+detach+refund"
 post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=reverse&reason=Would+erase+refund"
 post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=correct&amount=0.01&received_on=2024-02-04&reason=Would+contradict+refund"
 post 400 "$change" "due_id=$dst&revision=$refunded_revision&kind=transfer&target=$src&reason=Would+move+refund"
@@ -769,6 +770,8 @@ protected_http_operations() {
   post 400 "/rent/$nov/amendment" "kind=terms&version=stale&reason=Protected&rent=1&charges=0&due_on=2024-11-05&charge_type=provisions"
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/rent/$nov/identity" 'ownership=personal&tenant_name=Example&tenant_address=Test&rental_address=Flat&owner_name=Owner&owner_address=Office'
+  grep -Fq 'Décompte initial protégé' "$tmp/response"
+  post 400 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=unmatch&reason=Invalid"
   grep -Fq 'Décompte initial protégé' "$tmp/response"
   post 400 "/payments/$nov_payment/corrections" "due_id=$nov&revision=0&kind=reverse&reason=Invalid"
   grep -Fq 'Décompte initial protégé' "$tmp/response"
@@ -1252,6 +1255,7 @@ fi
 post 400 "/receipts/$bank_matched_due?version=$bank_old_issue_version" ''
 [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$bank_matched_due") == 0 ]]
 post 303 "/receipts/$bank_matched_due" ''
+post 400 "/payments/$bank_id/corrections" "due_id=$bank_matched_due&revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$bank_id")&kind=unmatch&reason=Issued"
 request -fsS "$base/receipts/$bank_matched_due" -o "$tmp/bank-original.pdf"
 post 303 /bank-credits 'external_reference=BANK-POST-RECEIPT&amount=50&received_on=2024-01-08&bank_source=Fictional+statement'
 bank_after=$(sql "SELECT id FROM payments WHERE external_reference='BANK-POST-RECEIPT'")
@@ -1281,6 +1285,7 @@ post 400 "/rent/$bank_mar/amendment" "kind=identity&version=$bank_amend_version&
 post 303 /payments "due_id=$bank_apr&external_reference=BANK-PARTIAL&amount=10&received_on=2024-04-05"
 bank_partial=$(sql "SELECT id FROM payments WHERE external_reference='BANK-PARTIAL'")
 post 303 "/payment-receipts/$bank_partial" ''
+post 400 "/payments/$bank_partial/corrections" "due_id=$bank_apr&revision=0&kind=unmatch&reason=Issued+partial"
 post 303 /bank-credits 'external_reference=BANK-BACKDATED&amount=20&received_on=2024-04-01&bank_source=Fictional+statement'
 bank_back=$(sql "SELECT id FROM payments WHERE external_reference='BANK-BACKDATED'")
 post 400 "/bank-credits/$bank_back" "revision=0&kind=allocate&target=$(bank_target "$bank_apr")&confirm_owner=yes&reason=Protected+prefix"
@@ -1339,7 +1344,7 @@ post 303 /leases "$bank_archive_edit&retire_unpaid=true&exit_key=$bank_archive_k
 get 200 "/leases/$bank_archive_lease/financial-history"
 grep -Fq 'BANK-AUDIT' "$tmp/response"
 grep -Fq 'Virement initialement non rapproché' "$tmp/response"
-grep -Fq 'Rapprochement initial du virement' "$tmp/response"
+grep -Fq 'Rapprochement du virement' "$tmp/response"
 grep -Fq 'Annulation de saisie' "$tmp/response"
 [[ $(sql "SELECT count(*) FROM rent_ledger WHERE id=$bank_archive_due") == 0 ]]
 get 200 /bank-credits
@@ -1356,6 +1361,93 @@ race_second=$(cat "$tmp/bank-unmatched-race-status")
 expect_race_pair 303,409
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='BANK-CROSS-RACE'") == 1 ]]
 echo 'Unmatched bank credits preserve one original reference, explicit owner verification, concurrent match safety and archived histories.'
+
+# A real credit misallocated to rent must be releasable without a reversal,
+# including one originally entered on a due. Review source evidence separately.
+post 303 /properties 'id=0&label=Released+bank+fixture&address=Fictional+release+address&kind=Studio&rooms=1&surface=30&ownership=personal'
+release_prop=$(sql "SELECT id FROM properties WHERE label='Released bank fixture'")
+release_terms="property_id=$release_prop&tenant_name=Release+fixture&tenant_email=&kind=empty&charge_type=provisions&due_day=1&deposit=0&rent=100&charges=0&start_on=2024-01-01"
+post 303 /leases "id=0&$release_terms&end_on=2024-04-30&tracking_mode=start"
+release_lease=$(sql "SELECT id FROM leases WHERE property_id=$release_prop")
+for release_due in $(sql "SELECT id FROM rent_ledger WHERE property_id=$release_prop"); do
+  post 303 "/rent/$release_due/identity" 'ownership=personal&tenant_name=Release+fixture&tenant_address=Fictional+release+address&rental_address=Fictional+release+address&owner_name=Fictional+bank+owner&owner_address=Fictional+bank+address'
+done
+release_jan=$(sql "SELECT id FROM rent_ledger WHERE property_id=$release_prop AND period_start='2024-01-01'")
+release_feb=$(sql "SELECT id FROM rent_ledger WHERE property_id=$release_prop AND period_start='2024-02-01'")
+release_mar=$(sql "SELECT id FROM rent_ledger WHERE property_id=$release_prop AND period_start='2024-03-01'")
+release_apr=$(sql "SELECT id FROM rent_ledger WHERE property_id=$release_prop AND period_start='2024-04-01'")
+
+post 303 /payments "due_id=$release_apr&external_reference=RELEASE-DIRECT&amount=35&received_on=2024-02-02"
+released=$(sql "SELECT id FROM payments WHERE external_reference='RELEASE-DIRECT'")
+post 303 "/payments/$released/corrections" "due_id=$release_apr&revision=0&kind=correct&amount=40&received_on=2024-02-03&reason=Verified+amount"
+release_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$released")
+get 200 "/rent/$release_apr"
+grep -Fq 'Remettre le virement à rapprocher' "$tmp/response"
+post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=0&kind=unmatch&reason=Stale"
+post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&amount=5&reason=Invalid"
+post 303 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&reason=Wrong+period"
+post 400 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&reason=Replay"
+[[ $(sql "SELECT due_id=$release_apr AND amount_cents=3500 AND received_on='2024-02-02' FROM payments WHERE id=$released") == t ]]
+[[ $(sql "SELECT due_id IS NULL AND amount_cents=4000 AND received_on='2024-02-03' AND original_source IS NULL AND bank_source IS NULL AND verified_ownership IS NULL FROM bank_credit_states WHERE id=$released") == t ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$release_apr") == 0 ]]
+[[ $(sql "SELECT count(*) FROM allocated_payments WHERE id=$released") == 0 ]]
+get 200 "/rent/$release_apr"
+grep -Fq 'Remis à rapprocher' "$tmp/response"
+grep -Fq 'conservés comme crédit non affecté' "$tmp/response"
+get 200 /bank-credits
+grep -Fq 'Source bancaire non renseignée' "$tmp/response"
+grep -Fq 'Renseigner la source bancaire' "$tmp/response"
+get 200 '/?month=2023-01'
+grep -Fq 'Virements à rapprocher' "$tmp/response"
+release_revision=$(sql "SELECT revision FROM bank_credit_states WHERE id=$released")
+post 400 "/bank-credits/$released" "revision=$release_revision&kind=allocate&target=$(bank_target "$release_jan")&confirm_owner=yes&reason=Missing+source"
+post 303 "/bank-credits/$released" "revision=$release_revision&kind=correct&amount=40&received_on=2024-02-03&bank_source=Verified+statement&bank_ownership=personal&bank_owner_name=Fictional+bank+owner&bank_owner_address=Fictional+bank+address&reason=Verified+bank+source"
+release_revision=$(sql "SELECT revision FROM bank_credit_states WHERE id=$released")
+post 400 "/bank-credits/$released" "revision=$release_revision&kind=allocate&target=$(bank_target "$bank_sci")&confirm_owner=yes&reason=Incompatible"
+post 303 "/bank-credits/$released" "revision=$release_revision&kind=allocate&target=$(bank_target "$release_jan")&confirm_owner=yes&reason=Corrected+period"
+[[ $(sql "SELECT count(*) FROM payments WHERE external_reference='RELEASE-DIRECT'") == 1 ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$release_jan") == 4000 ]]
+release_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$released")
+post 303 "/payments/$released/corrections" "due_id=$release_jan&revision=$release_revision&kind=unmatch&reason=Recheck+period"
+[[ $(sql "SELECT due_id IS NULL AND verified_ownership='personal' AND original_source IS NULL AND amount_cents=4000 FROM bank_credit_states WHERE id=$released") == t ]]
+# Retire the now-unpaid original April due, preserving its full credit history.
+post 200 /leases "id=$release_lease&$release_terms&end_on=2024-03-31"
+release_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+[[ -n "$release_key" ]]
+post 303 /leases "id=$release_lease&$release_terms&end_on=2024-03-31&retire_unpaid=true&exit_key=$release_key"
+get 200 "/leases/$release_lease/financial-history"
+grep -Fq 'RELEASE-DIRECT' "$tmp/response"
+grep -Fq 'Remis à rapprocher' "$tmp/response"
+[[ $(sql "SELECT count(*) FROM rent_ledger WHERE id=$release_apr") == 0 ]]
+post 404 "/payments/$released/corrections" "due_id=$release_apr&revision=$release_revision&kind=unmatch&reason=Retired"
+
+# A standalone credit can match, release and match again repeatedly. Its
+# independently verified receiving owner cannot be overwritten by later edits.
+post 303 /bank-credits 'external_reference=RELEASE-STANDALONE&amount=60&received_on=2024-02-01&bank_source=Verified+statement'
+standalone=$(sql "SELECT id FROM payments WHERE external_reference='RELEASE-STANDALONE'")
+post 303 "/bank-credits/$standalone" "revision=0&kind=allocate&target=$(bank_target "$release_feb")&confirm_owner=yes&reason=Verified"
+standalone_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$standalone")
+release_form="due_id=$release_feb&revision=$standalone_revision&kind=unmatch&reason=Wrong+period"
+race "SELECT id FROM rent_dues WHERE id=$release_feb FOR UPDATE" "/payments/$standalone/corrections" "$release_form" "/payments/$standalone/corrections" "$release_form"
+expect_race_pair 303,400
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$standalone AND kind='unmatch'") == 1 ]]
+standalone_revision=$(sql "SELECT revision FROM bank_credit_states WHERE id=$standalone")
+post 400 "/bank-credits/$standalone" "revision=$standalone_revision&kind=correct&amount=60&received_on=2024-02-01&bank_source=Verified+statement&bank_ownership=sci&bank_owner_name=SCI+Fictive&bank_owner_address=SCI+address&reason=Different+owner"
+post 400 "/bank-credits/$standalone" "revision=$standalone_revision&kind=allocate&target=$(bank_target "$bank_sci")&confirm_owner=yes&reason=Different+owner"
+post 303 "/bank-credits/$standalone" "revision=$standalone_revision&kind=allocate&target=$(bank_target "$release_mar")&confirm_owner=yes&reason=Corrected"
+standalone_revision=$(sql "SELECT revision FROM allocated_payments WHERE id=$standalone")
+post 303 "/payments/$standalone/corrections" "due_id=$release_mar&revision=$standalone_revision&kind=unmatch&reason=Recheck"
+standalone_revision=$(sql "SELECT revision FROM bank_credit_states WHERE id=$standalone")
+post 303 "/bank-credits/$standalone" "revision=$standalone_revision&kind=allocate&target=$(bank_target "$release_feb")&confirm_owner=yes&reason=Verified+again"
+[[ $(sql "SELECT count(*) FROM bank_credit_states WHERE id=$standalone AND due_id=$release_feb AND amount_cents=6000 AND received_on='2024-02-01' AND verified_ownership='personal' AND verified_owner_name='Fictional bank owner' AND original_ownership IS NULL") == 1 ]]
+[[ $(sql "SELECT count(*) FROM payments WHERE external_reference='RELEASE-STANDALONE'") == 1 ]]
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id=$standalone AND kind='allocate'") == 3 ]]
+[[ $(sql "SELECT count(*) FROM payment_changes WHERE payment_id IN ($released,$standalone) AND kind IN ('reverse','refund')") == 0 ]]
+[[ $(sql "SELECT sum(paid) FROM rent_ledger WHERE property_id=$release_prop") == 6000 ]]
+post 409 /bank-credits 'external_reference=RELEASE-DIRECT&amount=40&received_on=2024-02-03&bank_source=Verified+statement'
+get 200 /bank-credits
+grep -Fq 'RELEASE-STANDALONE' "$tmp/response"
+echo 'Release and repeated match preserve real cash, owner evidence, protected periods and the original reference.'
 
 # A mistaken declaration can be corrected without rewriting its evidence.
 document_revision() {

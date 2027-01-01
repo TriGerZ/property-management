@@ -19,12 +19,13 @@ pub struct Identity {
 
 #[derive(FromRow)]
 pub(super) struct Change {
+    pub(super) payment_id: i64,
     pub(super) external_reference: String,
     pub(super) previous_amount: i64,
     pub(super) kind: String,
     pub(super) reason: String,
     pub(super) from_due: Option<i64>,
-    pub(super) due_id: i64,
+    pub(super) due_id: Option<i64>,
     pub(super) amount_cents: i64,
     pub(super) received_on: NaiveDate,
     pub(super) changed_on: NaiveDate,
@@ -195,6 +196,11 @@ impl Correction {
         match self.kind.as_str() {
             "reverse" => Ok((0, date)),
             "transfer" => Ok((old, date)),
+            "unmatch"
+                if self.target.is_none() && self.amount.is_none() && self.received_on.is_none() =>
+            {
+                Ok((old, date))
+            }
             "correct" => {
                 let amount = input()?;
                 let received = self
@@ -254,6 +260,13 @@ pub async fn correct_payment(
             return Err(AppError::Invalid("Quittance déjà émise."));
         }
     }
+    // Allocation and release also share the original credit lock with the
+    // bank-credit page. Always acquire due locks before the payment lock.
+    sqlx::query("SELECT id FROM payments WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::Missing)?;
     let (old, date, today, surplus): (i64, NaiveDate, NaiveDate, i64) = sqlx::query_as(
         "SELECT amount_cents,received_on,current_date,l.paid-l.expected
          FROM allocated_payments p JOIN rent_ledger l ON l.id=p.due_id
@@ -296,11 +309,16 @@ pub async fn correct_payment(
     let (amount, received) = f.allocation(old, date, today, surplus)?;
     let refund_cents = (f.kind == "refund").then_some(old - amount);
     protect_history(&mut tx, target, received, id).await?;
+    let allocation = (f.kind != "unmatch").then_some(target);
     sqlx::query("INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason,refund_on,refund_cents)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(source).bind(target).bind(amount).bind(received)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(source).bind(allocation).bind(amount).bind(received)
         .bind(f.kind).bind(reason).bind(f.refund_on).bind(refund_cents).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Redirect::to(&format!("/rent/{target}")))
+    if allocation.is_none() {
+        Ok(Redirect::to(&format!("/bank-credits#credit-{id}")))
+    } else {
+        Ok(Redirect::to(&format!("/rent/{target}")))
+    }
 }
 
 #[cfg(test)]
@@ -347,6 +365,11 @@ mod tests {
         f.amount = Some("0".into());
         assert!(f.allocation(100, day, today, 0).is_err());
         f.kind = "transfer".into();
+        assert_eq!(f.allocation(200, day, today, 0).unwrap(), (200, day));
+        f.kind = "unmatch".into();
+        assert!(f.allocation(200, day, today, 0).is_err());
+        f.amount = None;
+        f.received_on = None;
         assert_eq!(f.allocation(200, day, today, 0).unwrap(), (200, day));
         f.kind = "reverse".into();
         assert_eq!(f.allocation(200, day, today, 0).unwrap(), (0, day));
