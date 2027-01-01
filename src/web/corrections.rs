@@ -19,12 +19,13 @@ pub struct Identity {
 
 #[derive(FromRow)]
 pub(super) struct Change {
+    pub(super) payment_id: i64,
     pub(super) external_reference: String,
     pub(super) previous_amount: i64,
     pub(super) kind: String,
     pub(super) reason: String,
     pub(super) from_due: Option<i64>,
-    pub(super) due_id: i64,
+    pub(super) due_id: Option<i64>,
     pub(super) amount_cents: i64,
     pub(super) received_on: NaiveDate,
     pub(super) changed_on: NaiveDate,
@@ -35,11 +36,26 @@ pub(super) struct Change {
 #[derive(FromRow)]
 pub(super) struct Target {
     pub(super) id: i64,
+    version: String,
     pub(super) label: String,
     pub(super) tenant_name: String,
     pub(super) period_start: NaiveDate,
     pub(super) period_end: NaiveDate,
     pub(super) balance: i64,
+}
+
+impl Target {
+    pub(super) fn reference(&self) -> String {
+        format!("{}:{}", self.version, self.balance)
+    }
+}
+
+fn target_id(reference: &str) -> Option<i64> {
+    reference
+        .split(':')
+        .next()
+        .and_then(|id| id.parse().ok())
+        .filter(|id| *id > 0)
 }
 
 #[derive(Default)]
@@ -58,11 +74,15 @@ impl Review {
 }
 
 // The same owner restriction applies to the picker and to direct submissions.
-const TARGETS: &str = "SELECT l.id,l.label,l.tenant_name,l.period_start,l.period_end,l.expected-l.paid AS balance
-    FROM rent_dues s JOIN rent_dues t ON s.ownership=t.ownership AND s.owner_name=t.owner_name
-    AND s.owner_address=t.owner_address JOIN rent_ledger l ON l.id=t.id
-    WHERE s.id=$1 AND s.id<>t.id AND NOT s.reconciliation_required AND NOT t.reconciliation_required AND s.identity_confirmed AND t.identity_confirmed AND NOT l.issued
-    AND ($2::bigint IS NULL OR t.id=$2) ORDER BY l.period_start DESC,l.id";
+const TARGETS: &str = concat!(
+    "SELECT l.id,",
+    super::due_amendments::due_version_sql!(),
+    " AS version,l.label,l.tenant_name,l.period_start,l.period_end,l.expected-l.paid AS balance
+    FROM rent_dues s JOIN rent_dues d ON s.ownership=d.ownership AND s.owner_name=d.owner_name
+    AND s.owner_address=d.owner_address JOIN rent_ledger l ON l.id=d.id
+    WHERE s.id=$1 AND s.id<>d.id AND NOT s.reconciliation_required AND NOT d.reconciliation_required AND s.identity_confirmed AND d.identity_confirmed AND NOT l.issued
+    AND ($2::bigint IS NULL OR d.id=$2) ORDER BY l.period_start DESC,l.id"
+);
 
 pub(super) async fn review(pool: &PgPool, id: Option<i64>) -> Result<Review> {
     let Some(id) = id else {
@@ -172,7 +192,9 @@ pub struct Correction {
     revision: i64,
     kind: String,
     reason: String,
-    target: Option<i64>,
+    target: Option<String>,
+    #[serde(default)]
+    source_version: String,
     amount: Option<String>,
     received_on: Option<NaiveDate>,
     refund_on: Option<NaiveDate>,
@@ -195,6 +217,11 @@ impl Correction {
         match self.kind.as_str() {
             "reverse" => Ok((0, date)),
             "transfer" => Ok((old, date)),
+            "unmatch"
+                if self.target.is_none() && self.amount.is_none() && self.received_on.is_none() =>
+            {
+                Ok((old, date))
+            }
             "correct" => {
                 let amount = input()?;
                 let received = self
@@ -239,6 +266,8 @@ pub async fn correct_payment(
     let source = f.due_id;
     let target = if f.kind == "transfer" {
         f.target
+            .as_deref()
+            .and_then(target_id)
             .filter(|t| *t != source)
             .ok_or(AppError::Invalid("Choisissez une autre échéance."))?
     } else {
@@ -254,6 +283,13 @@ pub async fn correct_payment(
             return Err(AppError::Invalid("Quittance déjà émise."));
         }
     }
+    // Allocation and release also share the original credit lock with the
+    // bank-credit page. Always acquire due locks before the payment lock.
+    sqlx::query("SELECT id FROM payments WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::Missing)?;
     let (old, date, today, surplus): (i64, NaiveDate, NaiveDate, i64) = sqlx::query_as(
         "SELECT amount_cents,received_on,current_date,l.paid-l.expected
          FROM allocated_payments p JOIN rent_ledger l ON l.id=p.due_id
@@ -268,17 +304,23 @@ pub async fn correct_payment(
         "Versement déjà modifié. Actualisez la page.",
     ))?;
     protect_history(&mut tx, source, date, id).await?;
-    if target != source
-        && sqlx::query(TARGETS)
+    if matches!(f.kind.as_str(), "transfer" | "unmatch") {
+        super::due_amendments::verify_payment_version(&mut tx, source, &f.source_version).await?;
+    }
+    if target != source {
+        let current: Target = sqlx::query_as(TARGETS)
             .bind(source)
             .bind(target)
             .fetch_optional(&mut *tx)
             .await?
-            .is_none()
-    {
-        return Err(AppError::Invalid(
-            "Vérifiez le bailleur et l’échéance de destination.",
-        ));
+            .ok_or(AppError::Invalid(
+                "Vérifiez le bailleur et l’échéance de destination.",
+            ))?;
+        if f.target.as_deref() != Some(current.reference().as_str()) {
+            return Err(AppError::Invalid(
+                "L’échéance de destination a changé. Vérifiez ses coordonnées et son nouveau solde avant de la sélectionner à nouveau.",
+            ));
+        }
     }
     if f.kind != "refund" {
         let has_refund: bool = sqlx::query_scalar(
@@ -296,16 +338,39 @@ pub async fn correct_payment(
     let (amount, received) = f.allocation(old, date, today, surplus)?;
     let refund_cents = (f.kind == "refund").then_some(old - amount);
     protect_history(&mut tx, target, received, id).await?;
+    let allocation = (f.kind != "unmatch").then_some(target);
     sqlx::query("INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason,refund_on,refund_cents)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(source).bind(target).bind(amount).bind(received)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(source).bind(allocation).bind(amount).bind(received)
         .bind(f.kind).bind(reason).bind(f.refund_on).bind(refund_cents).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Redirect::to(&format!("/rent/{target}")))
+    if allocation.is_none() {
+        Ok(Redirect::to(&format!("/bank-credits#credit-{id}")))
+    } else {
+        Ok(Redirect::to(&format!("/rent/{target}")))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transfer_targets_include_the_due_version_and_balance() {
+        let day = NaiveDate::from_ymd_opt(2024, 4, 9).unwrap();
+        let target = Target {
+            id: 20,
+            version: "20:8:5:3".into(),
+            label: "Fictitious property".into(),
+            tenant_name: "Fictitious tenant".into(),
+            period_start: day,
+            period_end: day,
+            balance: -100,
+        };
+        assert_eq!(target.reference(), "20:8:5:3:-100");
+        assert_eq!(target_id(&target.reference()), Some(20));
+        assert_eq!(target_id("invalid"), None);
+        assert_eq!(target_id("0:8:5:3:100"), None);
+    }
 
     #[test]
     fn corrections_preserve_bank_dates_and_bound_refunds_to_the_actual_excess() {
@@ -318,6 +383,7 @@ mod tests {
             refund_on: Some(today),
             due_id: 1,
             target: None,
+            source_version: String::new(),
             revision: 0,
             reason: "Test".into(),
         };
@@ -347,6 +413,11 @@ mod tests {
         f.amount = Some("0".into());
         assert!(f.allocation(100, day, today, 0).is_err());
         f.kind = "transfer".into();
+        assert_eq!(f.allocation(200, day, today, 0).unwrap(), (200, day));
+        f.kind = "unmatch".into();
+        assert!(f.allocation(200, day, today, 0).is_err());
+        f.amount = None;
+        f.received_on = None;
         assert_eq!(f.allocation(200, day, today, 0).unwrap(), (200, day));
         f.kind = "reverse".into();
         assert_eq!(f.allocation(200, day, today, 0).unwrap(), (0, day));

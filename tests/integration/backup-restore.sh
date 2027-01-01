@@ -76,6 +76,8 @@ file_hash() {
 [[ "$(file_hash "$tmp/original-receipt.pdf")" == "$(db_sql "$source_db" "$source_user" -c "SELECT encode(sha256(pdf),'hex') FROM receipts WHERE due_id=$due_id")" ]]
 [[ "$(file_hash "$tmp/original-payment-receipt.pdf")" == "$(db_sql "$source_db" "$source_user" -c "SELECT encode(sha256(pdf),'hex') FROM payment_receipts WHERE payment_id=$payment_id")" ]]
 [[ "$(db_sql "$source_db" "$source_user" -c "SELECT count(*) FROM bank_credit_states WHERE external_reference='BANK-POST-RECEIPT' AND due_id IS NULL AND amount_cents=5000")" == 1 ]]
+[[ "$(db_sql "$source_db" "$source_user" -c "SELECT count(*) FROM bank_credit_states WHERE external_reference='RELEASE-DIRECT' AND due_id IS NULL AND amount_cents=4000 AND original_source IS NULL AND verified_ownership='personal'")" == 1 ]]
+[[ "$(db_sql "$source_db" "$source_user" -c "SELECT count(*) FROM bank_credit_states WHERE external_reference='RELEASE-STANDALONE' AND due_id IS NOT NULL AND amount_cents=6000 AND verified_ownership='personal'")" == 1 ]]
 db_sql "$source_db" "$source_user" -c "SELECT id,external_reference,original_date,original_amount,due_id,received_on,amount_cents,revision FROM bank_credit_states ORDER BY id" > "$tmp/original-bank-state"
 fingerprint "$source_db" "$source_user" > "$tmp/original.fingerprint"
 grep -Eq '^lease_term_history\|[1-9][0-9]*\|' "$tmp/original.fingerprint"

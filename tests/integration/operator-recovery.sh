@@ -110,7 +110,7 @@ discard_fixture
 # True early releases differed in schema as well as owner rights. Also test
 # the latest pre-document schema as an exact prefix. Populate the migration
 # files and SQLx SHA-384 ledger, then run the packaged app to migrate the restore.
-for version in 1 2 3 15 16; do
+for version in 1 2 3 15 16 17; do
   legacy_project="pm-test-legacy-$(openssl rand -hex 12)"
   start_legacy "$3"
   legacy_sql <<'SQL'
@@ -164,6 +164,16 @@ SQL
       15)
         legacy_sql -c "INSERT INTO payments(external_reference,received_on,amount_cents,bank_source) VALUES('PREFIX15-BANK','2024-01-05',1200,'Fictional statement')"
         ;;
+      17)
+        legacy_sql <<'SQL'
+INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason,bank_ownership,bank_owner_name,bank_owner_address)
+SELECT id,NULL,2,amount_cents,received_on,'allocate','Fictional match','personal','Fictional owner','Fictional address'
+FROM payments WHERE external_reference='PREFIX15-BANK';
+INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason)
+SELECT id,2,NULL,amount_cents,received_on,'unmatch','Fictional release'
+FROM payments WHERE external_reference='PREFIX15-BANK';
+SQL
+        ;;
       16)
         legacy_sql <<'SQL'
 INSERT INTO properties(label,address,landlord_name,ownership)
@@ -209,7 +219,7 @@ SQL
     grep -q '^document_rectification_pdfs|0|' "$sandbox/early-before"
     grep -q '^receipt_requests|1|' "$sandbox/early-before"
   fi
-  if grep -Eq '^receipt_request_changes\|' "$sandbox/early-before"; then echo 'Inventoried request changes before migration 17.' >&2; exit 1; fi
+  if grep -Eq '^receipt_request_changes\|' "$sandbox/early-before"; then echo 'Inventoried request changes before migration 18.' >&2; exit 1; fi
 
   archive=$("${op[@]}" save "$legacy_project" --legacy)
   recovered=$("${op[@]}" restore "$archive")
@@ -252,6 +262,10 @@ SQL
   if (( version == 16 )); then
     prefix16=$(docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "SELECT requested_on||'|'||consent FROM receipt_request_state WHERE due_id=2 AND issued_on IS NULL AND delivery_tracked")
     [[ "$prefix16" == '2024-02-05|true' ]]
+  fi
+  if (( version >= 17 )); then
+    prefix17=$(docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "SELECT amount_cents||'|'||last_kind||'|'||verified_owner_name FROM bank_credit_states WHERE external_reference='PREFIX15-BANK' AND due_id IS NULL")
+    [[ "$prefix17" == '1200|unmatch|Fictional owner' ]]
   fi
   if (( version >= 15 )); then
     prefix15=$(docker exec -i "$target" sh /opt/pm/as-owner.sh psql -XqAtw -v ON_ERROR_STOP=1 -c "SELECT amount_cents FROM bank_credit_states WHERE external_reference='PREFIX15-BANK' AND due_id IS NULL")
