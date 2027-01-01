@@ -30,6 +30,7 @@ pub(super) struct Review {
     pub key: String,
     pub blocked: bool,
     pub can_record_departure: bool,
+    pub manual_rebuild: bool,
     pub replacement: Option<Replacement>,
 }
 
@@ -75,52 +76,47 @@ pub(super) fn actual_date(
 }
 
 impl Review {
-    fn new(
-        periods: Vec<Period>,
-        start: NaiveDate,
-        end: Option<NaiveDate>,
-        version: &str,
-    ) -> Result<Self, LeaseSaveError> {
+    fn new(periods: Vec<Period>, start: NaiveDate, end: Option<NaiveDate>, version: &str) -> Self {
         let blocked = periods.iter().any(Period::protected);
         let mut key = format!(
             "{version}-{start}-{}",
             end.map_or(String::new(), |v| v.to_string())
         );
         let mut replacement = None;
+        let mut manual_rebuild = false;
         for d in &periods {
             key.push_str(&format!(
                 "-{}-{}-{}-{}-{}",
                 d.id, d.version, d.paid, d.archived, d.requested
             ));
+            // Only retained days need a replacement. A start-day correction
+            // is not a departure prorata, and a partial/legacy period has no
+            // trustworthy monthly denominator. Leave these gaps for review.
+            if d.period_end < start || end.is_some_and(|last| d.period_start > last) {
+                continue;
+            }
+            if d.period_start < start {
+                manual_rebuild = true;
+                continue;
+            }
             if let Some(last) = end
-                && d.period_start <= last
                 && last < d.period_end
             {
                 if d.period_start.day() != 1
                     || d.period_end.succ_opt().map(|v| v.day()) != Some(1)
                     || d.period_start.with_day(1) != d.period_end.with_day(1)
-                    || d.period_start < start
                     || replacement.is_some()
                 {
-                    if blocked {
-                        // An irregular protected period still needs its document links.
-                        continue;
-                    }
-                    return Err(invalid(
-                        "Cette période n’est pas un mois civil complet. Vérifiez le décompte et régularisez-la séparément avant de modifier les dates.",
-                    ));
+                    manual_rebuild = true;
+                    continue;
                 }
                 let days = last.day();
                 let month_days = d.period_end.day();
                 let rent = prorate(d.rent_cents, days, month_days);
                 let charges = prorate(d.charges_cents, days, month_days);
                 if check_due(rent, charges).is_err() {
-                    if blocked {
-                        // An unrepresentable estimate must not block recording
-                        // the factual departure. No automatic claim is made.
-                        continue;
-                    }
-                    return Err(invalid("Montant du prorata à vérifier."));
+                    manual_rebuild = true;
+                    continue;
                 }
                 replacement = Some(Replacement {
                     original: d.clone(),
@@ -132,24 +128,38 @@ impl Review {
                 });
             }
         }
-        Ok(Self {
+        // Keep the entire date correction manual if any retained period
+        // cannot be safely prorated, rather than partially inventing a new
+        // balance for one boundary of a multi-period change.
+        if manual_rebuild {
+            replacement = None;
+        }
+        Self {
             periods,
             key,
             blocked,
             can_record_departure: false,
+            manual_rebuild,
             replacement,
-        })
+        }
     }
 
     fn confirmed(&self, f: &LeaseForm) -> bool {
         !self.blocked
             && f.retire_unpaid == Some(true)
             && f.exit_key.as_ref() == Some(&self.key)
-            && self.replacement.as_ref().is_none_or(|r| {
-                f.final_rent == Some(r.rent)
-                    && f.final_charges == Some(r.charges)
-                    && f.final_deadline.is_some()
-            })
+            && match &self.replacement {
+                Some(r) => {
+                    f.final_rent == Some(r.rent)
+                        && f.final_charges == Some(r.charges)
+                        && f.final_deadline.is_some()
+                }
+                None => {
+                    f.final_rent.is_none()
+                        && f.final_charges.is_none()
+                        && f.final_deadline.is_none()
+                }
+            }
     }
 }
 
@@ -195,7 +205,11 @@ pub(super) async fn adjust(
         return Ok(());
     }
     let periods = sqlx::query_as(
-        "SELECT d.*,d.xmin::text version,l.paid,l.issued OR EXISTS(
+        "SELECT d.*,concat(d.xmin::text,':',
+             coalesce((SELECT max(id) FROM payments WHERE due_id=d.id),0),':',
+             coalesce((SELECT max(id) FROM payment_changes WHERE from_due=d.id OR due_id=d.id),0),':',
+             coalesce((SELECT xmin::text FROM receipt_requests WHERE due_id=d.id),'')) version,
+         l.paid,l.issued OR EXISTS(
              SELECT FROM payment_receipt_ledger WHERE due_id=d.id AND receipt_issued
          ) AS archived,
          EXISTS(SELECT FROM receipt_requests rr WHERE rr.due_id=d.id AND rr.requested_on IS NOT NULL) AS requested
@@ -205,7 +219,26 @@ pub(super) async fn adjust(
     .bind(&ids)
     .fetch_all(&mut *db)
     .await?;
-    let mut review = Review::new(periods, start, end, &version)?;
+    let mut review = Review::new(periods, start, end, &version);
+    if let Some(r) = &review.replacement {
+        // Legacy snapshots can have overlapping dates. Do not generate a
+        // prorated claim over a surviving due; let pending_periods subtract
+        // all still-active intervals before requesting explicit amounts.
+        let overlap: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM rent_dues WHERE lease_id=$1 AND cancelled_at IS NULL
+             AND NOT(id=ANY($2)) AND period_start<=$3 AND period_end>=$4)",
+        )
+        .bind(f.id)
+        .bind(&ids)
+        .bind(r.end)
+        .bind(r.original.period_start)
+        .fetch_one(&mut *db)
+        .await?;
+        if overlap {
+            review.manual_rebuild = true;
+            review.replacement = None;
+        }
+    }
     review.can_record_departure = review.blocked
         && start == previous_start
         && end.is_some_and(|last| previous_end.is_none_or(|old| last < old));
@@ -295,8 +328,7 @@ mod tests {
                 d.period_start,
                 d.period_start.with_day(days),
                 "1",
-            )
-            .unwrap();
+            );
             let r = plan.replacement.unwrap();
             assert_eq!((r.days, r.month_days), (days, last));
             assert_eq!((r.rent, r.charges), (rent, charges));
@@ -310,7 +342,7 @@ mod tests {
     fn only_a_current_explicit_review_can_replace_an_unpaid_month() {
         let d = month(2026, 12, 31);
         let end = d.period_start.with_day(15);
-        let plan = Review::new(vec![d.clone()], d.period_start, end, "3").unwrap();
+        let plan = Review::new(vec![d.clone()], d.period_start, end, "3");
         let mut f = LeaseForm {
             exit_key: Some(plan.key.clone()),
             final_rent: Some(45000),
@@ -321,13 +353,9 @@ mod tests {
         assert!(!plan.confirmed(&f));
         f.retire_unpaid = Some(true);
         assert!(plan.confirmed(&f));
-        assert!(
-            !Review::new(vec![d.clone()], d.period_start, end, "4")
-                .unwrap()
-                .confirmed(&f)
-        );
+        assert!(!Review::new(vec![d.clone()], d.period_start, end, "4").confirmed(&f));
         let future = month(2027, 1, 31);
-        let plan2 = Review::new(vec![d.clone(), future], d.period_start, end, "3").unwrap();
+        let plan2 = Review::new(vec![d.clone(), future], d.period_start, end, "3");
         assert!(!plan2.confirmed(&f));
         f.final_charges = Some(0);
         assert!(!plan.confirmed(&f));
@@ -340,7 +368,7 @@ mod tests {
                 archived,
                 ..d.clone()
             };
-            let blocked = Review::new(vec![protected], d.period_start, end, "3").unwrap();
+            let blocked = Review::new(vec![protected], d.period_start, end, "3");
             assert!(blocked.blocked);
             assert_eq!(blocked.replacement.as_ref().unwrap().rent, 45000);
             assert!(!blocked.confirmed(&f));
@@ -352,15 +380,15 @@ mod tests {
         let mut d = month(2026, 12, 31);
         let last = d.period_start.with_day(15);
         d.paid = 100;
-        let first = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
+        let first = Review::new(vec![d.clone()], d.period_start, last, "1");
         d.paid = 200;
-        let second = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
+        let second = Review::new(vec![d.clone()], d.period_start, last, "1");
         d.archived = true;
-        let third = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
+        let third = Review::new(vec![d.clone()], d.period_start, last, "1");
         assert_ne!(first.key, second.key);
         assert_ne!(second.key, third.key);
         d.version = "2".into();
-        let corrected = Review::new(vec![d.clone()], d.period_start, last, "1").unwrap();
+        let corrected = Review::new(vec![d.clone()], d.period_start, last, "1");
         assert_ne!(third.key, corrected.key);
     }
 
@@ -369,13 +397,63 @@ mod tests {
         let mut d = month(2026, 12, 31);
         let start = d.period_start;
         d.period_start = start.with_day(2).unwrap();
-        assert!(Review::new(vec![d.clone()], start, start.with_day(15), "1").is_err());
+        let plan = Review::new(vec![d.clone()], start, start.with_day(15), "1");
+        assert!(plan.manual_rebuild);
+        assert!(plan.replacement.is_none());
         d.period_start = start;
         d.rent_cents = 1;
         d.charges_cents = 0;
-        assert!(Review::new(vec![d.clone()], start, Some(start), "1").is_err());
-        let plan = Review::new(vec![d], start.pred_opt().unwrap(), start.pred_opt(), "1").unwrap();
+        let plan = Review::new(vec![d.clone()], start, Some(start), "1");
+        assert!(plan.manual_rebuild);
         assert!(plan.replacement.is_none());
+        let plan = Review::new(vec![d], start.pred_opt().unwrap(), start.pred_opt(), "1");
+        assert!(!plan.manual_rebuild);
+        assert!(plan.replacement.is_none());
+    }
+
+    #[test]
+    fn clipped_first_and_last_periods_require_a_fresh_manual_review() {
+        let mut first = month(2026, 11, 30);
+        first.period_start = first.period_start.with_day(10).unwrap();
+        let mut last = month(2026, 12, 25);
+        last.id = 43;
+        let start = first.period_start.with_day(15).unwrap();
+        let end = last.period_start.with_day(20);
+        let plan = Review::new(vec![first.clone(), last.clone()], start, end, "1");
+        assert!(plan.manual_rebuild);
+        assert!(plan.replacement.is_none());
+        let mut f = LeaseForm {
+            retire_unpaid: Some(true),
+            exit_key: Some(plan.key.clone()),
+            ..Default::default()
+        };
+        assert!(plan.confirmed(&f));
+        f.final_rent = Some(123);
+        assert!(!plan.confirmed(&f));
+        f.final_rent = None;
+        let new_dates = Review::new(
+            vec![first.clone(), last.clone()],
+            start,
+            end.unwrap().with_day(21),
+            "1",
+        );
+        assert!(!new_dates.confirmed(&f));
+        for (paid, archived, requested) in [(1, false, false), (0, true, false), (0, false, true)] {
+            let protected = Period {
+                paid,
+                archived,
+                requested,
+                ..last.clone()
+            };
+            let plan = Review::new(vec![first.clone(), protected], start, end, "1");
+            assert!(plan.blocked);
+            f.exit_key = Some(plan.key.clone());
+            assert!(!plan.confirmed(&f));
+        }
+        f.exit_key = Some(plan.key.clone());
+        last.version = "2".into();
+        let changed = Review::new(vec![first, last], start, end, "1");
+        assert!(!changed.confirmed(&f));
     }
 }
 

@@ -5,16 +5,16 @@
 <details class="task-overflow" {% if browse.show_pending %}open{% endif %}><summary>Afficher les périodes à confirmer</summary>
 {% for m in pending %}
 {% let proposal=m.proposal() %}
-{% let retained=draft.partial_proposal(m.lease_id, m.period_start, m.period_end, proposal.is_some(), m.lease_version.as_str()) %}
+{% let retained=draft.partial_proposal(m.lease_id, m.period_start, m.period_end, proposal.is_some(), m.rebuilt, m.lease_version.as_str()) %}
 <article class="pending-period"><h3>{{ m.label }} · {{ m.tenant_name }}</h3>
 <p>Du {{ m.period_start.format("%d/%m/%Y") }} au {{ m.period_end.format("%d/%m/%Y") }}.</p>
 {% if let Some(p) = proposal.as_ref() %}
 <p>Proposition modifiable : {{ p.days }} jour(s) sur {{ p.month_days }}, calculée sur les conditions déclarées à la création du bail. Chaque montant est arrondi au centime le plus proche. Vérifiez le mode des charges et la date d’exigibilité avant de confirmer.</p>
 {% else %}
-<p>Les conditions applicables à cette période ne sont pas établies. Renseignez les montants, le mode de charges et la date convenus (contrat et justificatifs).</p>
+{% if m.rebuilt %}<p class="callout warning">Période à reconfirmer après retrait d’une échéance. Aucun montant ni mode de charges repris automatiquement. Vérifiez les montants, le mode de charges et la date d’exigibilité à partir du contrat et des justificatifs. <a href="/leases/{{ m.lease_id }}/financial-history">Consulter les échéances retirées</a>.</p>{% else %}<p>Les conditions applicables à cette période ne sont pas établies. Renseignez les montants, le mode de charges et la date convenus (contrat et justificatifs).</p>{% endif %}
 {% endif %}
 <form action="/partial" method="post">
-<input type="hidden" name="lease_id" value="{{ m.lease_id }}"><input type="hidden" name="start" value="{{ m.period_start }}"><input type="hidden" name="end" value="{{ m.period_end }}">
+<input type="hidden" name="lease_id" value="{{ m.lease_id }}"><input type="hidden" name="start" value="{{ m.period_start }}"><input type="hidden" name="end" value="{{ m.period_end }}"><input type="hidden" name="lease_revision" value="{{ m.lease_version }}">
 {% if proposal.is_some() %}<input type="hidden" name="proposal_revision" value="{{ m.lease_version }}">{% endif %}
 <div class="fields">
 <label>Loyer (€)<input name="rent" inputmode="decimal" required value="{% if retained %}{{ draft.value("rent", "") }}{% else if let Some(p) = proposal.as_ref() %}{{ self.money(p.rent) }}{% endif %}"></label>

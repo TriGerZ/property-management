@@ -489,9 +489,19 @@
           "suite": "backend",
           "file": "tests/integration/smoke.sh",
           "anchor": "Solde à vérifier : 396,00 €"
+        },
+        {
+          "suite": "unit",
+          "file": "src/web/termination.rs",
+          "anchor": "fn clipped_first_and_last_periods_require_a_fresh_manual_review()"
+        },
+        {
+          "suite": "backend",
+          "file": "tests/integration/smoke.sh",
+          "anchor": "SELECT count(*) FROM pending_periods WHERE lease_id=$cross_lease AND NOT partial"
         }
       ],
-      "application_policy": "The operator confirms the last day owed. Rounding each component to the nearest cent with ties upwards is a product choice. The exit review preserves provisions or flat charges as recorded. It does not validate the lease regime, calculate notice or perform annual reconciliation. See https://www.service-public.gouv.fr/particuliers/vosdroits/F947."
+      "application_policy": "The operator confirms the last day owed. Rounding each component to the nearest cent with ties upwards is a product choice. The exit review preserves provisions or flat charges as recorded for the ordinary full-month departure. Already adjusted or irregular periods and clipped start boundaries are explicitly retired and reconfirmed manually rather than prorated from unknown terms. It does not validate the lease regime, calculate notice or perform annual reconciliation. See https://www.service-public.gouv.fr/particuliers/vosdroits/F947."
     }
   ]
 }
