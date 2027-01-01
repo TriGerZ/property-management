@@ -99,7 +99,48 @@ pub(super) struct DepositBasis {
     pub advance: Option<i16>,
 }
 
+pub(super) struct SigningRent {
+    pub proposed: Option<i64>,
+    pub previous: Option<i64>,
+    pub initial_scheduled: Option<i64>,
+    pub plan_rewrite: bool,
+    pub effective: bool,
+}
+
 impl DepositBasis {
+    /// Whether a genuine initial proposal can still be rewritten while
+    /// recording a verified signature. A simultaneous amendment retains the
+    /// earlier financial fact rather than substituting the latest rent.
+    pub fn signing_plan_rewrite(
+        &self,
+        kind: &str,
+        advance: Option<i16>,
+        schedule: SigningRent,
+    ) -> Result<bool> {
+        // Only rent and charges have an effective-date history. An original
+        // regime/frequency change requires a separately evidenced correction.
+        if self.kind != kind || self.advance != advance {
+            return Err(AppError::Invalid(
+                "Pour confirmer la signature, le type et la périodicité d’origine du dépôt doivent correspondre aux conditions du contrat signé.",
+            ));
+        }
+        if schedule.plan_rewrite && Some(self.rent) == schedule.proposed {
+            return Ok(true);
+        }
+        let prior_rent = schedule.initial_scheduled.or(schedule.previous);
+        let already_scheduled =
+            schedule.initial_scheduled == Some(self.rent) && schedule.proposed == schedule.previous;
+        let new_amendment = schedule.effective && schedule.proposed != schedule.previous;
+        if prior_rent != Some(self.rent)
+            || (Some(self.rent) != schedule.proposed && !(already_scheduled || new_amendment))
+        {
+            return Err(AppError::Invalid(
+                "Confirmez d’abord les conditions initiales du bail signé, puis renseignez séparément leur changement effectif.",
+            ));
+        }
+        Ok(false)
+    }
+
     pub fn declared(rent: i64, kind: &str, advance: Option<i16>) -> Self {
         Self {
             rent,
@@ -2029,6 +2070,94 @@ mod tests {
     }
 
     #[test]
+    fn signing_rejects_later_rent_and_mismatched_regime_or_frequency_as_original_basis() {
+        let original = DepositBasis::declared(90_000, "empty", Some(1));
+        let latest = DepositBasis::declared(100_000, "empty", Some(1));
+        let new_amendment = || SigningRent {
+            proposed: Some(100_000),
+            previous: Some(90_000),
+            initial_scheduled: None,
+            plan_rewrite: false,
+            effective: true,
+        };
+        let already_scheduled = || SigningRent {
+            proposed: Some(100_000),
+            previous: Some(100_000),
+            initial_scheduled: Some(90_000),
+            plan_rewrite: false,
+            effective: false,
+        };
+        assert!(
+            latest
+                .signing_plan_rewrite("empty", Some(1), new_amendment())
+                .is_err()
+        );
+        assert!(
+            latest
+                .signing_plan_rewrite("empty", Some(1), already_scheduled())
+                .is_err()
+        );
+        assert!(
+            !original
+                .signing_plan_rewrite("empty", Some(1), new_amendment())
+                .unwrap()
+        );
+        assert!(
+            !original
+                .signing_plan_rewrite("empty", Some(1), already_scheduled())
+                .unwrap()
+        );
+        let combined = || SigningRent {
+            proposed: Some(85_000),
+            previous: Some(90_000),
+            initial_scheduled: None,
+            plan_rewrite: true,
+            effective: true,
+        };
+        assert!(
+            !original
+                .signing_plan_rewrite("empty", Some(1), combined())
+                .unwrap()
+        );
+        assert!(
+            DepositBasis::declared(85_000, "empty", Some(1))
+                .signing_plan_rewrite("empty", Some(1), combined())
+                .unwrap()
+        );
+        let no_amendment = SigningRent {
+            effective: false,
+            ..combined()
+        };
+        assert!(
+            original
+                .signing_plan_rewrite("empty", Some(1), no_amendment)
+                .is_err()
+        );
+        let matching_amount = || SigningRent {
+            proposed: Some(90_000),
+            previous: Some(90_000),
+            initial_scheduled: None,
+            plan_rewrite: true,
+            effective: false,
+        };
+        assert!(
+            DepositBasis::declared(90_000, "other", Some(1))
+                .signing_plan_rewrite("empty", Some(1), matching_amount())
+                .is_err()
+        );
+        assert!(
+            original
+                .signing_plan_rewrite("empty", Some(3), matching_amount())
+                .is_err()
+        );
+        assert!(
+            original
+                .signing_plan_rewrite("empty", Some(1), matching_amount())
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn deposit_review_does_not_infer_a_cap_from_current_rent() {
         let mut lease = example_contract("empty");
         lease.rent_cents = Some(85_000);
@@ -2049,6 +2178,56 @@ mod tests {
         let html = build(lease, &Facts::new()).unwrap().render().unwrap();
         assert!(html.contains("Conditions d’origine du dépôt ou montant à vérifier"));
         assert!(!html.contains("Dépôt excessif"));
+    }
+
+    #[test]
+    fn historical_lessor_declaration_is_independent_of_current_property_ownership() {
+        for (ownership, display) in [("personal", "En propre"), ("sci", "SCI")] {
+            for (declaration, months) in [("", None), ("family", Some(36)), ("company", Some(72))] {
+                let mut lease = example_contract("empty");
+                lease.property_ownership = ownership.into();
+                let facts = if declaration.is_empty() {
+                    Facts::new()
+                } else {
+                    Facts::from([("lessor".into(), declaration.into())])
+                };
+                let review = build(lease, &facts).unwrap();
+                let contract = &review.groups[0];
+                assert_eq!(
+                    contract
+                        .fields
+                        .iter()
+                        .find(|field| field.name == "lessor")
+                        .unwrap()
+                        .value,
+                    declaration
+                );
+                match months {
+                    None => {
+                        assert!(
+                            contract
+                                .notes
+                                .iter()
+                                .any(|note| note.contains("Précisez le type de bailleur"))
+                        );
+                        assert!(
+                            !contract
+                                .notes
+                                .iter()
+                                .any(|note| note.contains("Durée minimale ordinaire"))
+                        );
+                    }
+                    Some(months) => assert!(contract.notes.iter().any(|note| {
+                        note.contains(&format!("Durée minimale ordinaire : {months} mois"))
+                    })),
+                }
+                let html = review.render().unwrap();
+                assert!(html.contains(&format!(
+                    "<dt>Détention actuelle du bien</dt><dd>{display}</dd>"
+                )));
+                assert!(html.contains("La détention actuelle du bien ne permet pas de déduire le régime à la signature."));
+            }
+        }
     }
 
     #[test]

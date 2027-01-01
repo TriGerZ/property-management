@@ -37,7 +37,7 @@ fn deadline_is_inclusive_and_late_settlement_closes_the_balance() {
     assert_eq!(due.status(&later), "Payé en retard");
 }
 
-fn example_page() -> Page {
+pub(super) fn example_page() -> Page {
     let today = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
     let period = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
     let due = Due {
@@ -206,6 +206,34 @@ fn dashboard_prioritizes_global_actions_and_period_filters() {
     assert_eq!(
         page.display_money(123_456_789),
         "1\u{202f}234\u{202f}567,89"
+    );
+}
+
+#[test]
+fn new_partial_receipt_server_policy_rejects_refund_prefix_but_accepts_clean_eligible_credit() {
+    let mut credit = PartialCredit {
+        received_on: NaiveDate::from_ymd_opt(2024, 1, 2).unwrap(),
+        amount_cents: 40_000,
+        paid_to_date: 40_000,
+        receipt_eligible: true,
+        receipt_refund_prefix: false,
+        receipt_issued: false,
+    };
+    assert!(credit.validate_new_receipt(false).is_ok());
+    credit.receipt_refund_prefix = true;
+    assert!(matches!(
+        credit.validate_new_receipt(false),
+        Err(AppError::Invalid(MANUAL_PARTIAL_RECEIPT))
+    ));
+    // A final receipt or non-partial settlement still uses the existing
+    // ineligibility reason. Archive retry bypasses validation in the route,
+    // exercised by the real backend integration test.
+    assert!(
+        matches!(credit.validate_new_receipt(true), Err(AppError::Invalid(message)) if message != MANUAL_PARTIAL_RECEIPT)
+    );
+    credit.receipt_eligible = false;
+    assert!(
+        matches!(credit.validate_new_receipt(false), Err(AppError::Invalid(message)) if message != MANUAL_PARTIAL_RECEIPT)
     );
 }
 
