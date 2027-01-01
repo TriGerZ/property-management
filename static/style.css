@@ -1108,6 +1108,17 @@ details[open]>*:last-child {
     justify-self: start;
   }
 
+  .document-row small > a {
+    display: flex;
+    align-items: center;
+    width: fit-content;
+    max-width: 100%;
+    min-width: var(--target);
+    min-height: var(--target);
+    margin-block: var(--space-1);
+    overflow-wrap: anywhere;
+  }
+
   .actions {
     justify-content: flex-start;
   }

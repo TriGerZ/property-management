@@ -1,7 +1,7 @@
 // Browser regression for the packaged app, using the existing disposable lease.
 import assert from "node:assert/strict";
 
-async function checkReflow(page, label) {
+async function checkReflow(page, label, width = 320) {
   const layout = await page.evaluate(() => {
     const root = document.documentElement;
     const outside = [];
@@ -16,9 +16,37 @@ async function checkReflow(page, label) {
     }
     return { viewport: root.clientWidth, page: root.scrollWidth, outside };
   });
-  assert.equal(layout.viewport, 320, label + ": use 320 CSS pixels, not a scaled desktop page");
+  assert.equal(layout.viewport, width, label + ": use the requested CSS pixels, not a scaled desktop page");
   assert(layout.page <= layout.viewport + 1, label + ": page overflow " + JSON.stringify(layout));
   assert.deepEqual(layout.outside, [], label + ": controls outside the viewport");
+}
+
+// Check actual hit rectangles, not the height of surrounding text or badges.
+// This enforces the approved V24 44px mobile target independently of axe.
+async function checkDocumentTargets(page, archived, label) {
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 640 });
+    await checkReflow(page, `${width}px ${label}`, width);
+    const rows = await archived.evaluateAll(records => records.map(row =>
+      Array.from(row.querySelectorAll("a[href]")).map(link => {
+        const box = link.getBoundingClientRect();
+        return { label: link.textContent.trim(), width: box.width, height: box.height,
+          top: box.top, bottom: box.bottom, left: box.left, right: box.right };
+      })));
+    assert.equal(rows.length, 2, label + ": both full and partial archives must be measured");
+    assert.deepEqual(rows.map(links => links.length).sort(), [3, 4], label + ": measure every action");
+    for (const links of rows) {
+      for (const [index, box] of links.entries()) {
+        assert(box.width >= 44 && box.height >= 44,
+          `${width}px ${label}: ${box.label} target ${box.width}×${box.height} is smaller than 44×44`);
+        for (const next of links.slice(index + 1)) {
+          assert(box.right <= next.left || next.right <= box.left || box.bottom <= next.top || next.bottom <= box.top,
+            `${width}px ${label}: ${box.label} overlaps ${next.label}`);
+        }
+      }
+    }
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
 }
 
 async function payment(page, amount, reference, receivedOn) {
@@ -276,6 +304,27 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   assert.deepEqual(await pdfFrom(page, archived.filter({ has: page.getByRole("heading", { name: /^Quittance ·/ }) }).getByRole("link", { name: "Télécharger la quittance" }), finalFilename), finalBytes);
   assert.deepEqual(await pdfFrom(page, archived.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
   const fullArchive = archived.filter({ has: page.getByRole("heading", { name: /^Quittance ·/ }) });
+  const partialArchive = archived.filter({ has: page.getByRole("heading", { name: /^Reçu de paiement ·/ }) });
+  await checkDocumentTargets(page, archived, "archived documents");
+  assert.deepEqual(await pdfFrom(page, partialArchive.getByRole("link", { name: "Télécharger la quittance" }), finalFilename), finalBytes);
+  const archiveUrl = page.url();
+  for (const [row, name, hash] of [
+    [fullArchive, "Suivi de la remise", /^#delivery$/],
+    [partialArchive, "Suivi de la remise du reçu", /^#payment-delivery-\d+$/],
+    [partialArchive, "Corrections du reçu", /^$/],
+  ]) {
+    const link = row.getByRole("link", { name, exact: true });
+    const destination = new URL(await link.getAttribute("href"), base);
+    assert.match(destination.hash, hash);
+    await link.click();
+    await page.waitForURL(destination.href);
+    if (destination.hash) {
+      await page.locator(destination.hash).waitFor({ state: "visible" });
+    } else {
+      await page.getByRole("heading", { name: "Reçu · corrections" }).waitFor();
+    }
+    await page.goto(archiveUrl);
+  }
   await fullArchive.getByRole("link", { name: "Corrections de la quittance" }).click();
   await checkReflow(page, "document correction controls");
   await checkAccessibility(page, "320px document correction");
@@ -338,7 +387,13 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await page.getByText("Original · rectification extérieure déclarée", { exact: true }).waitFor();
   assert.equal(await page.locator(".document-row").filter({ hasText: tenant }).getByRole("link", { name: "Télécharger la quittance", exact: true }).count(), 0);
   await page.locator(".document-row").filter({ hasText: tenant }).getByRole("link", { name: "Télécharger le PDF original", exact: true }).waitFor();
-  console.log("320px keyboard, reflow and partial-to-final receipt journey with correction evidence passed");
+  // The longer correction cross-link replaces the partial receipt's link to
+  // the original quittance, and must remain usable without horizontal overflow.
+  await checkDocumentTargets(page, archived, "rectified archive");
+  await partialArchive.getByRole("link", { name: "Suivre la rectification de la quittance originale" }).click();
+  await page.getByRole("heading", { name: "Quittance · corrections" }).waitFor();
+  await page.getByText(/Le document ci-dessous est toujours l’original/).waitFor();
+  console.log("320/390px document targets, keyboard, reflow and partial-to-final receipt journey with correction evidence passed");
 }
 
 export async function checkPartialProposalJourney(browser, base, property, checkAccessibility) {
