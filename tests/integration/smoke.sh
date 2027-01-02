@@ -1965,6 +1965,19 @@ get 200 "/properties/$clip_prop/rent?pending=1"
 grep -Fq 'Période à reconfirmer après retrait' "$tmp/response"
 grep -Fq "name=\"lease_id\" value=\"$clip_lease\"" "$tmp/response"
 assert_absent 'Proposition modifiable' "$tmp/response"
+# Retired facts are available before reconstructing a due, even after the
+# current property's owner and address change. No current-party inference.
+post 303 /properties "id=$clip_prop&label=Partial+date+correction&address=Current+fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal&use_profile=false&landlord_name=Current+fictional+owner&landlord_address=Current+fictional+address"
+get 200 "/leases/$clip_lease/financial-history"
+for retained_fact in 'Mode des charges au retrait' 'Forfait' 'Coordonnées au retrait' 'SCI' 'Coordonnées confirmées' 'Archived fictional tenant' 'Archived postal' 'Archived flat' 'Fictional past SCI' 'Archived owner address' '11/01/2024' '410,00 €' '37,00 €'; do
+    grep -Fq "$retained_fact" "$tmp/response"
+done
+assert_absent 'Current fictional owner' "$tmp/response"
+assert_absent 'Current fictional address' "$tmp/response"
+assert_absent '<form' "$tmp/response"
+get 404 "/rent/$clip_due"
+get 404 "/receipts/$clip_due"
+[[ $(sql "SELECT to_jsonb(d)-'cancelled_at' FROM rent_dues d WHERE id=$clip_due") == "$clip_before" ]]
 clip_rebuild="lease_id=$clip_lease&start=2024-01-10&end=2024-01-20&due_on=2024-01-11&rent=275&charges=21&charge_type=provisions"
 clip_revision=$(sql "SELECT xmin::text FROM leases WHERE id=$clip_lease")
 post 400 /partial "$clip_rebuild"
@@ -2020,6 +2033,30 @@ cross_revision=$(sql "SELECT xmin::text FROM leases WHERE id=$cross_lease")
 post 303 /partial "lease_id=$cross_lease&lease_revision=$cross_revision&start=2024-02-01&end=2024-02-29&due_on=2024-02-06&rent=220&charges=19&charge_type=flat"
 [[ $(sql "SELECT expected FROM rent_ledger WHERE property_id=$cross_prop") == 23900 ]]
 [[ $(sql "SELECT cancelled_at IS NOT NULL FROM rent_dues WHERE id=$cross_due") == t ]]
+
+# An old unconfirmed due can have no historical charge mode or owner details.
+# Model the nullable migrated row before retirement, never rewrite its archive.
+post 303 /properties 'id=0&label=Unknown+archived+evidence&address=Fictional+legacy+flat&kind=Studio&rooms=1&surface=30&ownership=personal'
+unknown_archive_prop=$(sql "SELECT id FROM properties WHERE label='Unknown archived evidence'")
+unknown_archive_terms="${clip_terms/property_id=$clip_prop/property_id=$unknown_archive_prop}"
+post 303 /leases "id=0&$unknown_archive_terms&start_on=2024-01-10&end_on=2024-01-25&tracking_mode=start"
+unknown_archive_lease=$(sql "SELECT id FROM leases WHERE property_id=$unknown_archive_prop")
+post 303 /partial "lease_id=$unknown_archive_lease&start=2024-01-10&end=2024-01-25&due_on=2024-01-11&rent=410&charges=37&charge_type=flat"
+unknown_archive_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$unknown_archive_lease")
+sql "UPDATE rent_dues SET charge_type=NULL,owner_name=NULL,owner_address=NULL,identity_confirmed=false WHERE id=$unknown_archive_due"
+unknown_archive_before=$(sql "SELECT to_jsonb(d)-'cancelled_at' FROM rent_dues d WHERE id=$unknown_archive_due")
+unknown_archive_edit="id=$unknown_archive_lease&$unknown_archive_terms&start_on=2024-01-10&end_on=2024-01-20"
+post 200 /leases "$unknown_archive_edit"
+unknown_archive_key=$(sed -n 's/.*name="exit_key" value="\([^"]*\)".*/\1/p' "$tmp/response")
+post 303 /leases "$unknown_archive_edit&retire_unpaid=true&exit_key=$unknown_archive_key"
+get 200 "/leases/$unknown_archive_lease/financial-history"
+grep -Fq 'Mode historique non renseigné' "$tmp/response"
+grep -Fq 'Coordonnées non confirmées' "$tmp/response"
+grep -Fq '<dt>Bailleur</dt><dd>Non renseigné</dd>' "$tmp/response"
+grep -Fq '<dt>Adresse du bailleur</dt><dd>Non renseigné</dd>' "$tmp/response"
+assert_absent 'Coordonnées confirmées' "$tmp/response"
+[[ $(sql "SELECT to_jsonb(d)-'cancelled_at' FROM rent_dues d WHERE id=$unknown_archive_due") == "$unknown_archive_before" ]]
+[[ $(sql "SELECT cancelled_at IS NOT NULL FROM rent_dues WHERE id=$unknown_archive_due") == t ]]
 
 # Even when a corrected interval starts on the actual business day, the
 # snapshot trigger must not silently confirm today's ownership on a rebuilt due.
