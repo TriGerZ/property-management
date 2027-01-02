@@ -19,6 +19,9 @@ services:
       interval: 2s
       retries: 20
   app:
+    healthcheck:
+      start_period: 15s
+      start_interval: 1s
     image: property-management:ci
     pull_policy: never
     environment:
