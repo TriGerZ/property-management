@@ -32,7 +32,7 @@ mod validation;
 
 use availability::{OccupiedPeriod, Window, free_windows};
 use dues::{Due, RentSummary, summarize_dues};
-pub use http::{AppError, local_only};
+pub use http::{AppError, local_only, trace_request};
 use http::{Result, pdf_download};
 use navigation::{Browse, paginate_documents, paginate_rents, rent_query};
 use validation::{
@@ -2297,6 +2297,7 @@ impl ReceiptData {
             Some(partial) => receipt::generate_partial(&doc, partial),
             None => receipt::generate(&doc),
         }
+        .inspect_err(|_| tracing::warn!(failure = "pdf", "PDF rendering failed"))
         .map_err(AppError::Invalid)
     }
 }

@@ -166,7 +166,7 @@ start_lock() {
   lock_pid=$!
   exec {lock_fd}>"$fifo"
   printf 'BEGIN;\n%s;\n' "$statement" >&"$lock_fd"
-  wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='$lock_name' AND state='idle in transaction' AND (query LIKE 'SELECT id FROM % FOR UPDATE%' OR query LIKE 'LOCK TABLE landlord IN SHARE MODE%' OR query LIKE 'SELECT singleton FROM landlord%FOR UPDATE%')"
+  wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='$lock_name' AND state='idle in transaction' AND (query LIKE 'SELECT id FROM % FOR UPDATE%' OR query LIKE 'LOCK TABLE landlord IN SHARE MODE%' OR query LIKE 'LOCK TABLE receipt_requests IN ACCESS EXCLUSIVE MODE%' OR query LIKE 'SELECT singleton FROM landlord%FOR UPDATE%')"
 }
 race() {
   local lock="$1" first_route="$2" first_data="$3" second_route="$4" second_data="$5" first_pid second_pid
@@ -3149,8 +3149,57 @@ done
 # The final loop left the profile-linked due in owner_due. The generated
 # document must use its confirmed owner and the corrected current city.
 post 303 /payments "due_id=$owner_due&amount=100&received_on=$owner_today&external_reference=OWNER-VERSION-FICTIVE"
-post 303 "/receipts/$owner_due?version=$(due_version "$owner_due")" ''
+# Cancel tracking after the archive insert to exercise transaction rollback.
+app_container="${TEST_APP_CONTAINER:?Disposable application container required}"
+[[ $(docker port "$app_container" 8080/tcp) == "${base#http://}" ]]
+issue_route="/receipts/$owner_due?version=$(due_version "$owner_due")"
+start_lock 'LOCK TABLE receipt_requests IN ACCESS EXCLUSIVE MODE'
+post 500 "$issue_route" '' &
+issue_pid=$!
+blocked_insert="datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO receipt_requests%'"
+wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE $blocked_insert"
+[[ $(sql "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE $blocked_insert") == t ]]
+release_lock
+wait "$issue_pid"
+[[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$owner_due") == 0 ]]
+[[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$owner_due") == 0 ]]
+
+# SIGTERM must drain an issuance already queued on the due lock.
+start_lock "SELECT id FROM rent_dues WHERE id=$owner_due FOR UPDATE"
+post 303 "$issue_route" '' &
+issue_pid=$!
+wait_for_sql 1 "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+docker stop --timeout 10 "$app_container" >/dev/null &
+stop_pid=$!
+for _ in {1..50}; do
+  if ! request -fs "$base/livez" >/dev/null; then break; fi
+  sleep 0.1
+done
+if request -fs "$base/livez" >/dev/null; then
+  echo 'Application continued accepting requests after SIGTERM.' >&2
+  exit 1
+fi
+release_lock
+wait "$issue_pid"
+wait "$stop_pid"
+[[ $(docker inspect -f '{{.State.ExitCode}}' "$app_container") == 0 ]]
+docker start "$app_container" >/dev/null
+base="http://$(docker port "$app_container" 8080/tcp)"
+[[ "$base" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+for _ in {1..60}; do
+  if request -fs "$base/readyz" >/dev/null; then break; fi
+  sleep 0.2
+done
+get 200 /readyz
 get 200 "/receipts/$owner_due"
+cp "$tmp/response" "$tmp/before-retry.pdf"
+post 303 "$issue_route" ''
+[[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$owner_due") == 1 ]]
+[[ $(sql "SELECT count(*) FROM payments WHERE due_id=$owner_due") == 1 ]]
+[[ $(sql "SELECT delivered_on IS NULL FROM receipt_requests WHERE due_id=$owner_due") == t ]]
+get 200 "/receipts/$owner_due"
+cmp "$tmp/before-retry.pdf" "$tmp/response"
+echo 'Cancelled issuance rolled back and graceful shutdown preserved one undelivered archive.'
 pdftotext -layout "$tmp/response" "$tmp/owner-version.pdf.txt"
 grep -Fq 'Corrected Fictional Owner' "$tmp/owner-version.pdf.txt"
 grep -Fq 'Corrected Fictional City' "$tmp/owner-version.pdf.txt"

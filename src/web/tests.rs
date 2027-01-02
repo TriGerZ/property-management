@@ -2395,3 +2395,70 @@ async fn rent_context_only_decorates_known_due_redirects_and_safe_recovery() {
     );
     assert!(!html.contains("<form"));
 }
+
+#[tokio::test]
+async fn diagnostics_exclude_request_data_and_error_details() {
+    use std::sync::{Arc, Mutex};
+    use tower::ServiceExt;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let logs = Capture::default();
+    let writer = logs.clone();
+    let subscriber = crate::diagnostics(move || writer.clone());
+    // Another test may first log this same error on a thread without a subscriber.
+    // Keep tracing in multi-dispatch mode so that thread cannot disable our events.
+    let _other = tracing::Dispatch::new(tracing_subscriber::registry());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::warn!(target: "sqlx::query", "SELECT PrivateSql");
+    let app = crate::router(closed_pool().await);
+    for (method, path, status) in [
+        ("GET", "/livez?name=PrivateQuery", 200),
+        ("GET", "/PrivatePath", 404),
+        ("POST", "/receipts/987654321?version=PrivateVersion", 503),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", "localhost")
+            .header("Origin", "http://localhost")
+            .header("Authorization", "Bearer PrivateCredential")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(Body::from("tenant_name=PrivateTenant"))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+    }
+    let database = AppError::Database(sqlx::Error::Protocol("PrivateDatabase".into()));
+    assert_eq!(database.into_response().status(), 500);
+    let template = AppError::from(askama::Error::Custom("PrivateTemplate".into()));
+    assert_eq!(template.into_response().status(), 500);
+    let mut data = example_receipt_data();
+    data.tenant_name = "PrivateRecipient".into();
+    data.landlord_address.clear();
+    let date = data.period_end;
+    assert!(data.pdf(date, date, None).is_err());
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(!output.contains("Private"));
+    assert!(!output.contains("987654321"));
+    for expected in [
+        "route=/livez status=200",
+        "route=unmatched status=404",
+        "route=/receipts/{id} status=503",
+        "elapsed_ms=",
+        r#"failure="database""#,
+        r#"failure="template""#,
+        r#"failure="pdf""#,
+    ] {
+        assert!(output.contains(expected), "Missing {expected}");
+    }
+}
