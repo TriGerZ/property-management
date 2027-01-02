@@ -2214,6 +2214,55 @@ post 400 /leases "${legacy_other/deposit=900/deposit=885}"
 post 400 /leases "${legacy_other/deposit=900/deposit=885}&correct_deposit_basis=yes&deposit_basis_correction_reason=Manual+review"
 post 303 /leases "${deposit_decrease/deposit=900/deposit=885}&deposit_basis_rent=900&deposit_basis_kind=empty&deposit_basis_advance=1&correct_deposit_basis=yes&deposit_basis_correction_reason=Fictional+contract+verified"
 [[ $(sql "SELECT deposit_cents||'|'||deposit_basis_rent_cents||'|'||deposit_basis_kind||'|'||deposit_basis_advance_months FROM leases WHERE id=$deposit_lease") == '88500|90000|empty|1' ]]
+# An omitted or explicitly blank advance schedule remains unknown. Reject
+# amounts that exceed even the upper bound; record the original facts as given.
+for unknown_kind in empty furnished; do
+  unknown_cap=50101
+  unknown_field=''
+  if [[ "$unknown_kind" == furnished ]]; then
+    unknown_cap=100202
+    unknown_field='&advance_months='
+  fi
+  unknown_amount=$(printf '%d.%02d' "$((unknown_cap / 100))" "$((unknown_cap % 100))")
+  unknown_over=$((unknown_cap + 1))
+  unknown_over_amount=$(printf '%d.%02d' "$((unknown_over / 100))" "$((unknown_over % 100))")
+  post 303 /properties "id=0&label=Unknown+deposit+advance+$unknown_kind&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal"
+  unknown_prop=$(sql "SELECT id FROM properties WHERE label='Unknown deposit advance $unknown_kind'")
+  unknown_terms="property_id=$unknown_prop&tenant_name=Fictional+unknown+advance&tenant_email=&kind=$unknown_kind&charge_type=provisions&due_day=5&rent=501.01&charges=60&deposit=$unknown_amount&start_on=2024-01-01&end_on=2024-01-31&tracking_mode=start"
+  post 400 /leases "id=0&${unknown_terms/deposit=$unknown_amount/deposit=$unknown_over_amount}$unknown_field"
+  grep -Fq 'Dépôt excessif' "$tmp/response"
+  [[ $(sql "SELECT count(*) FROM leases WHERE property_id=$unknown_prop") == 0 ]]
+  post 303 /leases "id=0&$unknown_terms$unknown_field"
+  unknown_lease=$(sql "SELECT id FROM leases WHERE property_id=$unknown_prop")
+  [[ $(sql "SELECT advance_months IS NULL AND deposit_basis_advance_months IS NULL AND deposit_basis_rent_cents=50101 AND deposit_basis_kind='$unknown_kind' AND deposit_cents=$unknown_cap FROM leases WHERE id=$unknown_lease") == t ]]
+  unknown_due=$(sql "SELECT id FROM rent_dues WHERE lease_id=$unknown_lease AND period_start='2024-01-01'")
+  unknown_due_snapshot=$(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE id=$unknown_due")
+  [[ -n "$unknown_due_snapshot" ]]
+  get 200 "/leases/$unknown_lease/review"
+  grep -Fq "Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt." "$tmp/response"
+  grep -Fq 'Périodicité de paiement à vérifier.' "$tmp/response"
+  assert_absent 'Dépôt excessif' "$tmp/response"
+
+  # The tracking choice is creation-only; current advance terms are not
+  # evidence of the original frequency.
+  unknown_edit="${unknown_terms%&tracking_mode=start}"
+  post 303 /leases "id=$unknown_lease&$unknown_edit&advance_months=2"
+  [[ $(sql "SELECT advance_months=2 AND deposit_basis_advance_months IS NULL FROM leases WHERE id=$unknown_lease") == t ]]
+  get 200 "/leases/$unknown_lease/review"
+  grep -Fq "Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt." "$tmp/response"
+  assert_absent 'Périodicité de paiement à vérifier.' "$tmp/response"
+  assert_absent 'Dépôt excessif' "$tmp/response"
+
+  # Explicit original evidence may reveal a historical excess. Preserve the
+  # recorded contractual amount and immutable due; the review flags the excess.
+  post 303 /leases "id=$unknown_lease&$unknown_edit&advance_months=2&deposit_basis_rent=501.01&deposit_basis_kind=$unknown_kind&deposit_basis_advance=3"
+  [[ $(sql "SELECT advance_months=2 AND deposit_basis_advance_months=3 AND deposit_cents=$unknown_cap FROM leases WHERE id=$unknown_lease") == t ]]
+  [[ $(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE id=$unknown_due") == "$unknown_due_snapshot" ]]
+  get 200 "/leases/$unknown_lease/review"
+  grep -Fq 'Dépôt excessif' "$tmp/response"
+  assert_absent "Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt." "$tmp/response"
+done
+
 # A future, unsigned plan is not a signed deposit. Initial corrections may
 # revalidate and adjust both amounts without creating obsolete financial history.
 post 303 /properties 'id=0&label=Unsigned+deposit+plan&address=Fictional+flat&kind=Studio&rooms=1&surface=30&ownership=personal'

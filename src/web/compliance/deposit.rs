@@ -455,6 +455,83 @@ mod tests {
     }
 
     #[test]
+    fn deposit_validation_treats_unknown_advance_as_an_upper_bound() {
+        for (kind, ordinary_cap) in [("empty", 50_101), ("furnished", 100_202)] {
+            for (field, advance, cap) in [
+                ("", None, ordinary_cap),
+                ("1", Some(1), ordinary_cap),
+                ("2", Some(2), ordinary_cap),
+                ("3", Some(3), 0),
+            ] {
+                let form = Wizard {
+                    kind: kind.into(),
+                    advance_months: field.into(),
+                    deposit_basis_rent: "501.01".into(),
+                    deposit_basis_kind: kind.into(),
+                    deposit_basis_advance: field.into(),
+                    ..Wizard::default()
+                };
+                let terms = Terms::parse(&form).unwrap();
+                let basis = DepositBasis::from_form(&form).unwrap().unwrap();
+                assert_eq!(terms.advance, advance);
+                assert_eq!(basis, DepositBasis::declared(50_101, kind, advance));
+                assert_eq!(
+                    DepositBasis::stored(Some(50_101), Some(kind.into()), advance),
+                    Some(basis.clone())
+                );
+                assert_eq!(basis.cap(), Some(cap as u64), "{kind} / {field}");
+                assert!(
+                    validate_deposit_change(None, Some(cap), true, Some(&basis), false).is_ok()
+                );
+                assert!(
+                    validate_deposit_change(None, Some(cap + 1), true, Some(&basis), false)
+                        .is_err()
+                );
+            }
+
+            // Completing an unknown original frequency must not rewrite a
+            // previously recorded deposit, even if it is now known to exceed the cap.
+            let unknown = DepositBasis::declared(50_101, kind, None);
+            let quarterly = DepositBasis::declared(50_101, kind, Some(3));
+            assert_eq!(
+                DepositBasis::preserve(Some(unknown.clone()), None).unwrap(),
+                Some(unknown.clone())
+            );
+            let completed = DepositBasis::preserve(Some(unknown), Some(quarterly.clone()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(completed, quarterly);
+            assert!(
+                validate_deposit_change(
+                    Some(ordinary_cap),
+                    Some(ordinary_cap),
+                    false,
+                    Some(&completed),
+                    false
+                )
+                .is_ok()
+            );
+            assert!(
+                validate_deposit_change(Some(ordinary_cap), Some(1), false, Some(&completed), true)
+                    .is_err()
+            );
+        }
+
+        for field in ["0", "4", "unknown"] {
+            let form = Wizard {
+                kind: "empty".into(),
+                advance_months: field.into(),
+                deposit_basis_rent: "501.01".into(),
+                deposit_basis_kind: "empty".into(),
+                deposit_basis_advance: field.into(),
+                ..Wizard::default()
+            };
+            assert!(Terms::parse(&form).is_err());
+            assert!(DepositBasis::from_form(&form).is_err());
+        }
+    }
+
+    #[test]
     fn deposit_validation_uses_original_terms_not_amended_rent() {
         let original = DepositBasis::declared(90_000, "empty", Some(1));
         assert!(validate_deposit_change(None, Some(90_000), true, Some(&original), false).is_ok());

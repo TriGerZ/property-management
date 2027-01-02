@@ -914,6 +914,35 @@ mod tests {
     }
 
     #[test]
+    fn deposit_review_distinguishes_an_upper_bound_from_a_verified_frequency() {
+        for (kind, cap) in [("empty", 50_101), ("furnished", 100_202)] {
+            for (original, current, amount, excess) in [
+                (None, None, cap, false),
+                (None, Some(2), cap, false),
+                (None, Some(2), cap + 1, true),
+                (Some(3), Some(2), cap, true),
+            ] {
+                let mut lease = example_contract(kind);
+                lease.rent_cents = Some(40_000); // A later rent is not the basis.
+                lease.deposit_basis_rent_cents = Some(50_101);
+                lease.deposit_basis_advance_months = original;
+                lease.advance_months = current;
+                lease.deposit_cents = Some(amount);
+                let html = build(lease, &Facts::new()).unwrap().render().unwrap();
+                assert_eq!(
+                    html.contains("Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt."),
+                    original.is_none()
+                );
+                assert_eq!(
+                    html.contains("Périodicité de paiement à vérifier."),
+                    current.is_none()
+                );
+                assert_eq!(html.contains("Dépôt excessif"), excess);
+            }
+        }
+    }
+
+    #[test]
     fn historical_lessor_declaration_is_independent_of_current_property_ownership() {
         for (ownership, display) in [("personal", "En propre"), ("sci", "SCI")] {
             for (declaration, months) in [("", None), ("family", Some(36)), ("company", Some(72))] {
