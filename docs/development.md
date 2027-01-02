@@ -131,7 +131,7 @@ cargo test --locked --lib --bins
 python3 scripts/check-compliance.py
 ```
 
-Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The web unit tests in `src/web/tests.rs` exercise template rendering, status and filter rules, input validation, response headers, and middleware in memory. They do not start PostgreSQL or open a network listener. Run only these tests with `cargo test --locked --bin property-management web::tests`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
+Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The feature suites under `src/web/tests/` exercise template rendering, status and filter rules, input validation, response headers, and middleware in memory. They do not start PostgreSQL or open a network listener. Run these suites with `cargo test --locked --bin property-management web::tests`, or a single suite with e.g. `cargo test --locked --bin property-management web::tests::receipts`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
 
 To measure unit-test coverage locally without an external account:
 
@@ -183,7 +183,7 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | `src/ledger/payments.rs`, `src/ledger/issuance.rs` | Confirmed-credit and receipt issuance transactions; own transaction and check order |
 | `src/ledger/postgres.rs` | Concrete SQL on the operations' supplied connections, including shared due lock/version/history guards |
 | `src/ledger/issuance/tests.rs` | In-memory receipt eligibility and PDF adapter unit tests |
-| `src/web/tests.rs` | Web unit tests without a live database or server |
+| `src/web/tests/` | Web unit tests without a live database or server |
 | `src/receipt.rs` | French receipt PDF generation |
 | `src/config.rs` | Startup environment parsing and redacted configuration errors |
 | `src/web/router.rs` | HTTP route and middleware assembly |

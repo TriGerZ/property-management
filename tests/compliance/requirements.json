@@ -45,7 +45,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/tests.rs",
+          "file": "src/web/tests/receipts.rs",
           "anchor": "fn refunded_prefix_keeps_manual_receipt_action_and_preserves_archives()"
         },
         {
