@@ -129,9 +129,10 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --lib --bins
 python3 scripts/check-compliance.py
+python3 scripts/check-markdown-links.py
 ```
 
-Rust unit tests are colocated with the implementation in `#[cfg(test)]` modules and run explicitly with `cargo test --locked --lib --bins`. The feature suites under `src/web/tests/` exercise template rendering, status and filter rules, input validation, response headers, and middleware in memory. They do not start PostgreSQL or open a network listener. Run these suites with `cargo test --locked --bin property-management web::tests`, or a single suite with e.g. `cargo test --locked --bin property-management web::tests::receipts`. The real integration tests live under `tests/integration/` (HTTP smoke test, migrations and demo) and never use a real portfolio.
+Rust unit tests use `#[cfg(test)]` modules, colocated with implementation or grouped where they share web fixtures. The six [web suites](../src/web/tests/) cover [HTTP](../src/web/tests/http.rs), [leases](../src/web/tests/leases.rs), [payments](../src/web/tests/payments.rs), [receipts](../src/web/tests/receipts.rs), [rendering](../src/web/tests/rendering.rs) and [settings](../src/web/tests/settings.rs). Shared fictional builders live in [tests/mod.rs](../src/web/tests/mod.rs); these tests do not start PostgreSQL or a network listener. Run the entire unit inventory with `cargo test --locked --lib --bins`, all web suites with `cargo test --locked --bin property-management web::tests`, or just receipts with `cargo test --locked --bin property-management web::tests::receipts`. Real integration tests remain under [tests/integration/](../tests/integration/), never against a real portfolio.
 
 To measure unit-test coverage locally without an external account:
 
@@ -153,19 +154,20 @@ bash scripts/integration.sh all
 bash scripts/integration.sh --no-build backend
 ```
 
-The runner builds the app once or uses the loaded image, then starts a unique temporary Compose project, unseeded PostgreSQL test database, loopback-only random port and one-time test token for each suite. Both the regular app and the regular demo can stay running. The app's guard rejects missing or invalid tokens and databases other than the two dedicated fictional database names; the smoke and browser suites independently require an empty database before writing. The demo lifecycle test also uses its own temporary project and guard, never the default user demo. Do not configure `INTEGRATION_TEST_TOKEN` on a regular installation. Never point any test directly at a live instance.
+The runner builds the app once or uses the loaded image, then starts a unique temporary Compose project, unseeded PostgreSQL test database, loopback-only random port and one-time test token for each suite. Before the backend's database starts, the [startup configuration test](../tests/integration/startup-config.sh) runs the packaged entry point without network access and uses a fictional non-Unicode database URL to test redacted failure. The browser and fictional demo lifecycle run concurrently in separate temporary Compose projects; the runner waits for both and propagates either failure. Both the regular app and the regular demo can stay running. The app's guard rejects missing or invalid tokens and databases other than the two dedicated fictional database names; the smoke and browser suites independently require an empty database before writing. The demo lifecycle test also uses its own temporary project and guard, never the default user demo. Do not configure `INTEGRATION_TEST_TOKEN` on a regular installation. Never point any test directly at a live instance.
 
-The same scripts execute in CI against the exact image built for that commit. It checks the following independent risks, without mocks:
+The same scripts execute in CI against the exact image built for that commit, using real PostgreSQL and HTTP interactions. They check the following independent risks:
 
 | Scenario | Test scope |
 | --- | --- |
+| Startup configuration | Real entry-point failure without exposing the fictional connection value |
 | Migrations and legacy data | Versioned schema upgrades; preserve archived receipts |
 | HTTP workflows | Properties, leases, partial periods, payments, receipts, failed requests and filters |
 | Concurrent requests | Duplicate payment reference, overlapping leases and receipt issuance |
 | Receipt history | Correct charge type from the original due even after a lease edit |
-| Backup/restore | Dump and restore into a fresh isolated database; compare records and archived PDF bytes |
-| Real browser | Lease wizard in Chromium, including mobile viewport, validation, totals and persisted lease; focused mobile WebKit navigation smoke |
-| Accessibility | Automated axe-core checks on visible wizard steps, history and main pages, WCAG 2.2 A/AA tags |
+| Backup/restore | Dump and restore into a fresh isolated database; compare records and archived PDF bytes; independently verify the [operator recovery procedure](../tests/integration/operator-recovery.sh) |
+| Real browser | Lease wizard and rent-to-receipt journey in Chromium, including mobile viewport, validation, payment preview, context, delivery filters and persisted data; focused mobile WebKit navigation smoke |
+| Accessibility | Keyboard and narrow reflow checks after document load (including the delayed-load regression and overflow negative control); automated axe-core checks on visible wizard steps, history and main pages, WCAG 2.2 A/AA tags |
 | Fictional demo | Relaunch without loss of user edits or archived bytes |
 
 Browser and axe tests are integration tests, not unit tests. Do not include them in the unit coverage percentage. See [compliance checks](compliance-checks.md) for what the legal and accessibility assertions prove and what remains outside automation. The current application is loopback-only; the origin guard is not an authentication mechanism. Review [backup and recovery](backup-restore.md) before entering real data.
@@ -177,13 +179,16 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | Path | Purpose |
 | --- | --- |
 | `src/rent.rs` | Domain model and settlement rules, pure Rust |
-| `src/web.rs` | HTTP module entry point and lease scheduling |
+| `src/web.rs` | HTTP module entry point, shared models and lease scheduling/revision/reconciliation |
 | `src/web/system.rs`, `src/web/properties.rs`, `src/web/settings.rs`, `src/web/pages.rs`, `src/web/receipts.rs` | Focused HTTP handlers and view models |
 | `src/web/payments.rs` | Decode and validate direct payment forms, map failures and redirect |
+| `src/ledger/mod.rs` | Ledger error and typed due/payment identifiers, named modules |
 | `src/ledger/payments.rs`, `src/ledger/issuance.rs` | Confirmed-credit and receipt issuance transactions; own transaction and check order |
 | `src/ledger/postgres.rs` | Concrete SQL on the operations' supplied connections, including shared due lock/version/history guards |
 | `src/ledger/issuance/tests.rs` | In-memory receipt eligibility and PDF adapter unit tests |
 | `src/web/tests/` | Web unit tests without a live database or server |
+| `src/web/compliance.rs`, `src/web/compliance/` | Review/save, contract and deposit evidence, follow-up tasks and presentation |
+| `src/obligations.rs` | Pure landlord-obligation and deposit rules |
 | `src/receipt.rs` | French receipt PDF generation |
 | `src/config.rs` | Startup environment parsing and redacted configuration errors |
 | `src/web/router.rs` | HTTP route and middleware assembly |
@@ -215,6 +220,16 @@ The protected `main` branch requires **CI gate** from GitHub Actions. It runs ev
 - On DB authentication failure, verify `.env` corresponds to the initialized database volume; do not delete a volume or rotate its password indiscriminately.
 - Never use actual tenant files, bank transactions, passwords or real property data in test fixtures, CI logs or Git history.
 - Keep technical design small. Add a new adapter, abstraction or service only when there is a real use case (KISS, SOLID, DRY, YAGNI).
+
+### Placing a change
+
+Use the [implemented module map and dependency rules](architecture.md#incremental-rust-module-layout) to find existing code before adding a new module.
+
+- Route, form, response or presentation change: use the appropriate `src/web/` feature module and its named router entry. Keep French errors and HTTP recovery at this boundary.
+- Confirmed-credit or receipt issuance change: change the concrete operation in `src/ledger/`; put its query in `ledger/postgres.rs`, passing the caller's connection. Do not start a second transaction or duplicate the shared version/history predicates. Keep unrelated feature SQL in its current module.
+- Pure settlement, dates or legal eligibility: reuse or extend `src/rent.rs` or `src/obligations.rs`; PDF layout belongs in `src/receipt.rs`. Keep test-only fixtures and helpers behind `#[cfg(test)]`.
+- Choose the smallest test layer that actually exercises the risk: pure rules and in-memory rendering/guards use Rust unit tests; real SQL, transactions, migrations, archived bytes and startup/restore use backend integration; navigation, forms, keyboard, viewport and automated accessibility use Playwright. Follow the regression procedure in [AGENTS.md](../AGENTS.md).
+- When moving a regulated-rule test, update its exact test name/path in [requirements.json](../tests/compliance/requirements.json) and run the [compliance checker](compliance-checks.md). List tests before/after with `cargo test --locked --lib --bins -- --list`; preserve their assertions and verify any renamed filter still selects the intended tests.
 
 ### Form validation recovery
 
