@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Virements à rapprocher · Gestion locative</title><link rel="icon" type="image/svg+xml" href="/identity-mark.svg"><link rel="stylesheet" href="/style.css"></head>
+<title>Virements à rapprocher · Gestion locative</title><link rel="icon" type="image/svg+xml" href="/identity-mark.svg"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body><a class="skip-link" href="#main">Aller au contenu principal</a>
 <main id="main" class="lease-review" tabindex="-1">
 <nav class="review-nav" aria-label="Navigation principale"><a href="/">Accueil</a><a href="/properties">Biens</a><a href="/rent">Loyers</a><a href="/documents">Documents</a><a href="/settings">Paramètres</a></nav>
@@ -36,16 +36,19 @@
 {% if credit.source().is_empty() %}<p class="callout">Ce versement avait été saisi directement sur un loyer. Renseignez sa source bancaire réelle avant un nouveau rapprochement ; l'ancien bailleur ne prouve pas la détention du compte.</p>
 {% else if self.has_target(credit) %}
 {% let retained = self.retained(credit.id, credit.revision, "allocate") %}
+{% let selected_target = draft.retained("target", "", retained) %}
 <form action="/bank-credits/{{ credit.id }}" method="post" class="form-panel">
 <input type="hidden" name="kind" value="allocate"><input type="hidden" name="revision" value="{{ credit.revision }}">
 <p>Choisissez l’échéance correspondant à ce versement entier. Aucun rapprochement automatique ni transfert bancaire ; un montant supérieur au solde créera un trop-perçu.</p>
-<label>Échéance à rapprocher<select name="target" required>
+<label>Échéance à rapprocher<select name="target" required data-verify-target aria-describedby="bank-target-summary-{{ credit.id }}">
 <option value="">Choisir une échéance</option>
-{% for target in self.targets_for(credit) %}
-<option value="{{ target.reference() }}" {% if draft.retained("target", "", retained)==target.reference() %}selected{% endif %}>{{ target.label }} · {{ target.tenant_name }} · {{ target.period_start.format("%d/%m/%Y") }} – {{ target.period_end.format("%d/%m/%Y") }} · solde {{ self.money(target.balance) }} · {% if target.ownership=="sci" %}SCI{% else %}En propre{% endif %} · {{ target.owner_name }} · {{ target.owner_address }}</option>
+{% for target in self.targets_for(credit) %}{% let verification = target.verification() %}
+<option value="{{ target.reference() }}" data-target-period="{{ verification.period }}" data-target-parties="{{ verification.parties }}" data-target-owner="{{ verification.owner }}" {% if selected_target==target.reference() %}selected{% endif %}>{{ verification.period }} · {{ verification.parties }} · {{ verification.owner }}</option>
 {% endfor %}
 </select></label>
-<label class="bank-confirmation"><input type="checkbox" name="confirm_owner" value="yes" required {% if draft.retained("confirm_owner", "", retained)=="yes" %}checked{% endif %}>Je confirme sur le relevé que ce versement concerne cette échéance et ce compte encaissant.</label>
+<div id="bank-target-summary-{{ credit.id }}" role="status" aria-atomic="true">{% include "target-verification.html" %}</div>
+<noscript><details class="target-fallback"><summary>Vérifier les échéances proposées</summary><p>Retrouvez le numéro sélectionné ci-dessous. Vérifiez à nouveau le compte si vous changez d’échéance, puis cochez la confirmation.</p><ul>{% for target in self.targets_for(credit) %}{% let verification = target.verification() %}<li>{{ verification.period }} · {{ verification.parties }} · {{ verification.owner }}</li>{% endfor %}</ul></details></noscript>
+<label class="bank-confirmation"><input type="checkbox" name="confirm_owner" value="yes" required {% if self.has_selected_target(credit, selected_target) && draft.retained("confirm_owner", "", retained)=="yes" %}checked{% endif %}>Je confirme sur le relevé que ce versement concerne cette échéance et ce compte encaissant.</label>
 <label>Motif et justificatif<input name="reason" required maxlength="200" value="{{ draft.retained("reason", "", retained) }}"></label>
 <button class="btn primary" type="submit">Rapprocher le virement entier</button>
 </form>

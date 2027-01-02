@@ -19,10 +19,12 @@
       {% else if *action=="transfer" %}
       <input type="hidden" name="source_version" value="{{ review.amendments.version() }}">
       <p>Le versement entier de {{ self.display_money(tx.amount_cents) }} € sera retiré de cette échéance et affecté à la destination. Le solde indiqué est celui d'avant le transfert (négatif = trop-perçu).</p>
-      <label>Nouvelle échéance du même bailleur<select name="target" required>
+      <label>Nouvelle échéance du même bailleur<select name="target" required data-verify-target aria-describedby="transfer-target-summary-{{ tx.payment_id }}">
         <option value="">Choisir une échéance</option>
-        {% for t in review.targets %}<option value="{{ t.reference() }}" {% if draft.retained("target", "", retained)==t.reference() %}selected{% endif %}>{{ t.label }} · {{ t.tenant_name }} · {{ t.period_start.format("%d/%m/%Y") }} – {{ t.period_end.format("%d/%m/%Y") }} · solde {{ self.display_money(t.balance) }} € · n° {{ t.id }}</option>{% endfor %}
+        {% for t in review.targets %}{% let verification = t.verification(self.display_money(t.balance)) %}<option value="{{ t.reference() }}" data-target-period="{{ verification.period }}" data-target-parties="{{ verification.parties }}" data-target-owner="{{ verification.owner }}" {% if draft.retained("target", "", retained)==t.reference() %}selected{% endif %}>{{ verification.period }} · {{ verification.parties }} · {{ verification.owner }}</option>{% endfor %}
       </select></label>
+      <div id="transfer-target-summary-{{ tx.payment_id }}" role="status" aria-atomic="true">{% include "target-verification.html" %}</div>
+      <noscript><details class="target-fallback"><summary>Vérifier les échéances proposées</summary><p>Retrouvez le numéro sélectionné ci-dessous et vérifiez l’échéance avant de réaffecter le versement.</p><ul>{% for t in review.targets %}{% let verification = t.verification(self.display_money(t.balance)) %}<li>{{ verification.period }} · {{ verification.parties }} · {{ verification.owner }}</li>{% endfor %}</ul></details></noscript>
       {% else if *action=="unmatch" %}
       <input type="hidden" name="source_version" value="{{ review.amendments.version() }}">
       <p>Le crédit réel de {{ self.display_money(tx.amount_cents) }} € ne sera plus affecté à cette échéance. Il restera dans « Virements à rapprocher », avec sa référence, sa date et son montant inchangés. Aucun remboursement ni annulation bancaire.</p>

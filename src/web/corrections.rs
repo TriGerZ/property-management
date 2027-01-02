@@ -42,11 +42,24 @@ pub(super) struct Target {
     pub(super) period_start: NaiveDate,
     pub(super) period_end: NaiveDate,
     pub(super) balance: i64,
+    ownership: String,
+    owner_name: String,
+    owner_address: String,
 }
 
 impl Target {
     pub(super) fn reference(&self) -> String {
         format!("{}:{}", self.version, self.balance)
+    }
+
+    pub(super) fn verification(&self, balance: String) -> super::TargetVerification {
+        super::TargetVerification::new(
+            self.id,
+            (self.period_start, self.period_end),
+            format!("{balance} €"),
+            (&self.label, &self.tenant_name),
+            (&self.ownership, &self.owner_name, &self.owner_address),
+        )
     }
 }
 
@@ -77,7 +90,8 @@ impl Review {
 const TARGETS: &str = concat!(
     "SELECT l.id,",
     super::due_amendments::due_version_sql!(),
-    " AS version,l.label,l.tenant_name,l.period_start,l.period_end,l.expected-l.paid AS balance
+    " AS version,l.label,l.tenant_name,l.period_start,l.period_end,l.expected-l.paid AS balance,
+    d.ownership,d.owner_name,d.owner_address
     FROM rent_dues s JOIN rent_dues d ON s.ownership=d.ownership AND s.owner_name=d.owner_name
     AND s.owner_address=d.owner_address JOIN rent_ledger l ON l.id=d.id
     WHERE s.id=$1 AND s.id<>d.id AND NOT s.reconciliation_required AND NOT d.reconciliation_required AND s.identity_confirmed AND d.identity_confirmed AND NOT l.issued
@@ -365,6 +379,9 @@ mod tests {
             period_start: day,
             period_end: day,
             balance: -100,
+            ownership: "personal".into(),
+            owner_name: "Fictional owner".into(),
+            owner_address: "Fictional address".into(),
         };
         assert_eq!(target.reference(), "20:8:5:3:-100");
         assert_eq!(target_id(&target.reference()), Some(20));
@@ -408,6 +425,9 @@ mod tests {
             period_start: day,
             period_end: day,
             balance: 100_000,
+            ownership: "personal".into(),
+            owner_name: "Fictional owner".into(),
+            owner_address: "Fictional address".into(),
         });
         fn actions(html: &str, id: i64) -> Vec<&str> {
             html.split(&format!("action=\"/payments/{id}/corrections"))
