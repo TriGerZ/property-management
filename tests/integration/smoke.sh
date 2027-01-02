@@ -309,6 +309,7 @@ grep -Fq 'action="/payment-receipts/1?version=' "$tmp/partial-detail.html"
 race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /payment-receipts/1 '' /payment-receipts/1 ''
 expect_race_pair '303,303'
 [[ $(sql 'SELECT count(*) FROM payment_receipts WHERE payment_id=1') == 1 ]]
+[[ $(sql 'SELECT delivered_on IS NULL FROM payment_receipt_deliveries WHERE payment_id=1') == t ]]
 request -fsS "$base/payment-receipts/1" -o "$tmp/partial-receipt.pdf"
 head -c 5 "$tmp/partial-receipt.pdf" | grep -q '^%PDF-'
 issue_document /payment-receipts/1 "/rent/1#payment-1"
@@ -374,6 +375,7 @@ post_request 303 1 "requested_on=$today&consent=no&delivered_on=&channel="
 race 'SELECT id FROM rent_dues WHERE id=1 FOR UPDATE' /receipts/1 '' /receipts/1 ''
 expect_race_pair '303,303'
 [[ $(sql 'SELECT count(*) FROM receipts WHERE due_id=1') == 1 ]]
+[[ $(sql 'SELECT delivered_on IS NULL FROM receipt_requests WHERE due_id=1') == t ]]
 get 200 '/?month=2020-01'
 grep -Fq 'Quittance à remettre' "$tmp/response"
 post_request 400 1 "$delivery&consent=no"
@@ -1362,6 +1364,10 @@ bank_matched_due=$(sql "SELECT due_id FROM allocated_payments WHERE id=$bank_id"
 [[ $(sql "SELECT count(*) FROM payments WHERE external_reference='BANK-PENDING'") == 1 ]]
 [[ $(sql "SELECT paid FROM rent_ledger WHERE id=$bank_matched_due") == 10000 ]]
 [[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$bank_matched_due") == 0 ]]
+# Replaying the allocated personal reference against an equal SCI due cannot move it.
+post 409 /payments "due_id=$bank_sci&external_reference=BANK-PENDING&amount=100&received_on=2024-01-06"
+[[ $(sql "SELECT due_id FROM allocated_payments WHERE id=$bank_id") == "$bank_matched_due" ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$bank_sci") == 0 ]]
 # A stale receipt form cannot issue after this standalone allocation changes the due.
 if [[ "$bank_matched_due" == "$bank_jan" ]]; then
   bank_old_issue_version=$bank_jan_version
