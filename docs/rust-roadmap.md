@@ -17,7 +17,7 @@ The checked first-stage items were completed in [PR #67](https://github.com/TriG
   | Submit the same issuance twice concurrently | One archived document remains. Repeat downloads return identical bytes. |
   | Edit lease details after issuance | Archived bytes, recipient and amounts stay unchanged. Issuance alone never records delivery. |
 
-- [x] **2. Extract the issuance operations.** `issue_receipt` and `issue_payment_receipt` in [receipts.rs](../src/web/receipts.rs) call the two transaction operations in [issuance.rs](https://github.com/TriGerZ/property-management/blob/43a22884a2a2fd0c30f0400a45a7dfb01f08061d/src/web/issuance.rs). Keep request decoding, redirects and HTTP errors in the handlers. Give each operation a clear transaction boundary covering locking, revision checks, eligibility and archival. Share only identical steps. Preserve lock order and existing retry behavior. Finish when the baseline passes unchanged and the operations can run without constructing an HTTP request.
+- [x] **2. Extract the issuance operations.** `issue_receipt` and `issue_payment_receipt` in [receipts.rs](../src/web/receipts.rs) call the two transaction operations in [issuance.rs](../src/ledger/issuance.rs). Keep request decoding, redirects and HTTP errors in the handlers. Give each operation a clear transaction boundary covering locking, revision checks, eligibility and archival. Share only identical steps. Preserve lock order and existing retry behavior. Finish when the baseline passes unchanged and the operations can run without constructing an HTTP request.
 
 ## P1 — Improve reliability during normal operation
 

@@ -127,30 +127,6 @@ impl Amendments {
     }
 }
 
-#[derive(Deserialize)]
-pub struct IssuanceVersion {
-    version: Option<String>,
-}
-
-impl IssuanceVersion {
-    fn matches(&self, s: &Snapshot) -> bool {
-        match self.version.as_deref() {
-            Some(version) => version == s.version,
-            None => !s.has_amendments,
-        }
-    }
-
-    pub(super) async fn verify(&self, db: &mut PgConnection, id: i64) -> Result<()> {
-        let s: Snapshot = sqlx::query_as(SNAPSHOT).bind(id).fetch_one(db).await?;
-        if !self.matches(&s) {
-            return Err(AppError::Invalid(
-                "Les données de l’échéance ont changé. Vérifiez le décompte et les coordonnées puis relancez la génération.",
-            ));
-        }
-        Ok(())
-    }
-}
-
 pub(super) async fn review(pool: &PgPool, id: i64) -> Result<Amendments> {
     Ok(Amendments {
         current: sqlx::query_as(SNAPSHOT)
@@ -412,20 +388,14 @@ mod tests {
     #[test]
     fn issuance_requires_current_version_of_amended_due() {
         let mut s = snapshot();
-        let missing = IssuanceVersion { version: None };
-        let observed = IssuanceVersion {
-            version: Some(s.version.clone()),
-        };
-        assert!(missing.matches(&s));
-        assert!(observed.matches(&s));
+        let observed = s.version.clone();
+        assert!(s.matches_issuance_observation(None));
+        assert!(s.matches_issuance_observation(Some(&observed)));
         s.has_amendments = true;
         s.version = "11".into();
-        assert!(!missing.matches(&s));
-        assert!(!observed.matches(&s));
-        let current = IssuanceVersion {
-            version: Some(s.version.clone()),
-        };
-        assert!(current.matches(&s));
+        assert!(!s.matches_issuance_observation(None));
+        assert!(!s.matches_issuance_observation(Some(&observed)));
+        assert!(s.matches_issuance_observation(Some(&s.version)));
         assert_eq!(s.identity().tenant_name, s.tenant_name);
         let amendments = Amendments {
             current: Some(s),

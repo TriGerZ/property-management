@@ -6,11 +6,10 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use chrono::{Datelike, NaiveDate};
-use property_management::rent::RentDue;
 use serde::Deserialize;
 use sqlx::{FromRow, PgPool};
 
-use crate::{ledger::postgres::lock_due, receipt};
+use crate::ledger::postgres::lock_due;
 
 mod corrections;
 pub use corrections::{confirm_identity, correct_payment};
@@ -949,35 +948,6 @@ pub async fn partial(State(pool): State<PgPool>, Form(f): Form<PartialForm>) -> 
         f.start.format("%Y-%m")
     )))
 }
-// A refund is an outgoing event; the current allocation projection cannot
-// attest to the amount originally received or the cumulative balance on that
-// earlier day. Find the first refunded credit in each explicitly associated
-// due in one grouped scan, including fully refunded zero and undated legacy
-// refund revisions. Before dated refunds were introduced, the application
-// allowed a subsequent date correction or transfer. Include that same credit's
-// currently recorded association/date too, without discarding its historical
-// refund evidence or treating unrelated credits as refunded. payment_state
-// retains zero allocations; the tuple order matches payment_receipt_ledger.
-macro_rules! partial_refund_history_sql {
-    () => {
-        "payment_receipt_ledger ledger LEFT JOIN (
-          SELECT DISTINCT ON (associated.due_id) associated.due_id AS refunded_due,
-                 associated.credit_date,c.payment_id AS credit_id
-          FROM payment_changes c JOIN payment_state state ON state.id=c.payment_id
-          CROSS JOIN LATERAL (VALUES (c.due_id,c.received_on),(c.from_due,c.received_on),
-              (state.due_id,state.received_on)) associated(due_id,credit_date)
-          WHERE c.kind='refund' AND associated.due_id IS NOT NULL
-          ORDER BY associated.due_id,associated.credit_date,c.payment_id
-        ) refund_history ON refund_history.refunded_due=ledger.due_id"
-    };
-}
-
-macro_rules! partial_refund_prefix_sql {
-    () => {
-        "coalesce((refund_history.credit_date,refund_history.credit_id)<=(ledger.received_on,ledger.payment_id),false) AS receipt_refund_prefix"
-    };
-}
-
 const MANUAL_PARTIAL_RECEIPT: &str = "Un remboursement est enregistré sur ce versement ou un versement antérieur de cette échéance. Le décompte affiche les affectations actuelles, pas le cumul historique à la date du versement. Établissez et transmettez le reçu manuellement à partir des justificatifs, hors application.";
 
 #[derive(Deserialize)]
@@ -1015,114 +985,13 @@ pub async fn confirm_reconciliation(
     Ok(Redirect::to(&format!("/rent/{id}#reconciliation")))
 }
 
-// Shared schedule and refund macros above are visible to both issuance and pages.
-mod issuance;
+// Shared schedule macros above are visible to pages.
 mod pages;
 mod receipts;
 pub use pages::{detail, due_detail, page};
 pub use receipts::{
     download_payment_receipt, download_receipt, issue_payment_receipt, issue_receipt,
 };
-
-#[derive(FromRow)]
-struct ReceiptData {
-    landlord_name: String,
-    landlord_address: String,
-    receipt_city: String,
-    tenant_name: String,
-    tenant_postal_address: String,
-    address: String,
-    period_start: NaiveDate,
-    period_end: NaiveDate,
-    last_payment: Option<NaiveDate>,
-    charge_type: String,
-    rent_cents: i64,
-    charges_cents: i64,
-    paid_cents: i64,
-    demo: bool,
-}
-async fn receipt_data(db: &mut sqlx::PgConnection, id: i64) -> Result<ReceiptData> {
-    sqlx::query_as::<_,ReceiptData>(
-            "SELECT coalesce(d.owner_name,'') AS landlord_name,coalesce(d.owner_address,'') AS landlord_address,
-             coalesce(owner.receipt_city,'') receipt_city,d.tenant_name,d.tenant_address tenant_postal_address,
-             d.rental_address AS address,d.period_start,d.period_end,l.last_payment,coalesce(d.charge_type,'') charge_type,
-             d.rent_cents,d.charges_cents,l.paid AS paid_cents,current_database()='portfolio_demo' demo
-             FROM rent_dues d JOIN rent_ledger l ON l.id=d.id LEFT JOIN landlord owner ON true
-             WHERE d.id=$1 AND d.identity_confirmed"
-        ).bind(id).fetch_optional(db).await?.ok_or(AppError::Invalid("Vérifiez les coordonnées historiques de cette échéance avant émission."))
-}
-
-impl ReceiptData {
-    fn full_payment_date(&self) -> Result<NaiveDate> {
-        if !(RentDue {
-            rent_cents: self.rent_cents as u64,
-            charges_cents: self.charges_cents as u64,
-        })
-        .receipt_eligible(self.paid_cents as u64)
-        .map_err(|_| AppError::Invalid("Échéance invalide"))?
-        {
-            return Err(AppError::Invalid(
-                "Quittance impossible : paiement non intégralement rapproché",
-            ));
-        }
-        self.last_payment
-            .ok_or(AppError::Invalid("Date de paiement manquante"))
-    }
-
-    fn pdf(
-        &self,
-        paid_on: NaiveDate,
-        issue_date: NaiveDate,
-        partial: Option<receipt::PartialSettlement>,
-    ) -> Result<Vec<u8>> {
-        let doc = receipt::Receipt {
-            landlord: &self.landlord_name,
-            landlord_address: &self.landlord_address,
-            tenant: &self.tenant_name,
-            tenant_postal_address: &self.tenant_postal_address,
-            address: &self.address,
-            period_start: &self.period_start.format("%d/%m/%Y").to_string(),
-            period_end: &self.period_end.format("%d/%m/%Y").to_string(),
-            paid_on: &paid_on.format("%d/%m/%Y").to_string(),
-            issued_on: &issue_date.format("%d/%m/%Y").to_string(),
-            issued_at: &self.receipt_city,
-            charge_type: &self.charge_type,
-            rent_cents: self.rent_cents,
-            charges_cents: self.charges_cents,
-            demo: self.demo,
-        };
-        match partial {
-            Some(partial) => receipt::generate_partial(&doc, partial),
-            None => receipt::generate(&doc),
-        }
-        .inspect_err(|_| tracing::warn!(failure = "pdf", "PDF rendering failed"))
-        .map_err(AppError::Invalid)
-    }
-}
-
-#[derive(FromRow)]
-struct PartialCredit {
-    received_on: NaiveDate,
-    amount_cents: i64,
-    paid_to_date: i64,
-    receipt_eligible: bool,
-    receipt_refund_prefix: bool,
-    receipt_issued: bool,
-}
-
-impl PartialCredit {
-    fn validate_new_receipt(&self, final_issued: bool) -> Result<()> {
-        if final_issued || !self.receipt_eligible {
-            return Err(AppError::Invalid(
-                "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",
-            ));
-        }
-        if self.receipt_refund_prefix {
-            return Err(AppError::Invalid(MANUAL_PARTIAL_RECEIPT));
-        }
-        Ok(())
-    }
-}
 
 #[cfg(test)]
 mod tests;

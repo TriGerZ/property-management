@@ -89,6 +89,24 @@ impl From<LedgerError> for AppError {
             LedgerError::ProtectedReceiptHistory => Self::Invalid(
                 "Cette opération modifierait un reçu déjà émis. Vérifiez la chronologie des versements.",
             ),
+            LedgerError::StaleIssuanceVersion => Self::Invalid(
+                "Les données de l’échéance ont changé. Vérifiez le décompte et les coordonnées puis relancez la génération.",
+            ),
+            LedgerError::UnconfirmedReceiptIdentity => Self::Invalid(
+                "Vérifiez les coordonnées historiques de cette échéance avant émission.",
+            ),
+            LedgerError::InvalidDue => Self::Invalid("Échéance invalide"),
+            LedgerError::NotFullySettled => {
+                Self::Invalid("Quittance impossible : paiement non intégralement rapproché")
+            }
+            LedgerError::MissingPaymentDate => Self::Invalid("Date de paiement manquante"),
+            LedgerError::PartialReceiptUnavailable => Self::Invalid(
+                "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",
+            ),
+            LedgerError::ManualPartialReceiptRequired => {
+                Self::Invalid(super::MANUAL_PARTIAL_RECEIPT)
+            }
+            LedgerError::PdfRendering(message) => Self::Invalid(message),
             LedgerError::Missing => Self::Missing,
             LedgerError::Database(error) => Self::Database(error),
         }
@@ -213,6 +231,46 @@ mod tests {
                 LedgerError::ProtectedReceiptHistory,
                 StatusCode::BAD_REQUEST,
                 "Cette opération modifierait un reçu déjà émis. Vérifiez la chronologie des versements.",
+            ),
+            (
+                LedgerError::StaleIssuanceVersion,
+                StatusCode::BAD_REQUEST,
+                "Les données de l’échéance ont changé. Vérifiez le décompte et les coordonnées puis relancez la génération.",
+            ),
+            (
+                LedgerError::UnconfirmedReceiptIdentity,
+                StatusCode::BAD_REQUEST,
+                "Vérifiez les coordonnées historiques de cette échéance avant émission.",
+            ),
+            (
+                LedgerError::InvalidDue,
+                StatusCode::BAD_REQUEST,
+                "Échéance invalide",
+            ),
+            (
+                LedgerError::NotFullySettled,
+                StatusCode::BAD_REQUEST,
+                "Quittance impossible : paiement non intégralement rapproché",
+            ),
+            (
+                LedgerError::MissingPaymentDate,
+                StatusCode::BAD_REQUEST,
+                "Date de paiement manquante",
+            ),
+            (
+                LedgerError::PartialReceiptUnavailable,
+                StatusCode::BAD_REQUEST,
+                "Reçu partiel indisponible : ce versement ne laisse pas de solde ou une quittance a déjà été émise.",
+            ),
+            (
+                LedgerError::ManualPartialReceiptRequired,
+                StatusCode::BAD_REQUEST,
+                super::super::MANUAL_PARTIAL_RECEIPT,
+            ),
+            (
+                LedgerError::PdfRendering("Montant invalide"),
+                StatusCode::BAD_REQUEST,
+                "Montant invalide",
             ),
             (
                 LedgerError::Missing,

@@ -1,7 +1,10 @@
 //! Recording a confirmed direct credit owns the transaction and its check order.
 use super::{
     LedgerError, Result,
-    postgres::{lock_due, protect_history, verify_payment_version},
+    postgres::{
+        business_date, insert_confirmed_payment, lock_due, payment_reference_exists,
+        protect_history, verify_payment_version,
+    },
 };
 use chrono::NaiveDate;
 use sqlx::PgPool;
@@ -17,9 +20,10 @@ pub(crate) async fn record_confirmed_credit(
     received_on: NaiveDate,
     amount: i64,
 ) -> Result<()> {
-    let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
-        .fetch_one(pool)
-        .await?;
+    let today = {
+        let mut connection = pool.acquire().await?;
+        business_date(&mut connection).await?
+    };
     if received_on > today {
         return Err(LedgerError::InvalidCreditDate);
     }
@@ -27,11 +31,7 @@ pub(crate) async fn record_confirmed_credit(
     let issued = lock_due(&mut tx, due_id).await?;
     // A replayed form remains a duplicate after a payment or receipt changed
     // the observed snapshot. The unique constraint also covers cross-route races.
-    let duplicate: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE external_reference=$1)")
-            .bind(reference)
-            .fetch_one(&mut *tx)
-            .await?;
+    let duplicate = payment_reference_exists(&mut tx, reference).await?;
     if duplicate {
         return Err(LedgerError::DuplicatePaymentReference);
     }
@@ -39,16 +39,8 @@ pub(crate) async fn record_confirmed_credit(
         return Err(LedgerError::ReceiptAlreadyIssued);
     }
     verify_payment_version(&mut tx, due_id, observed_version).await?;
-    let payment_id = sqlx::query_scalar::<_,i64>(
-        "INSERT INTO payments(due_id,external_reference,received_on,amount_cents) VALUES($1,$2,$3,$4)
-         ON CONFLICT (external_reference) DO NOTHING RETURNING id",
-    )
-    .bind(due_id)
-    .bind(reference)
-    .bind(received_on)
-    .bind(amount)
-    .fetch_optional(&mut *tx)
-    .await?.ok_or(LedgerError::DuplicatePaymentReference)?;
+    let payment_id =
+        insert_confirmed_payment(&mut tx, due_id, reference, received_on, amount).await?;
     protect_history(&mut tx, due_id, received_on, payment_id).await?;
     tx.commit().await?;
     Ok(())
