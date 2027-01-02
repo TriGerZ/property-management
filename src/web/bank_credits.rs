@@ -3,6 +3,7 @@ use super::{
     AppError, Form, Html, NaiveDate, Path, PgPool, Redirect, Result, State, Template, cents,
     corrections, forms::Draft, lock_due, required,
 };
+use crate::ledger::{DueId, PaymentId};
 use serde::Deserialize;
 use sqlx::{FromRow, PgConnection};
 
@@ -379,7 +380,7 @@ pub async fn action(
     // allocation corrections and preventing a due/payment lock cycle.
     let target_due = if f.kind == "allocate" {
         let target = target_id(&f.target)?;
-        if lock_due(&mut tx, target).await? {
+        if lock_due(&mut tx, DueId(target)).await? {
             return Err(AppError::Invalid(
                 "Quittance déjà émise ; laissez le crédit non rapproché.",
             ));
@@ -418,7 +419,13 @@ pub async fn action(
                 ));
             }
             // Never change a prefix attested by an archived partial receipt.
-            corrections::protect_history(&mut tx, target.id, credit.received_on, id).await?;
+            corrections::protect_history(
+                &mut tx,
+                DueId(target.id),
+                credit.received_on,
+                PaymentId(id),
+            )
+            .await?;
             sqlx::query("INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason,
                  bank_ownership,bank_owner_name,bank_owner_address) VALUES($1,NULL,$2,$3,$4,'allocate',$5,$6,$7,$8)")
                 .bind(id).bind(target.id).bind(credit.amount_cents).bind(credit.received_on).bind(reason)

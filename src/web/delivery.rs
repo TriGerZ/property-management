@@ -1,5 +1,6 @@
 //! Track the operator's declarations about actual signed handover, not PDF generation.
 use super::{AppError, Form, Path, PgPool, Redirect, Result, State, lock_due, required};
+use crate::ledger::DueId;
 use chrono::NaiveDate;
 use serde::Deserialize;
 use sqlx::{FromRow, PgConnection};
@@ -131,7 +132,7 @@ pub async fn request(
     Form(f): Form<FullRequest>,
 ) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
-    lock_due(&mut tx, id).await?;
+    lock_due(&mut tx, DueId(id)).await?;
     super::document_review::guard_standard(&mut tx, false, id).await?;
     let state = request_state(&mut tx, id).await?;
     state.verify(&f.request_revision)?;
@@ -212,7 +213,7 @@ pub async fn correct_request(
     Form(f): Form<RequestCorrection>,
 ) -> Result<Redirect> {
     let mut tx = pool.begin().await?;
-    if lock_due(&mut tx, id).await? {
+    if lock_due(&mut tx, DueId(id)).await? {
         return Err(AppError::Invalid(
             "Quittance déjà émise. Utilisez les corrections du document.",
         ));
@@ -336,7 +337,7 @@ pub async fn partial_delivery(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::Missing)?;
-    let final_issued = lock_due(&mut tx, due_id).await?;
+    let final_issued = lock_due(&mut tx, DueId(due_id)).await?;
     super::document_review::guard_standard(&mut tx, true, id).await?;
     // Recheck the archive against the locked due: an unissued or reallocated
     // payment cannot acquire a delivery record for the wrong document.

@@ -3,6 +3,17 @@ pub(crate) mod issuance;
 pub(crate) mod payments;
 pub(crate) mod postgres;
 
+// Keep PostgreSQL bigint identities distinct throughout ledger operations.
+// Typed SQLx helpers encode/decode the same values; the web boundary converts
+// route and form IDs explicitly without changing the domain library.
+#[derive(Clone, Copy, sqlx::Type)]
+#[sqlx(transparent)]
+pub(crate) struct DueId(pub(crate) i64);
+
+#[derive(Clone, Copy, sqlx::Type)]
+#[sqlx(transparent)]
+pub(crate) struct PaymentId(pub(crate) i64);
+
 #[derive(Debug)]
 pub(crate) enum LedgerError {
     InvalidCreditDate,

@@ -483,6 +483,29 @@ jan=$(sql "SELECT id FROM rent_ledger WHERE property_id=$other_id AND period_sta
 feb=$(sql "SELECT id FROM rent_ledger WHERE property_id=$other_id AND period_start='2024-02-01'")
 [[ "$jan" =~ ^[1-9][0-9]*$ && "$feb" =~ ^[1-9][0-9]*$ ]]
 post 303 /payments "due_id=$jan&external_reference=TEST-RACE-JAN-1&received_on=2024-01-05&amount=600"
+# These fresh fixture IDs belong to different sequences: the payment number
+# also names an unrelated due. A partial receipt must resolve the allocation,
+# lock the correct due, archive by payment ID and redirect to the actual due.
+jan_payment=$(sql "SELECT id FROM payments WHERE external_reference='TEST-RACE-JAN-1'")
+[[ "$jan_payment" != "$jan" ]]
+[[ $(sql "SELECT count(*) FROM rent_dues WHERE id=$jan_payment AND id<>$jan") == 1 ]]
+[[ $(sql "SELECT due_id FROM allocated_payments WHERE id=$jan_payment") == "$jan" ]]
+control_snapshot=$(sql "SELECT md5(to_jsonb(d)::text) FROM rent_dues d WHERE id=$jan_payment")
+post 400 "/receipts/$jan" ''
+# Both requests must queue on the actual due row, not the unrelated row
+# that happens to have the same number as this payment.
+race "SELECT id FROM rent_dues WHERE id=$jan FOR UPDATE" "/payment-receipts/$jan_payment" '' "/payment-receipts/$jan_payment" ''
+expect_race_pair '303,303'
+issue_document "/payment-receipts/$jan_payment" "/rent/$jan#payment-$jan_payment"
+[[ $(sql "SELECT count(*) FROM payment_receipts r JOIN allocated_payments a ON a.id=r.payment_id WHERE a.due_id=$jan AND r.payment_id=$jan_payment AND r.paid_at_issue=60000 AND r.tenant_name_at_issue='Second tenant'") == 1 ]]
+[[ $(sql "SELECT count(*) FROM payment_receipt_deliveries WHERE payment_id=$jan_payment AND delivered_on IS NULL") == 1 ]]
+[[ $(sql "SELECT md5(to_jsonb(d)::text) FROM rent_dues d WHERE id=$jan_payment") == "$control_snapshot" ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$jan_payment") == 0 ]]
+[[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$jan_payment") == 0 ]]
+request -fsS "$base/payment-receipts/$jan_payment" -o "$tmp/jan-partial.pdf"
+issue_document "/payment-receipts/$jan_payment" "/rent/$jan#payment-$jan_payment"
+request -fsS "$base/payment-receipts/$jan_payment" -o "$tmp/jan-partial-retry.pdf"
+cmp "$tmp/jan-partial.pdf" "$tmp/jan-partial-retry.pdf"
 # Whether issuance or the last credit wins the lock, the accounting result
 # must settle exactly and any generated PDF must be tied to that full payment.
 race "SELECT id FROM rent_dues WHERE id=$jan FOR UPDATE" /payments "due_id=$jan&external_reference=TEST-RACE-JAN-2&received_on=2024-01-06&amount=400" "/receipts/$jan" ''
@@ -499,6 +522,14 @@ request -fsS "$base/receipts/$jan" -o "$tmp/jan.pdf"
 issue_document "/receipts/$jan" "/rent/$jan#receipt-action"
 request -fsS "$base/receipts/$jan" -o "$tmp/jan-retry.pdf"
 cmp "$tmp/jan.pdf" "$tmp/jan-retry.pdf"
+issue_document "/payment-receipts/$jan_payment" "/rent/$jan#payment-$jan_payment"
+request -fsS "$base/payment-receipts/$jan_payment" -o "$tmp/jan-partial-after-full.pdf"
+cmp "$tmp/jan-partial.pdf" "$tmp/jan-partial-after-full.pdf"
+[[ $(sql "SELECT count(*) FROM payment_receipts WHERE payment_id=$jan_payment") == 1 ]]
+[[ $(sql "SELECT count(*) FROM payment_receipt_deliveries WHERE payment_id=$jan_payment AND delivered_on IS NULL") == 1 ]]
+[[ $(sql "SELECT md5(to_jsonb(d)::text) FROM rent_dues d WHERE id=$jan_payment") == "$control_snapshot" ]]
+[[ $(sql "SELECT paid FROM rent_ledger WHERE id=$jan_payment") == 0 ]]
+[[ $(sql "SELECT count(*) FROM receipts WHERE due_id=$jan_payment") == 0 ]]
 # No fabricated request when a new full receipt is voluntarily delivered.
 [[ $(sql "SELECT count(*) FROM receipt_requests WHERE due_id=$jan AND requested_on IS NULL AND delivered_on IS NULL") == 1 ]]
 get 200 '/?month=2020-01'

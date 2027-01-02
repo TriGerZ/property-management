@@ -6,8 +6,11 @@ use super::{
 use serde::Deserialize;
 use sqlx::{FromRow, PgConnection};
 
-use crate::ledger::postgres::{SNAPSHOT, Snapshot};
 pub(super) use crate::ledger::postgres::{due_version_sql, verify_payment_version};
+use crate::ledger::{
+    DueId,
+    postgres::{SNAPSHOT, Snapshot},
+};
 
 impl Snapshot {
     pub(super) fn identity(&self) -> super::corrections::Identity {
@@ -243,7 +246,7 @@ async fn amend_locked(db: &mut PgConnection, id: i64, form: &Amendment) -> Resul
             .bind(id).fetch_optional(&mut *db).await?.ok_or(AppError::Missing)?;
     }
     // All payment, document, transfer and departure operations take this same due lock.
-    if lock_due(db, id).await? {
+    if lock_due(db, DueId(id)).await? {
         return Err(AppError::Invalid(
             "Quittance déjà émise ; conservez le document original.",
         ));

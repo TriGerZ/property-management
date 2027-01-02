@@ -1,6 +1,6 @@
 //! HTTP boundary for a confirmed direct credit.
 use super::{AppError, Form, NaiveDate, PgPool, Redirect, Result, State, cents, required};
-use crate::ledger::payments::record_confirmed_credit;
+use crate::ledger::{DueId, payments::record_confirmed_credit};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -26,7 +26,7 @@ pub async fn create_payment(
     }
     record_confirmed_credit(
         &pool,
-        f.due_id,
+        DueId(f.due_id),
         &f.due_version,
         reference,
         f.received_on,

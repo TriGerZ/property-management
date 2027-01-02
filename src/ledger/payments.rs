@@ -1,6 +1,6 @@
 //! Recording a confirmed direct credit owns the transaction and its check order.
 use super::{
-    LedgerError, Result,
+    DueId, LedgerError, Result,
     postgres::{
         business_date, insert_confirmed_payment, lock_due, payment_reference_exists,
         protect_history, verify_payment_version,
@@ -14,7 +14,7 @@ use sqlx::PgPool;
 /// The business date uses PostgreSQL, as do the guarded accounting writes.
 pub(crate) async fn record_confirmed_credit(
     pool: &PgPool,
-    due_id: i64,
+    due_id: DueId,
     observed_version: &str,
     reference: &str,
     received_on: NaiveDate,

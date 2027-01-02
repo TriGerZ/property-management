@@ -1,5 +1,5 @@
 //! Shared PostgreSQL guards on the caller's connection; no transaction ownership.
-use super::{LedgerError, Result};
+use super::{DueId, LedgerError, PaymentId, Result};
 use chrono::NaiveDate;
 use sqlx::{FromRow, PgConnection};
 
@@ -52,7 +52,7 @@ pub(crate) const SNAPSHOT: &str = concat!(
 );
 
 // Serialize both operations before reading the settlement or archived receipt.
-pub(crate) async fn lock_due(db: &mut sqlx::PgConnection, id: i64) -> Result<bool> {
+pub(crate) async fn lock_due(db: &mut sqlx::PgConnection, id: DueId) -> Result<bool> {
     let reconciliation_required: bool = sqlx::query_scalar(
         "SELECT reconciliation_required FROM rent_dues WHERE id=$1 AND cancelled_at IS NULL FOR UPDATE",
     )
@@ -77,7 +77,7 @@ pub(crate) async fn lock_due(db: &mut sqlx::PgConnection, id: i64) -> Result<boo
 // The caller holds the due lock before reading this version.
 pub(crate) async fn verify_payment_version(
     db: &mut PgConnection,
-    id: i64,
+    id: DueId,
     observed: &str,
 ) -> Result<()> {
     let current: Snapshot = sqlx::query_as(SNAPSHOT).bind(id).fetch_one(db).await?;
@@ -91,9 +91,9 @@ pub(crate) async fn verify_payment_version(
 // the archived prefix. This also protects receipts predating paid_at_issue.
 pub(crate) async fn protect_history(
     db: &mut sqlx::PgConnection,
-    due: i64,
+    due: DueId,
     date: NaiveDate,
-    id: i64,
+    id: PaymentId,
 ) -> Result<()> {
     let protected: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM payment_receipt_ledger
@@ -168,7 +168,7 @@ pub(super) struct PartialCredit {
     pub(super) receipt_issued: bool,
 }
 
-pub(super) async fn receipt_data(db: &mut sqlx::PgConnection, id: i64) -> Result<ReceiptData> {
+pub(super) async fn receipt_data(db: &mut sqlx::PgConnection, id: DueId) -> Result<ReceiptData> {
     sqlx::query_as::<_,ReceiptData>(
             "SELECT coalesce(d.owner_name,'') AS landlord_name,coalesce(d.owner_address,'') AS landlord_address,
              coalesce(owner.receipt_city,'') receipt_city,d.tenant_name,d.tenant_address tenant_postal_address,
@@ -199,12 +199,12 @@ pub(super) async fn payment_reference_exists(
 
 pub(super) async fn insert_confirmed_payment(
     db: &mut PgConnection,
-    due_id: i64,
+    due_id: DueId,
     reference: &str,
     received_on: NaiveDate,
     amount: i64,
-) -> Result<i64> {
-    sqlx::query_scalar::<_,i64>(
+) -> Result<PaymentId> {
+    sqlx::query_scalar::<_,PaymentId>(
         "INSERT INTO payments(due_id,external_reference,received_on,amount_cents) VALUES($1,$2,$3,$4)
          ON CONFLICT (external_reference) DO NOTHING RETURNING id",
     )
@@ -218,8 +218,8 @@ pub(super) async fn insert_confirmed_payment(
 
 pub(super) async fn allocated_due_for_payment(
     db: &mut PgConnection,
-    payment_id: i64,
-) -> Result<i64> {
+    payment_id: PaymentId,
+) -> Result<DueId> {
     sqlx::query_scalar("SELECT due_id FROM allocated_payments WHERE id=$1")
         .bind(payment_id)
         .fetch_optional(db)
@@ -229,8 +229,8 @@ pub(super) async fn allocated_due_for_payment(
 
 pub(super) async fn partial_credit(
     db: &mut PgConnection,
-    payment_id: i64,
-    due_id: i64,
+    payment_id: PaymentId,
+    due_id: DueId,
 ) -> Result<PartialCredit> {
     Ok(sqlx::query_as::<_, PartialCredit>(concat!(
         "SELECT received_on,amount_cents,paid_to_date,receipt_eligible,receipt_issued,",
@@ -247,7 +247,7 @@ pub(super) async fn partial_credit(
 
 pub(super) async fn archive_full(
     db: &mut PgConnection,
-    due_id: i64,
+    due_id: DueId,
     issued_on: NaiveDate,
     pdf: Vec<u8>,
     tenant_name: &str,
@@ -270,7 +270,7 @@ pub(super) async fn archive_full(
 
 pub(super) async fn archive_partial(
     db: &mut PgConnection,
-    payment_id: i64,
+    payment_id: PaymentId,
     issued_on: NaiveDate,
     pdf: Vec<u8>,
     tenant_name: &str,
@@ -301,7 +301,7 @@ impl Snapshot {
 
 pub(super) async fn verify_issuance_version(
     db: &mut PgConnection,
-    id: i64,
+    id: DueId,
     observed: Option<&str>,
 ) -> Result<()> {
     let snapshot: Snapshot = sqlx::query_as(SNAPSHOT).bind(id).fetch_one(db).await?;

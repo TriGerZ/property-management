@@ -1,6 +1,6 @@
 //! HTTP issuance and archived PDF download routes.
 use super::{AppError, Result, pdf_download};
-use crate::ledger::issuance;
+use crate::ledger::{DueId, PaymentId, issuance};
 use axum::{
     extract::{Path, Query, State},
     response::{Redirect, Response},
@@ -18,7 +18,7 @@ pub async fn issue_receipt(
     Path(id): Path<i64>,
     Query(version): Query<IssuanceVersion>,
 ) -> Result<Redirect> {
-    issuance::issue_full(&pool, id, version.version.as_deref()).await?;
+    issuance::issue_full(&pool, DueId(id), version.version.as_deref()).await?;
     Ok(Redirect::to(&format!("/rent/{id}#receipt-action")))
 }
 pub async fn download_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Response> {
@@ -35,8 +35,8 @@ pub async fn issue_payment_receipt(
     Path(id): Path<i64>,
     Query(version): Query<IssuanceVersion>,
 ) -> Result<Redirect> {
-    let due_id = issuance::issue_partial(&pool, id, version.version.as_deref()).await?;
-    Ok(Redirect::to(&format!("/rent/{due_id}#payment-{id}")))
+    let due_id = issuance::issue_partial(&pool, PaymentId(id), version.version.as_deref()).await?;
+    Ok(Redirect::to(&format!("/rent/{}#payment-{id}", due_id.0)))
 }
 
 pub async fn download_payment_receipt(
