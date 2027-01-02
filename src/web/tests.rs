@@ -5,6 +5,7 @@ use super::{
     dues::summarize_dues,
     navigation::{paginate_documents, paginate_rents},
     pages::{Lease, Pending, adjacent_month},
+    payments::PaymentForm,
     properties::{Property, PropertyForm},
     settings::Profile,
     validation::{valid_rooms, valid_row_version, valid_surface},

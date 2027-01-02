@@ -1,5 +1,7 @@
 //! HTTP request guards, error mapping and file responses.
 
+use crate::ledger::LedgerError;
+
 use axum::{
     body::Body,
     extract::{MatchedPath, Request},
@@ -68,6 +70,28 @@ pub enum AppError {
 impl From<sqlx::Error> for AppError {
     fn from(value: sqlx::Error) -> Self {
         Self::Database(value)
+    }
+}
+impl From<LedgerError> for AppError {
+    fn from(value: LedgerError) -> Self {
+        match value {
+            LedgerError::InvalidCreditDate => Self::Invalid("Montant ou date de crédit invalide"),
+            LedgerError::ProtectedDue => {
+                Self::Invalid("Décompte initial protégé : aucune nouvelle opération autorisée.")
+            }
+            LedgerError::DuplicatePaymentReference => Self::DuplicatePaymentReference,
+            LedgerError::ReceiptAlreadyIssued => Self::Invalid(
+                "Quittance déjà émise ; paiement supplémentaire à rapprocher séparément",
+            ),
+            LedgerError::StaleDueVersion => Self::Invalid(
+                "L’échéance a changé. Vérifiez le nouveau décompte et les coordonnées avant de ressaisir le paiement.",
+            ),
+            LedgerError::ProtectedReceiptHistory => Self::Invalid(
+                "Cette opération modifierait un reçu déjà émis. Vérifiez la chronologie des versements.",
+            ),
+            LedgerError::Missing => Self::Missing,
+            LedgerError::Database(error) => Self::Database(error),
+        }
     }
 }
 impl From<askama::Error> for AppError {
@@ -150,4 +174,78 @@ pub(super) fn pdf_download(pdf: Vec<u8>, name: &str, id: i64) -> Result<Response
         pdf,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::forms::ErrorMessage;
+    use super::*;
+
+    #[tokio::test]
+    async fn ledger_errors_preserve_french_status_and_recovery_message() {
+        let cases = [
+            (
+                LedgerError::InvalidCreditDate,
+                StatusCode::BAD_REQUEST,
+                "Montant ou date de crédit invalide",
+            ),
+            (
+                LedgerError::ProtectedDue,
+                StatusCode::BAD_REQUEST,
+                "Décompte initial protégé : aucune nouvelle opération autorisée.",
+            ),
+            (
+                LedgerError::DuplicatePaymentReference,
+                StatusCode::CONFLICT,
+                "Cette référence de paiement existe déjà. Aucun paiement supplémentaire n’a été enregistré.",
+            ),
+            (
+                LedgerError::ReceiptAlreadyIssued,
+                StatusCode::BAD_REQUEST,
+                "Quittance déjà émise ; paiement supplémentaire à rapprocher séparément",
+            ),
+            (
+                LedgerError::StaleDueVersion,
+                StatusCode::BAD_REQUEST,
+                "L’échéance a changé. Vérifiez le nouveau décompte et les coordonnées avant de ressaisir le paiement.",
+            ),
+            (
+                LedgerError::ProtectedReceiptHistory,
+                StatusCode::BAD_REQUEST,
+                "Cette opération modifierait un reçu déjà émis. Vérifiez la chronologie des versements.",
+            ),
+            (
+                LedgerError::Missing,
+                StatusCode::NOT_FOUND,
+                "Élément introuvable",
+            ),
+            (
+                LedgerError::Database(sqlx::Error::RowNotFound),
+                StatusCode::NOT_FOUND,
+                "Élément introuvable",
+            ),
+            (
+                LedgerError::Database(sqlx::Error::PoolClosed),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Service temporairement indisponible. Vérifiez le résultat enregistré avant de réessayer.",
+            ),
+            (
+                LedgerError::Database(sqlx::Error::Protocol("FICTITIOUS CONNECTION VALUE".into())),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Erreur interne. Vérifiez le résultat enregistré avant de réessayer.",
+            ),
+        ];
+        for (error, status, message) in cases {
+            let response = AppError::from(error).into_response();
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                response.extensions().get::<ErrorMessage>().unwrap().0,
+                message
+            );
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), message.as_bytes());
+        }
+    }
 }

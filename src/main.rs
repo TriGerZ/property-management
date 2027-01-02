@@ -7,6 +7,7 @@ use std::{env, net::SocketAddr};
 use tracing_subscriber::prelude::*;
 
 mod integration_guard;
+mod ledger;
 mod receipt;
 mod web;
 

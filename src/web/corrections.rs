@@ -175,30 +175,7 @@ pub async fn confirm_identity(
     Ok(Redirect::to(&format!("/rent/{id}")))
 }
 
-// Caller holds the due lock. A same-day credit with a higher ID sorts after
-// the archived prefix. This also protects receipts predating paid_at_issue.
-pub(super) async fn protect_history(
-    db: &mut sqlx::PgConnection,
-    due: i64,
-    date: NaiveDate,
-    id: i64,
-) -> Result<()> {
-    let protected: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM payment_receipt_ledger
-        WHERE due_id=$1 AND receipt_issued AND (received_on,payment_id)>=($2,$3))",
-    )
-    .bind(due)
-    .bind(date)
-    .bind(id)
-    .fetch_one(db)
-    .await?;
-    if protected {
-        return Err(AppError::Invalid(
-            "Cette opération modifierait un reçu déjà émis. Vérifiez la chronologie des versements.",
-        ));
-    }
-    Ok(())
-}
+pub(super) use crate::ledger::postgres::protect_history;
 
 #[derive(Deserialize)]
 pub struct Correction {

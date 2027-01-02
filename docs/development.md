@@ -177,8 +177,10 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | Path | Purpose |
 | --- | --- |
 | `src/rent.rs` | Domain model and settlement rules, pure Rust |
-| `src/web.rs` | HTTP module entry point, lease scheduling, payment logic and receipt helpers |
+| `src/web.rs` | HTTP module entry point, lease scheduling and receipt helpers |
 | `src/web/system.rs`, `src/web/properties.rs`, `src/web/settings.rs`, `src/web/pages.rs`, `src/web/receipts.rs` | Focused HTTP handlers and view models |
+| `src/web/payments.rs` | Decode and validate direct payment forms, map failures and redirect |
+| `src/ledger/payments.rs`, `src/ledger/postgres.rs` | Confirmed-credit transaction and shared due lock/version/history SQL guards |
 | `src/web/tests.rs` | Web unit tests without a live database or server |
 | `src/receipt.rs` | French receipt PDF generation |
 | `src/main.rs` | Configuration, migrations, runtime and router |
