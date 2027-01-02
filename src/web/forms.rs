@@ -308,7 +308,7 @@ impl Target {
                 return super::bank_credits::page_with_draft(pool, draft).await;
             }
             Self::DocumentReview(partial, n) => {
-                return document_review::review_with_draft(pool, partial, n, draft).await;
+                return document_review::review_with_draft(pool, partial, n, draft, context).await;
             }
             _ => "due",
         };
@@ -386,7 +386,7 @@ pub async fn recover_forms(State(pool): State<PgPool>, request: Request, next: N
     {
         return next.run(request).await;
     }
-    let context = if target.due_context() {
+    let context = if target.due_context() || matches!(target, Target::DocumentReview(..)) {
         RentReturn::from_uri(request.uri())
     } else {
         None
@@ -462,7 +462,9 @@ pub async fn recover_forms(State(pool): State<PgPool>, request: Request, next: N
     if let Some(context) = &context {
         // When the outcome is uncertain, an unresolved payment-receipt target
         // can still return safely to its known list context without DB access.
-        if draft.back == "/rent" {
+        if matches!(target, Target::DocumentReview(..)) {
+            draft.back = format!("{}?{}", draft.back, context.query());
+        } else if draft.back == "/rent" {
             draft.back = context.list_url();
         } else if let Some(back) = context.decorate_due_path(&draft.back) {
             draft.back = back;

@@ -530,6 +530,21 @@ fn navigation_and_filters_remain_scoped_to_the_property() {
 }
 
 #[test]
+fn archive_links_retain_the_selected_document_and_list() {
+    let mut page = example_page();
+    page.section = "documents".into();
+    page.browse.search = "Érable & Cie".into();
+    page.browse.document_type = "all".into();
+    page.dues[0].issued = true;
+    page.partial_receipts = page.payments.clone();
+    let html = page.render().unwrap();
+    assert!(html.contains("/rent/12?from=documents"));
+    assert!(html.contains("/documents/recu/7/correction?from=documents"));
+    assert!(html.contains("id=\"quittance-12\""));
+    assert!(html.contains("id=\"recu-7\""));
+}
+
+#[test]
 fn archived_documents_show_distinct_downloads_and_truthful_delivery_status() {
     let mut page = example_page();
     page.section = "documents".into();
@@ -1661,8 +1676,8 @@ fn lists_bound_results_preserve_filter_context_and_encode_search() {
     assert!(html.contains("page=3") && html.contains("Suivant"));
     assert!(html.contains("Tout l’historique"));
     assert_eq!(
-        page.due_url(12, "#payment-form"),
-        "/rent/12?from=rent&month=&filter=late&property=1&page=2#payment-form"
+        page.due_url(12, "#payment-form", "due"),
+        "/rent/12?from=rent&month=&filter=late&property=1&page=2&row=due-12#payment-form"
     );
     page.section = "documents".into();
     page.browse.search = "Érable & Cie".into();
