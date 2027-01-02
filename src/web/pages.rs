@@ -407,6 +407,7 @@ pub struct PageQuery {
     pub(super) property: Option<i64>,
     pub(super) search: Option<String>,
     pub(super) document_type: Option<String>,
+    pub(super) delivery: Option<String>,
     pub(super) page: Option<usize>,
     pub(super) from: Option<String>,
     pub(super) pending: Option<u8>,
@@ -776,6 +777,23 @@ async fn render_impl(
     } else {
         Default::default()
     };
+    let document_reviews = if matches!(section, "" | "rent" | "documents" | "due") {
+        document_review::states(&pool).await?
+    } else {
+        vec![]
+    };
+    let delivery = navigation::DELIVERY_FILTERS
+        .iter()
+        .find(|(key, _)| Some(*key) == q.delivery.as_deref())
+        .map_or("all", |(key, _)| *key);
+    if section == "documents" {
+        navigation::filter_deliveries(
+            &mut dues,
+            &mut partial_receipts,
+            delivery,
+            &document_reviews,
+        );
+    }
     let pagination = match section {
         "rent" => paginate_rents(&mut dues, page_number),
         "documents" => paginate_documents(
@@ -807,11 +825,6 @@ async fn render_impl(
     } else {
         String::new()
     };
-    let document_reviews = if matches!(section, "" | "rent" | "documents" | "due") {
-        document_review::states(&pool).await?
-    } else {
-        vec![]
-    };
     // A rectification has its own action; the original is not a new delivery task.
     tasks.retain(|d| {
         !d.issued
@@ -829,6 +842,7 @@ async fn render_impl(
         property_id: if id.is_some() { 0 } else { selected_property },
         search,
         document_type,
+        delivery,
         pagination,
         identity_pending,
         back_url,
