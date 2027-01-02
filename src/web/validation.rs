@@ -74,3 +74,9 @@ pub(super) fn check_due(rent: i64, charges: i64) -> Result<()> {
         Ok(())
     }
 }
+
+pub(super) fn valid_row_version(version: &str) -> bool {
+    version
+        .parse::<u32>()
+        .is_ok_and(|value| value > 0 && value.to_string() == version)
+}
