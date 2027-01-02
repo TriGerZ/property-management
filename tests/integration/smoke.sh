@@ -2239,7 +2239,7 @@ for unknown_kind in empty furnished; do
   unknown_due_snapshot=$(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE id=$unknown_due")
   [[ -n "$unknown_due_snapshot" ]]
   get 200 "/leases/$unknown_lease/review"
-  grep -Fq 'Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt.' "$tmp/response"
+  grep -Fq "Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt." "$tmp/response"
   grep -Fq 'Périodicité de paiement à vérifier.' "$tmp/response"
   assert_absent 'Dépôt excessif' "$tmp/response"
 
@@ -2249,7 +2249,7 @@ for unknown_kind in empty furnished; do
   post 303 /leases "id=$unknown_lease&$unknown_edit&advance_months=2"
   [[ $(sql "SELECT advance_months=2 AND deposit_basis_advance_months IS NULL FROM leases WHERE id=$unknown_lease") == t ]]
   get 200 "/leases/$unknown_lease/review"
-  grep -Fq 'Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt.' "$tmp/response"
+  grep -Fq "Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt." "$tmp/response"
   assert_absent 'Périodicité de paiement à vérifier.' "$tmp/response"
   assert_absent 'Dépôt excessif' "$tmp/response"
 
@@ -2260,7 +2260,7 @@ for unknown_kind in empty furnished; do
   [[ $(sql "SELECT to_jsonb(d) FROM rent_dues d WHERE id=$unknown_due") == "$unknown_due_snapshot" ]]
   get 200 "/leases/$unknown_lease/review"
   grep -Fq 'Dépôt excessif' "$tmp/response"
-  assert_absent 'Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt.' "$tmp/response"
+  assert_absent "Régime ou périodicité d’origine à vérifier pour confirmer le plafond du dépôt." "$tmp/response"
 done
 
 # A future, unsigned plan is not a signed deposit. Initial corrections may
