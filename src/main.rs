@@ -51,7 +51,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = router(pool);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind, "Local application started");
-    axum::serve(listener, app).await?;
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(unix)]
+    let shutdown = async move {
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    };
+    #[cfg(not(unix))]
+    let shutdown = tokio::signal::ctrl_c();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            if shutdown.await.is_err() {
+                tracing::error!("Shutdown signal listener failed");
+            }
+            tracing::info!("Draining active requests");
+        })
+        .await?;
     Ok(())
 }
 

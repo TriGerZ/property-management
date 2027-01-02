@@ -51,8 +51,15 @@ run_suite() (
   [[ "$TEST_BASE_URL" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
   if [[ "$selected" == backend ]]; then
     echo '=== Backend HTTP and concurrent PostgreSQL operations ==='
+    export TEST_APP_CONTAINER
+    TEST_APP_CONTAINER=$("${stack[@]}" ps -q app)
     bash tests/integration/smoke.sh
-    if grep -Fq '23505' <<< "$("${stack[@]}" logs app 2>&1)"; then
+    # Restarting the app can change its ephemeral host port.
+    TEST_BASE_URL="http://$("${stack[@]}" port app 8080)"
+    app_logs=$(docker logs "$TEST_APP_CONTAINER" 2>&1)
+    grep -Fq 'failure="database" sqlstate=57014' <<< "$app_logs"
+    grep -Fq 'route=/receipts/{id} status=500' <<< "$app_logs"
+    if grep -Fq 'sqlstate=23505' <<< "$app_logs"; then
       echo 'Unexpected unique-constraint error in the application log.' >&2
       exit 1
     fi
