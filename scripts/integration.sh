@@ -53,7 +53,7 @@ run_suite() (
     echo '=== Backend HTTP and concurrent PostgreSQL operations ==='
     export TEST_APP_CONTAINER
     TEST_APP_CONTAINER=$("${stack[@]}" ps -q app)
-    bash tests/integration/smoke.sh
+    time bash tests/integration/smoke.sh
     # Restarting the app can change its ephemeral host port.
     TEST_BASE_URL="http://$("${stack[@]}" port app 8080)"
     app_logs=$(docker logs "$TEST_APP_CONTAINER" 2>&1)
@@ -64,9 +64,9 @@ run_suite() (
       exit 1
     fi
     echo '=== Historical charge snapshot ==='
-    bash tests/integration/charge-history.sh
+    time bash tests/integration/charge-history.sh
     echo '=== Backup and restore ==='
-    bash tests/integration/backup-restore.sh
+    time bash tests/integration/backup-restore.sh
   else
     echo '=== Browser and accessibility ==='
     for _ in {1..60}; do
