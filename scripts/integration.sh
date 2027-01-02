@@ -53,7 +53,7 @@ run_suite() (
     echo '=== Backend HTTP and concurrent PostgreSQL operations ==='
     export TEST_APP_CONTAINER
     TEST_APP_CONTAINER=$("${stack[@]}" ps -q app)
-    bash tests/integration/smoke.sh
+    time bash tests/integration/smoke.sh
     # Restarting the app can change its ephemeral host port.
     TEST_BASE_URL="http://$("${stack[@]}" port app 8080)"
     app_logs=$(docker logs "$TEST_APP_CONTAINER" 2>&1)
@@ -64,9 +64,9 @@ run_suite() (
       exit 1
     fi
     echo '=== Historical charge snapshot ==='
-    bash tests/integration/charge-history.sh
+    time bash tests/integration/charge-history.sh
     echo '=== Backup and restore ==='
-    bash tests/integration/backup-restore.sh
+    time bash tests/integration/backup-restore.sh
   else
     echo '=== Browser and accessibility ==='
     for _ in {1..60}; do
@@ -84,8 +84,16 @@ if [[ "$suite" == browser || "$suite" == all ]]; then
     npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
     (cd tests/integration/browser && npx --no-install playwright install --only-shell chromium webkit)
   fi
-  run_suite browser
-  bash tests/integration/demo-lifecycle.sh
+  # Independent Compose projects use separate databases and ephemeral ports.
+  # Wait for both cleanups and propagate a failure from either suite.
+  run_suite browser &
+  browser_pid=$!
+  bash tests/integration/demo-lifecycle.sh &
+  demo_pid=$!
+  status=0
+  wait "$browser_pid" || status=$?
+  wait "$demo_pid" || status=$?
+  exit "$status"
 else
   echo 'Browser tests skipped locally. Run WITH_BROWSER=1 bash scripts/integration.sh to enable them.'
 fi

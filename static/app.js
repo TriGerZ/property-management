@@ -1,3 +1,42 @@
+// Mirror the server's decimal syntax and per-field maximum in cents.
+const amountPattern = String.raw`\s*[0-9]+([,.][0-9]{0,2})?\s*`;
+const amountFormat = new RegExp("^" + amountPattern + "$");
+
+function cents(value) {
+  if (!amountFormat.test(value)) return null;
+  const [whole, fraction = ""] = value.trim().split(/[,.]/);
+  const amount = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  return Number.isSafeInteger(amount) && amount <= 100_000_000_000 ? amount : null;
+}
+
+const preview = document.querySelector("#payment-preview");
+if (preview) {
+  const amount = preview.closest("form").elements.amount;
+  const balance = Number(preview.dataset.balance);
+  const euros = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" });
+
+  function updatePaymentPreview() {
+    const payment = cents(amount.value);
+    if (!payment) {
+      preview.textContent = "";
+      preview.className = "";
+      return;
+    }
+    const remaining = balance - payment;
+    const difference = euros.format(Math.abs(remaining) / 100);
+    preview.className = remaining < 0 ? "callout warning" : "callout";
+    preview.textContent = remaining < 0
+      ? `Trop-perçu prévu de ${difference}. Vérifiez le montant avant de confirmer.`
+      : remaining > 0
+        ? `Paiement partiel prévu. Il restera ${difference} à recevoir.`
+        : "Paiement intégral prévu. Le solde sera nul.";
+  }
+
+  amount.addEventListener("input", updatePaymentPreview);
+  window.addEventListener("pageshow", updatePaymentPreview);
+  updatePaymentPreview();
+}
+
 const form = document.querySelector("#wizard");
 if (form) {
   const steps = form.querySelectorAll("section");
@@ -6,18 +45,8 @@ if (form) {
   const fields = form.elements;
   let index = 0;
   let trackingChoiceStart = fields.start_on.value;
-  // Mirror the server's decimal syntax and per-field maximum in cents.
-  const amountPattern = String.raw`\s*[0-9]+([,.][0-9]{0,2})?\s*`;
-  const amountFormat = new RegExp("^" + amountPattern + "$");
   const amountFields = [fields.rent, fields.charges, fields.deposit];
   for (const field of amountFields) field.pattern = amountPattern;
-
-  function cents(value) {
-    if (!amountFormat.test(value)) return null;
-    const [whole, fraction = ""] = value.trim().split(/[,.]/);
-    const amount = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-    return Number.isSafeInteger(amount) && amount <= 100_000_000_000 ? amount : null;
-  }
 
   function update() {
     const choice = fields.free_window.selectedOptions[0];

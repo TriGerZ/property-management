@@ -542,6 +542,7 @@ fn archived_documents_show_distinct_downloads_and_truthful_delivery_status() {
     assert!(html.contains("href=\"/receipts/12\""));
     assert!(html.contains("href=\"/payment-receipts/7\""));
     assert!(html.contains("Remplacé par la quittance"));
+    assert!(html.contains("name=\"delivery\""));
     assert!(html.contains("Remise non renseignée (historique)"));
     assert!(!html.contains("action=\"/receipts/12?version="));
     assert!(!html.contains("action=\"/payment-receipts/7?version="));
@@ -1671,6 +1672,52 @@ fn lists_bound_results_preserve_filter_context_and_encode_search() {
 }
 
 #[test]
+fn pending_delivery_excludes_historical_and_corrected_originals_before_pagination() {
+    let page = example_page();
+    let mut dues: Vec<_> = (1..=13)
+        .map(|id| Due {
+            id,
+            issued: true,
+            paid: page.dues[0].expected,
+            delivery_tracked: id != 1,
+            reconciliation_required: id == 2,
+            ..page.dues[0].clone()
+        })
+        .collect();
+    let mut receipts = vec![Payment {
+        payment_id: 3,
+        receipt_issued: true,
+        delivery_tracked: true,
+        ..page.payments[0].clone()
+    }];
+    let review = document_review::ReviewState {
+        partial: false,
+        id: 3,
+        label: "Fictional property".into(),
+        tenant: "Example tenant".into(),
+        period_start: page.today,
+        blocked: false,
+        rectification: "rectification_open".into(),
+        replacement_pending: false,
+    };
+    let mut historical = dues.clone();
+    navigation::filter_deliveries(&mut historical, &mut Vec::new(), "historical", &[]);
+    assert_eq!(historical.iter().map(|d| d.id).collect::<Vec<_>>(), [1, 2]);
+    navigation::filter_deliveries(&mut dues, &mut receipts, "pending", &[review]);
+    assert!(dues.iter().all(|d| d.id > 3));
+    assert_eq!(
+        receipts.len(),
+        1,
+        "The same numeric ID can name a different receipt"
+    );
+    let window = paginate_documents(&mut dues, &mut receipts, None, "all", "", 2);
+    assert_eq!(
+        (window.total, window.current, dues.len() + receipts.len()),
+        (11, 2, 1)
+    );
+}
+
+#[test]
 fn mixed_document_pages_are_bounded_and_filter_by_period_type_and_literal_search() {
     let sample = example_page();
     let mut dues: Vec<_> = (1..=12)
@@ -1937,6 +1984,11 @@ fn global_tasks_distinguish_held_periods_and_actual_document_delivery() {
     tx.receipt_issued = true;
     tx.delivery_tracked = true;
     page.browse.identity_pending.insert(tx.due_id);
+    assert!(
+        page.render()
+            .unwrap()
+            .contains("/documents?delivery=pending")
+    );
     let actions = page.action_items();
     assert_eq!(actions.len(), 5);
     assert_eq!(

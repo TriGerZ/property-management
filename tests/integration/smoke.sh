@@ -21,8 +21,27 @@ lock_fd=''
 request() {
   curl --noproxy '*' --connect-timeout 5 --max-time 30 "$@"
 }
+# Reuse one autocommit session for sequential reads. Duplicate the pipe
+# descriptors so command substitutions can use them too.
+psql_cmd=(docker exec -i "$db_container" sh /opt/pm/as-owner.sh psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1)
+coproc reader { exec "${psql_cmd[@]}" -v AUTOCOMMIT=on; }
+reader_pid=$!
+read_end="read-end-$(openssl rand -hex 16)"
+exec {sql_in}>&"${reader[1]}" {sql_out}<&"${reader[0]}"
 sql() {
-  docker exec "$db_container" sh /opt/pm/as-owner.sh psql -X -qAt -U "$db_user" -d "$db_name" -v ON_ERROR_STOP=1 -c "$1"
+  local line
+  # Preserve psql -c transaction boundaries for writes and compound commands.
+  if [[ $1 != SELECT\ * || $1 == *';'* || $1 == *\\* ]]; then
+    "${psql_cmd[@]}" -c "$1" </dev/null
+    return
+  fi
+  printf '%s;\n\\echo %s\n' "$1" "$read_end" >&"$sql_in" || return 1
+  while IFS= read -r -t 30 line <&"$sql_out"; do
+    if [[ $line == "$read_end" ]]; then return 0; fi
+    printf '%s\n' "$line"
+  done
+  echo 'PostgreSQL read session failed or timed out.' >&2
+  return 1
 }
 release_lock() {
   if [[ -n "$lock_pid" ]]; then
@@ -34,6 +53,7 @@ release_lock() {
 }
 cleanup() {
   release_lock || true
+  if [[ -n "$reader_pid" ]]; then kill "$reader_pid" 2>/dev/null || true; fi
   wait || true
   rm -rf "$tmp"
 }
@@ -3284,3 +3304,8 @@ pdftotext -layout "$tmp/response" "$tmp/owner-version.pdf.txt"
 grep -Fq 'Corrected Fictional Owner' "$tmp/owner-version.pdf.txt"
 grep -Fq 'Corrected Fictional City' "$tmp/owner-version.pdf.txt"
 echo 'Observed property and settings versions, initial/row races, draft recovery, duplicate confirmation and new confirmed owners passed.'
+
+# Surface a failed client even when an empty SQL result was expected.
+printf '\\q\n' >&"$sql_in"
+wait "$reader_pid"
+reader_pid=''
