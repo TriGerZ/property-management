@@ -1,5 +1,7 @@
 # Architecture — Property Management
 
+See the [Rust engineering roadmap](rust-roadmap.md) for prioritized changes and acceptance criteria.
+
 ## Constraints and principles
 
 A private, single-user application with a French responsive UI and French tenant-facing receipts, but English code, comments, logs and documentation. No tenant accounts, role management or multi-tenant infrastructure. Apply KISS, SOLID, DRY and YAGNI: one modular deployable application and PostgreSQL. Local Docker Compose first; no additional paid service. The host must be running for local automated processing. A future Kubernetes deployment can reuse the same OCI image and use Argo CD for GitOps. Do not introduce Kubernetes resources in the MVP.
