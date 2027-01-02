@@ -1,4 +1,4 @@
-FROM rust:1.101.0-bookworm AS build
+FROM rust:1.101.0-slim-bookworm AS build
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock build.rs ./
