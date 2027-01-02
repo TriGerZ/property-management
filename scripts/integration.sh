@@ -84,8 +84,16 @@ if [[ "$suite" == browser || "$suite" == all ]]; then
     npm ci --prefix tests/integration/browser --ignore-scripts --no-audit --no-fund
     (cd tests/integration/browser && npx --no-install playwright install --only-shell chromium webkit)
   fi
-  run_suite browser
-  bash tests/integration/demo-lifecycle.sh
+  # Independent Compose projects use separate databases and ephemeral ports.
+  # Wait for both cleanups and propagate a failure from either suite.
+  run_suite browser &
+  browser_pid=$!
+  bash tests/integration/demo-lifecycle.sh &
+  demo_pid=$!
+  status=0
+  wait "$browser_pid" || status=$?
+  wait "$demo_pid" || status=$?
+  exit "$status"
 else
   echo 'Browser tests skipped locally. Run WITH_BROWSER=1 bash scripts/integration.sh to enable them.'
 fi
