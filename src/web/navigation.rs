@@ -373,12 +373,38 @@ impl Page {
         format!("{}?{query}", self.list_path())
     }
 
-    pub(super) fn period_url(&self, month: &str) -> String {
+    pub(super) fn rent_filters(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("all", "Tous les statuts"),
+            ("received", "Avec versement"),
+            ("outstanding", "Reste à recevoir"),
+            ("paid", "Payé"),
+            ("late", "En retard"),
+            ("partial", "Partiel"),
+            ("upcoming", "À venir"),
+            ("reconciliation", "À régulariser"),
+            ("overpaid", "Trop-perçu"),
+        ]
+    }
+
+    fn filtered_rent_url(&self, month: &str, status: &str, property: i64) -> String {
         format!(
             "{}?{}",
             self.rent_path(),
-            rent_query(month, &self.filter, self.browse.property_id, 1)
+            rent_query(month, status, property, 1)
         )
+    }
+
+    pub(super) fn period_url(&self, month: &str) -> String {
+        self.filtered_rent_url(month, &self.filter, self.browse.property_id)
+    }
+
+    pub(super) fn clear_status_url(&self) -> String {
+        self.filtered_rent_url(&self.month_filter, "all", self.browse.property_id)
+    }
+
+    pub(super) fn clear_property_url(&self) -> String {
+        self.filtered_rent_url(&self.month_filter, &self.filter, 0)
     }
 
     pub(super) fn current_period_url(&self) -> String {

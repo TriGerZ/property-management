@@ -1238,6 +1238,34 @@ fn dashboard_summary_uses_selected_month_but_keeps_actions_from_all_periods() {
 }
 
 #[test]
+fn rent_shortcuts_follow_the_selected_month_and_property_scope() {
+    let mut page = example_page();
+    page.section = "rent".into();
+    page.filter = "late".into();
+    page.month_filter = "2026-12".into();
+    page.property.id = 1;
+    let html = page.render().unwrap();
+    assert!(html.contains("Mois suivant"));
+    assert!(html.contains(&format!(
+        "/properties/{}/rent?month=2027-01",
+        page.property.id
+    )));
+    assert!(html.contains("Retirer le filtre de statut"));
+    assert!(!html.contains("Retirer le filtre de bien"));
+    page.previous_month = "0000-12".into();
+    assert!(!page.render().unwrap().contains("Mois précédent"));
+    page.next_month = "+10000-01".into();
+    assert!(!page.render().unwrap().contains("Mois suivant"));
+
+    page.previous_month = "2026-11".into();
+    page.next_month = "2027-01".into();
+    page.month_filter.clear();
+    let history = page.render().unwrap();
+    assert!(!history.contains("Mois précédent"));
+    assert!(!history.contains("Mois suivant"));
+}
+
+#[test]
 fn rent_history_filters_are_optional_and_composable() {
     let page = example_page();
     let mut dues = page.tasks.clone();
