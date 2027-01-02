@@ -6,6 +6,7 @@ import { hasNoHorizontalOverflow } from "./reflow.mjs";
 async function measureAction(action, atEnd = true) {
   await action.focus();
   await action.evaluate((element, end) => {
+    if (end === null) return;
     if (!end) {
       element.scrollIntoView({ block: "center", inline: "nearest" });
       return;
@@ -108,6 +109,25 @@ export async function checkMobileNavigation(browser, base, createProperty, check
               await page.keyboard.press("Enter");
               await page.waitForURL(url => url.searchParams.get("page") !== "2");
               assert.equal(await page.locator(".rent-table tbody tr").count(), 10);
+              await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+              // A sticky overlay can also hide a focused control mid-page.
+              // Deliberately put a real due action behind the bottom tabs,
+              // then let native focus (not an extra scroll) reveal it.
+              const middle = page.locator(".mobile-records")
+                .getByRole("link", { name: "Détail des paiements", exact: true }).nth(3);
+              const hidden = await middle.evaluate(element => {
+                const main = document.querySelector("main");
+                const nav = document.querySelector(".app-nav").getBoundingClientRect();
+                const box = element.getBoundingClientRect();
+                const scroller = getComputedStyle(main).overflowY === "auto" ? main : document.scrollingElement;
+                scroller.scrollTop += box.top + box.height / 2 - (nav.top + 35);
+                const positioned = element.getBoundingClientRect();
+                return positioned.top + positioned.height / 2 > nav.top;
+              });
+              assert(hidden, "The test must position the mid-page action in the navigation region");
+              assertAction(await measureAction(middle, null), `${label} mid-page native focus`, true);
+              await page.keyboard.press("Enter");
+              await page.getByRole("heading", { name: "Détail des paiements" }).waitFor();
             }
           } else if (script) {
             await page.locator('#wizard [name="kind"]').waitFor({ state: "visible" });

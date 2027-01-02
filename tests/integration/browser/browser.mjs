@@ -756,8 +756,8 @@ async function exerciseBankCredits(browser) {
   }
 }
 
-async function exercisePartialDateCorrection(browser) {
-  const property = await createProperty("Correction de dates fictive");
+async function exercisePartialDateCorrection(browser, propertyLabel = "Correction de dates fictive", touchAfterReview = false) {
+  const property = await createProperty(propertyLabel);
   const creation = await fetch(new URL("/leases", base), {
     method: "POST", redirect: "manual", headers: { Origin: base.origin },
     body: new URLSearchParams({
@@ -840,7 +840,34 @@ async function exercisePartialDateCorrection(browser) {
     await pending.getByLabel("Charges (€)").fill("21");
     await pending.getByLabel("Mode des charges").selectOption("provisions");
     await pending.getByLabel("Échéance").fill("2024-01-11");
-    await pending.getByRole("button", { name: "Confirmer la période" }).click();
+    const confirm = pending.getByRole("button", { name: "Confirmer la période" });
+    if (touchAfterReview) {
+      // Model a mobile user scrolling the button into view before tapping it.
+      // WebKit's automatic locator-click scroll can race fragment/focus
+      // restoration after returning from the archive and resizing the page.
+      // Do not force a DOM click or bypass the actual hit target.
+      const target = await confirm.evaluate(async element => {
+        element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        let previous;
+        let stable = 0;
+        for (let frame = 0; frame < 10 && stable < 2; frame++) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const box = element.getBoundingClientRect();
+          const current = [box.x, box.y, box.width, box.height];
+          stable = previous && current.every((value, i) => Math.abs(value - previous[i]) < 0.5) ? stable + 1 : 0;
+          previous = current;
+        }
+        const box = element.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        return { x, y, top: box.top, bottom: box.bottom, height: innerHeight,
+          navTop: document.querySelector(".app-nav").getBoundingClientRect().top,
+          hit: element.contains(document.elementFromPoint(x, y)), valid: element.form.checkValidity(), stable: stable >= 2 };
+      });
+      assert(target.stable && target.valid && target.hit && target.top >= 0 && target.bottom <= target.height
+        && target.bottom <= target.navTop, `Rebuilt period must be visible and tappable: ${JSON.stringify(target)}`);
+      await page.touchscreen.tap(target.x, target.y);
+    } else await confirm.click();
     await page.getByRole("heading", { name: "Détail des paiements" }).waitFor();
     await page.goto(new URL(`/properties/${property}/rent?month=2024-01`, base).href);
     assert.equal(await pending.count(), 0);
@@ -1191,6 +1218,7 @@ async function exerciseWebKitSmoke() {
     assert.deepEqual(errors, [], "WebKit navigation must not throw script errors");
     console.log("Mobile WebKit navigation smoke passed (390/320 px)");
     await checkMobileNavigation(safariEngine, base, createProperty, checkAccessibility);
+    await exercisePartialDateCorrection(safariEngine, "Correction de dates fictive WebKit", true);
   } finally {
     await safariEngine.close();
   }
