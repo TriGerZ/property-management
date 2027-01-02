@@ -2,11 +2,25 @@
 
 use axum::{
     body::Body,
-    extract::Request,
+    extract::{MatchedPath, Request},
     http::{HeaderValue, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+
+// Use only router-defined templates. A raw URI can contain tenant data.
+pub async fn trace_request(req: Request, next: Next) -> Response {
+    let route = req.extensions().get::<MatchedPath>().cloned();
+    let started = std::time::Instant::now();
+    let response = next.run(req).await;
+    tracing::info!(
+        route = %route.as_ref().map_or("unmatched", MatchedPath::as_str),
+        status = response.status().as_u16(),
+        elapsed_ms = started.elapsed().as_millis(),
+        "Request completed"
+    );
+    response
+}
 
 pub async fn local_only(req: Request<Body>, next: Next) -> Response {
     let host = req
@@ -48,7 +62,7 @@ pub enum AppError {
     Invalid(&'static str),
     DuplicatePaymentReference,
     Database(sqlx::Error),
-    Template(askama::Error),
+    Template,
     Missing,
 }
 impl From<sqlx::Error> for AppError {
@@ -57,8 +71,8 @@ impl From<sqlx::Error> for AppError {
     }
 }
 impl From<askama::Error> for AppError {
-    fn from(value: askama::Error) -> Self {
-        Self::Template(value)
+    fn from(_: askama::Error) -> Self {
+        Self::Template
     }
 }
 impl IntoResponse for AppError {
@@ -72,7 +86,7 @@ impl IntoResponse for AppError {
             ),
             Self::Database(e) => {
                 let code = e.as_database_error().and_then(|e| e.code());
-                tracing::warn!(kind=?code, "Database operation failed");
+                tracing::warn!(failure = "database", sqlstate = %code.as_deref().unwrap_or("unknown"), "Database operation failed");
                 let status = match e {
                     sqlx::Error::RowNotFound => StatusCode::NOT_FOUND,
                     sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut | sqlx::Error::Io(_) => {
@@ -95,8 +109,8 @@ impl IntoResponse for AppError {
                 };
                 (status, message)
             }
-            Self::Template(e) => {
-                tracing::warn!(%e, "Template rendering failed");
+            Self::Template => {
+                tracing::warn!(failure = "template", "Template rendering failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Erreur interne. Vérifiez le résultat enregistré avant de réessayer.",

@@ -4,14 +4,31 @@ use axum::{
 };
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{env, net::SocketAddr};
+use tracing_subscriber::prelude::*;
 
 mod integration_guard;
 mod receipt;
 mod web;
 
+fn diagnostics(
+    writer: impl for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+) -> impl tracing::Subscriber + Send + Sync {
+    // Exclude dependency diagnostics such as SQLx slow statement text.
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::filter::Targets::new()
+                .with_target("property_management", tracing::Level::INFO),
+        )
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(writer),
+        )
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt().init();
+    diagnostics(std::io::stdout).init();
     let database_url = env::var("DATABASE_URL")?;
     let bind: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
@@ -112,5 +129,6 @@ fn router(pool: PgPool) -> Router {
             web::recover_forms,
         ))
         .layer(axum::middleware::from_fn(web::local_only))
+        .layer(axum::middleware::from_fn(web::trace_request))
         .with_state(pool)
 }

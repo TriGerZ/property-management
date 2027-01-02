@@ -73,6 +73,8 @@ docker compose logs -f app
 
 The wait command requires application readiness, not just a running process. If readiness fails, inspect the app and DB logs instead of recreating the database. Open <http://localhost:8080>. `Ctrl+C` stops following logs, not the containers. `docker compose stop` stops the services without deleting data. `docker compose down` removes the containers but retains the named database volume. Do not remove the volume. The DB port is not exposed by the default stack.
 
+Request logs show the route template (or `unmatched`), response status and milliseconds until the response is ready. Database warnings include SQLSTATE when available. PDF and template warnings use fixed categories. Keep raw URLs, query strings, form fields, credentials, SQL statements and document contents out of logs.
+
 ## 4. Native development and debugging in VS Code
 
 Use a separate Compose project and database volume with fictitious data. Stop the packaged app first to free port 8080:
