@@ -76,8 +76,20 @@ export async function checkContextualForms(browser, base, checkAccessibility) {
       await leaseField("charges").fill("50");
       await leaseField("charge_type").selectOption(furnished ? "flat" : "provisions");
       await leaseField("due_day").fill("5");
-      await leaseField("advance_months").selectOption("1");
       const ordinaryCap = furnished ? 1500 : 750;
+      for (const [advance, cap, help] of [
+        ["", ordinaryCap, "Plafond maximal d’origine (périodicité à vérifier) : "],
+        ["2", ordinaryCap, "Plafond ordinaire d’origine : "],
+        ["3", 0, "Plafond ordinaire d’origine : "],
+      ]) {
+        await leaseField("advance_months").selectOption(advance);
+        assert.equal(await page.locator("#deposit-help").textContent(), help + cap + ",00 €.");
+        await leaseField("deposit").fill(cap + ".01");
+        assert.equal(await leaseField("deposit").evaluate(input => input.validity.valid), false);
+        await leaseField("deposit").fill(String(cap));
+        assert.equal(await leaseField("deposit").evaluate(input => input.validity.valid), true);
+      }
+      await leaseField("advance_months").selectOption("1");
       await leaseField("deposit").fill(ordinaryCap + ".01");
       assert.match(await page.locator("#deposit-help").textContent(), new RegExp(ordinaryCap + ",00"));
       assert.equal(await leaseField("deposit").evaluate(input => input.validity.valid), false);
