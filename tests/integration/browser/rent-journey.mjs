@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { hasNoHorizontalOverflow } from "./reflow.mjs";
 
 async function checkReflow(page, label, width = 320) {
+  // Geometry must describe the styled page, not an earlier committed document.
+  await page.waitForLoadState("load");
   const layout = await page.evaluate(() => {
     const root = document.documentElement;
     const outside = [];
@@ -20,6 +22,60 @@ async function checkReflow(page, label, width = 320) {
   assert.equal(layout.viewport, width, label + ": use the requested CSS pixels, not a scaled desktop page");
   assert(await hasNoHorizontalOverflow(page, 1), label + ": page or content scrollport overflow " + JSON.stringify(layout));
   assert.deepEqual(layout.outside, [], label + ": controls outside the viewport");
+}
+
+// A navigation can commit with its stylesheet still pending. Reproduce that
+// exact schedule on the real archive page, without relying on a delay in ms.
+async function checkPendingArchiveStylesheet(page) {
+  await page.waitForLoadState("load");
+  const stylesheet = new URL("/style.css", page.url()).href;
+  const { promise: pending, resolve: release } = Promise.withResolvers();
+  const hold = async route => {
+    await pending;
+    await route.continue();
+  };
+  await page.route(stylesheet, hold, { times: 1 });
+  try {
+    await Promise.all([
+      page.waitForRequest(stylesheet),
+      page.reload({ waitUntil: "commit" }),
+    ]);
+    const property = page.locator("select[name=property]");
+    await property.waitFor({ state: "attached" });
+    assert(await property.evaluate(control => document.styleSheets.length === 0
+      && control.getBoundingClientRect().right > document.documentElement.clientWidth),
+      "The held stylesheet must leave the long native select temporarily unstyled");
+
+    // Forward every measurement to the actual browser. Release before a
+    // helper that explicitly waits for load, or just after its first real
+    // measurement otherwise, reproducing the stale geometry/scrollport race.
+    const waitForLoadState = state => {
+      release();
+      return page.waitForLoadState(state);
+    };
+    await checkReflow({
+      waitForLoadState,
+      async evaluate(...args) {
+        const measured = await page.evaluate(...args);
+        await waitForLoadState("load");
+        return measured;
+      },
+    }, "archived documents");
+
+    // A genuinely overwide control must still fail after load. This temporary
+    // DOM-only style is removed even if the negative control fails.
+    await property.evaluate(control => { control.style.minWidth = "600px"; });
+    try {
+      await assert.rejects(checkReflow(page, "overwide archived property filter"),
+        /page or content scrollport overflow|controls outside the viewport/);
+    } finally {
+      await property.evaluate(control => { control.style.removeProperty("min-width"); });
+    }
+    await checkReflow(page, "archived documents");
+  } finally {
+    release();
+    await page.unroute(stylesheet, hold);
+  }
 }
 
 // Check actual hit rectangles, not the height of surrounding text or badges.
@@ -298,7 +354,7 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   assert.deepEqual(await pdfFrom(page, history.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
 
   await page.getByRole("navigation", { name: "Navigation principale" }).getByRole("link", { name: /Documents/ }).click();
-  await checkReflow(page, "archived documents");
+  await checkPendingArchiveStylesheet(page);
   await checkAccessibility(page, "320px archived documents");
   const archived = page.locator(".document-row").filter({ hasText: tenant });
   assert.equal(await archived.count(), 2, "Both documents must remain visible for this tenancy");
