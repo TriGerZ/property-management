@@ -15,7 +15,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/tests.rs",
+          "file": "src/ledger/issuance/tests.rs",
           "anchor": "fn receipt_adapter_requires_exact_payment_and_known_payment_date()"
         },
         {
@@ -65,7 +65,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/tests.rs",
+          "file": "src/ledger/issuance/tests.rs",
           "anchor": "fn new_partial_receipt_server_policy_rejects_refund_prefix_but_accepts_clean_eligible_credit()"
         }
       ]
@@ -83,7 +83,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/tests.rs",
+          "file": "src/ledger/issuance/tests.rs",
           "anchor": "fn receipt_adapter_generates_both_document_types_and_reports_invalid_identity()"
         },
         {

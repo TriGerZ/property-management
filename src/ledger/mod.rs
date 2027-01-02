@@ -1,4 +1,5 @@
 //! Concrete ledger application operations, independent of HTTP and templates.
+pub(crate) mod issuance;
 pub(crate) mod payments;
 pub(crate) mod postgres;
 
@@ -10,6 +11,14 @@ pub(crate) enum LedgerError {
     ReceiptAlreadyIssued,
     StaleDueVersion,
     ProtectedReceiptHistory,
+    StaleIssuanceVersion,
+    UnconfirmedReceiptIdentity,
+    InvalidDue,
+    NotFullySettled,
+    MissingPaymentDate,
+    PartialReceiptUnavailable,
+    ManualPartialReceiptRequired,
+    PdfRendering(&'static str),
     Missing,
     Database(sqlx::Error),
 }
