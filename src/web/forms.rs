@@ -30,6 +30,19 @@ pub(super) struct Draft {
 }
 impl Draft {
     #[cfg(test)]
+    pub(super) fn test_bank_allocation(id: i64, target: &str) -> Self {
+        Target::BankAction(id).draft(
+            "Saisie invalide",
+            BTreeMap::from([
+                ("kind".into(), "allocate".into()),
+                ("revision".into(), "0".into()),
+                ("target".into(), target.into()),
+                ("confirm_owner".into(), "yes".into()),
+            ]),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn test_reconciliation(id: i64) -> Self {
         Target::Reconciliation(id).draft(
             "Saisie invalide",

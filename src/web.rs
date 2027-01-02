@@ -1263,6 +1263,40 @@ macro_rules! partial_refund_prefix_sql {
 
 const MANUAL_PARTIAL_RECEIPT: &str = "Un remboursement est enregistré sur ce versement ou un versement antérieur de cette échéance. Le décompte affiche les affectations actuelles, pas le cumul historique à la date du versement. Établissez et transmettez le reçu manuellement à partir des justificatifs, hors application.";
 
+struct TargetVerification {
+    period: String,
+    parties: String,
+    owner: String,
+}
+
+impl TargetVerification {
+    fn new(
+        id: i64,
+        dates: (NaiveDate, NaiveDate),
+        balance: String,
+        parties: (&str, &str),
+        owner: (&str, &str, &str),
+    ) -> Self {
+        let (start, end) = dates;
+        let (property, tenant) = parties;
+        let (ownership, name, address) = owner;
+        let nature = if ownership == "sci" {
+            "SCI"
+        } else {
+            "En propre"
+        };
+        Self {
+            period: format!(
+                "n° {id} · {} – {} · solde avant affectation : {balance}",
+                start.format("%d/%m/%Y"),
+                end.format("%d/%m/%Y")
+            ),
+            parties: format!("Bien : {property} · Locataire : {tenant}"),
+            owner: format!("Bailleur de l’échéance : {nature} · {name} · {address}"),
+        }
+    }
+}
+
 #[derive(Clone, FromRow)]
 struct Payment {
     payment_id: i64,

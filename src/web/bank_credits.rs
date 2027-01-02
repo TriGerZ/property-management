@@ -183,6 +183,16 @@ impl Target {
     fn reference(&self) -> String {
         format!("{}:{}", self.version, self.balance)
     }
+
+    fn verification(&self) -> super::TargetVerification {
+        super::TargetVerification::new(
+            self.id,
+            (self.period_start, self.period_end),
+            crate::receipt::money(self.balance),
+            (&self.label, &self.tenant_name),
+            (&self.ownership, &self.owner_name, &self.owner_address),
+        )
+    }
 }
 
 const TARGET_QUERY: &str = concat!(
@@ -244,6 +254,11 @@ impl CreditsPage {
 
     fn has_target(&self, credit: &Credit) -> bool {
         self.targets_for(credit).next().is_some()
+    }
+
+    fn has_selected_target(&self, credit: &Credit, reference: &str) -> bool {
+        self.targets_for(credit)
+            .any(|target| target.reference() == reference)
     }
 
     fn changes_for(&self, id: impl std::borrow::Borrow<i64>) -> impl Iterator<Item = &Change> {
@@ -608,6 +623,41 @@ mod tests {
         assert!(!html.contains("FICTIVE <reference>"));
         assert_eq!(page.amount_input(1025), "10,25");
         assert!(page.has_target(&page.credits[0]));
+    }
+
+    #[test]
+    fn recovered_allocation_confirmation_is_bound_to_the_current_target() {
+        let credit = example_credit(1, Some("personal"), None, 1000);
+        let target = example_target(3, "personal", "Owner");
+        let reference = target.reference();
+        let mut page = CreditsPage {
+            today: credit.received_on,
+            credits: vec![credit],
+            targets: vec![target],
+            changes: vec![],
+            demo: true,
+            draft: Draft::test_bank_allocation(1, &reference),
+        };
+        let checked = |html: &str| {
+            html.split_once("name=\"confirm_owner\"")
+                .unwrap()
+                .1
+                .split_once('>')
+                .unwrap()
+                .0
+                .contains("checked")
+        };
+        assert!(
+            checked(&page.render().unwrap()),
+            "unchanged target retains deliberate confirmation after another validation error"
+        );
+        // Same destination ID with a changed observed balance is a different
+        // reference, not a confirmation of the newly displayed selection.
+        page.targets[0].balance -= 1;
+        assert!(
+            !checked(&page.render().unwrap()),
+            "stale target cannot retain owner confirmation when selection no longer exists"
+        );
     }
 
     #[test]

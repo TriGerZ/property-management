@@ -5,6 +5,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { checkNarrowRentJourney, checkPartialProposalJourney } from "./rent-journey.mjs";
 import { checkFormRecovery } from "./form-recovery.mjs";
 import { checkContextualForms } from "./contextual-forms.mjs";
+import { checkTargetVerification } from "./target-verification.mjs";
 
 const rawBase = process.env.TEST_BASE_URL;
 const token = process.env.INTEGRATION_TEST_TOKEN;
@@ -1180,6 +1181,7 @@ try {
   await exerciseTrackingDateChoice(browser);
   await exerciseRefundedReceiptPrefix(browser);
   await exerciseObservedOwnerForms(browser);
+  await checkTargetVerification(browser, base, createProperty, checkAccessibility);
 } finally {
   await browser.close();
 }

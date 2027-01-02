@@ -1295,3 +1295,18 @@ details[open]>*:last-child {
   height: 24px;
   min-height: 24px;
 }
+
+/* The selected allocation target must remain readable independently of the
+   native select's clipped single-line display. */
+.target-verification {
+  padding: .75rem;
+  background: var(--color-canvas);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.target-verification p { margin: .375rem 0 0; }
+.target-fallback { min-width: 0; overflow-wrap: anywhere; }
+.target-fallback > summary { cursor: pointer; min-height: 44px; }
+.target-fallback li + li { margin-top: .5rem; }

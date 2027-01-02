@@ -277,3 +277,25 @@ if (rectificationUpload) {
     }
   });
 }
+
+// Native option labels can clip on a narrow control. Show only the selected
+// target's complete server-rendered facts, never parse or mutate its token.
+for (const select of document.querySelectorAll("select[data-verify-target]")) {
+  const summary = select.form.querySelector("[data-target-summary]");
+  const confirmation = select.form.querySelector("input[name=confirm_owner]");
+  let previous = select.value;
+  function updateTargetVerification() {
+    const option = select.selectedOptions[0];
+    const selected = Boolean(option?.value);
+    if (confirmation && (!selected || select.value !== previous)) confirmation.checked = false;
+    previous = select.value;
+    summary.querySelector("[data-target-period]").textContent = selected ? option.dataset.targetPeriod : "";
+    summary.querySelector("[data-target-parties]").textContent = selected ? option.dataset.targetParties : "";
+    summary.querySelector("[data-target-owner]").textContent = selected ? option.dataset.targetOwner : "";
+    summary.hidden = !selected;
+  }
+  select.addEventListener("input", updateTargetVerification);
+  select.addEventListener("change", updateTargetVerification);
+  window.addEventListener("pageshow", updateTargetVerification);
+  updateTargetVerification();
+}
