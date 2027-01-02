@@ -777,6 +777,16 @@ async function exercisePartialDateCorrection(browser) {
     await pending.getByLabel("Échéance").fill("2024-01-11");
     await pending.getByRole("button", { name: "Confirmer la période" }).click();
     await page.getByRole("heading", { name: "Détail des paiements" }).waitFor();
+    const dueId = /\/rent\/(\d+)$/.exec(new URL(page.url()).pathname)?.[1];
+    assert(dueId, "The original due must exist");
+    const archivedAddress = "Adresse postale fictive " + "TrèsLongueRéférence".repeat(7);
+    const archivedIdentity = await fetch(new URL(`/rent/${dueId}/identity`, base), {
+      method: "POST", redirect: "manual", headers: { Origin: base.origin },
+      body: new URLSearchParams({ ownership: "sci", owner_name: "SCI historique fictive <A>",
+        owner_address: archivedAddress, tenant_name: "Locataire historique fictif",
+        tenant_address: "Adresse locataire fictive", rental_address: "Logement historique fictif" }),
+    });
+    assert.equal(archivedIdentity.status, 303);
     await page.goto(new URL(`/properties/${property}/leases`, base).href);
     await page.getByRole("link", { name: "Modifier le bail" }).click();
     const wizard = page.locator("#wizard");
@@ -802,6 +812,25 @@ async function exercisePartialDateCorrection(browser) {
     assert.equal(await pending.getByLabel("Échéance").inputValue(), "");
     assert(await pending.locator('[name="lease_revision"]').inputValue());
     await checkAccessibility(page, "Partial date correction follow-up");
+    const historyLink = pending.locator('a[href$="/financial-history"]');
+    assert.equal(await historyLink.count(), 1, "A retired period links to its archived evidence");
+    const history = await context.newPage();
+    try {
+      await history.goto(new URL(await historyLink.getAttribute("href"), base).href);
+      const archived = history.locator(`#cancelled-${dueId}`);
+      for (const width of [320, 390, 1280]) {
+        await history.setViewportSize({ width, height: 900 });
+        for (const fact of ["Provisions", "Coordonnées confirmées", "SCI historique fictive <A>",
+          archivedAddress, "Locataire historique fictif", "Adresse locataire fictive", "Logement historique fictif"]) {
+          assert(await archived.getByText(fact, { exact: true }).isVisible(),
+            `Archived fact must be visible at ${width}px: ${fact}`);
+        }
+        assert.equal(await history.locator("form").count(), 0);
+        assert(await history.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+          `Archived evidence must not overflow at ${width}px`);
+        await checkAccessibility(history, `Retired financial history ${width}px`);
+      }
+    } finally { await history.close(); }
     await page.setViewportSize({ width: 320, height: 844 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
       "Rebuilt-period form must not overflow on a narrow phone");

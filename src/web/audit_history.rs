@@ -14,6 +14,13 @@ struct LeaseHistory {
 struct Period {
     id: i64,
     tenant_name: String,
+    tenant_address: String,
+    rental_address: String,
+    ownership: String,
+    owner_name: Option<String>,
+    owner_address: Option<String>,
+    identity_confirmed: bool,
+    charge_type: Option<String>,
     period_start: NaiveDate,
     period_end: NaiveDate,
     due_on: NaiveDate,
@@ -96,6 +103,14 @@ impl HistoryPage {
             .filter(move |c| c.due_id == due_id)
     }
 
+    fn recorded<'a>(&self, value: &'a str) -> &'a str {
+        if value.trim().is_empty() {
+            "Non renseigné"
+        } else {
+            value
+        }
+    }
+
     fn money(&self, cents: impl std::borrow::Borrow<i64>) -> String {
         crate::receipt::money(*cents.borrow())
     }
@@ -110,7 +125,9 @@ pub async fn history(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<
     .fetch_one(&pool)
     .await?;
     let periods = sqlx::query_as(
-        "SELECT d.id,d.tenant_name,d.period_start,d.period_end,d.due_on,d.cancelled_at::date AS cancelled_on,
+        "SELECT d.id,d.tenant_name,d.tenant_address,d.rental_address,d.ownership,
+         d.owner_name,d.owner_address,d.identity_confirmed,d.charge_type,
+         d.period_start,d.period_end,d.due_on,d.cancelled_at::date AS cancelled_on,
          d.rent_cents,d.charges_cents,EXISTS(SELECT FROM receipts r WHERE r.due_id=d.id) AS issued
          FROM rent_dues d WHERE d.lease_id=$1 AND d.cancelled_at IS NOT NULL
          ORDER BY d.period_start DESC,d.id",
@@ -158,6 +175,105 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retired_history_exposes_archived_terms_and_unconfirmed_parties_read_only() {
+        let day = NaiveDate::from_ymd_opt(2024, 1, 10).unwrap();
+        let page = HistoryPage {
+            lease: LeaseHistory {
+                property_id: 1,
+                tenant_name: "Current tenant".into(),
+                property_label: "Current fictional property".into(),
+            },
+            periods: vec![
+                Period {
+                    id: 42,
+                    tenant_name: "Archived <tenant>".into(),
+                    tenant_address: "Archived <postal>".into(),
+                    rental_address: "Archived <rental>".into(),
+                    ownership: "sci".into(),
+                    owner_name: Some("SCI <fictional>".into()),
+                    owner_address: Some("Archived <owner address>".into()),
+                    identity_confirmed: true,
+                    charge_type: Some("flat".into()),
+                    period_start: day,
+                    period_end: day.succ_opt().unwrap(),
+                    due_on: day,
+                    cancelled_on: day.succ_opt().unwrap(),
+                    rent_cents: 5000,
+                    charges_cents: 1000,
+                    issued: false,
+                },
+                Period {
+                    id: 43,
+                    tenant_name: "Unconfirmed tenant".into(),
+                    tenant_address: "".into(),
+                    rental_address: "Unconfirmed flat".into(),
+                    ownership: "personal".into(),
+                    owner_name: None,
+                    owner_address: Some("  ".into()),
+                    identity_confirmed: false,
+                    charge_type: None,
+                    period_start: day,
+                    period_end: day.succ_opt().unwrap(),
+                    due_on: day,
+                    cancelled_on: day.succ_opt().unwrap(),
+                    rent_cents: 5000,
+                    charges_cents: 1000,
+                    issued: false,
+                },
+            ],
+            payments: vec![],
+            revisions: vec![],
+            amendments: vec![],
+            request_changes: vec![],
+        };
+        let html = page.render().unwrap();
+        let (_, archived) = html.split_once("id=\"cancelled-42\"").unwrap();
+        let (confirmed, unknown) = archived.split_once("id=\"cancelled-43\"").unwrap();
+        for expected in [
+            "Mode des charges au retrait",
+            "Coordonnées au retrait",
+            "Forfait",
+            "Coordonnées confirmées",
+            "Archived &#60;tenant&#62;",
+            "Archived &#60;postal&#62;",
+            "Archived &#60;rental&#62;",
+            "SCI &#60;fictional&#62;",
+            "Archived &#60;owner address&#62;",
+            "Date d’exigibilité au retrait",
+            "50,00 €",
+            "10,00 €",
+        ] {
+            assert!(confirmed.contains(expected), "{expected}");
+        }
+        for expected in [
+            "Mode historique non renseigné",
+            "Coordonnées non confirmées",
+            "En propre",
+            "Unconfirmed tenant",
+            "Unconfirmed flat",
+            "Non renseigné",
+        ] {
+            assert!(unknown.contains(expected), "{expected}");
+        }
+        assert_eq!(unknown.matches("<dd>Non renseigné</dd>").count(), 3);
+        assert!(!unknown.contains("Coordonnées confirmées"));
+        assert!(!unknown.contains("Forfait"));
+        assert!(!archived.contains("Current tenant"));
+        for absent in [
+            "Archived <tenant>",
+            "Archived <postal>",
+            "Archived <rental>",
+            "SCI <fictional>",
+            "Archived <owner address>",
+            "<form",
+            "href=\"/receipts/42\"",
+            "href=\"/receipts/43\"",
+        ] {
+            assert!(!html.contains(absent), "{absent}");
+        }
+    }
+
+    #[test]
     fn retired_history_exposes_initial_credit_and_immutable_revisions_without_forms() {
         let day = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         let page = HistoryPage {
@@ -169,6 +285,13 @@ mod tests {
             periods: vec![Period {
                 id: 42,
                 tenant_name: "Locataire <fictif>".into(),
+                tenant_address: "Adresse fictive".into(),
+                rental_address: "Logement fictif".into(),
+                ownership: "personal".into(),
+                owner_name: Some("Bailleur fictif".into()),
+                owner_address: Some("Adresse fictive du bailleur".into()),
+                identity_confirmed: true,
+                charge_type: Some("provisions".into()),
                 period_start: day,
                 period_end: day.succ_opt().unwrap(),
                 due_on: day,

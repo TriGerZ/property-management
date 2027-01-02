@@ -10,8 +10,19 @@
 {% for period in periods %}
 <section class="panel" id="cancelled-{{ period.id }}">
 <h2>{{ period.period_start.format("%d/%m/%Y") }} – {{ period.period_end.format("%d/%m/%Y") }}</h2>
-<p>{{ period.tenant_name }} · Échéance n° {{ period.id }} · Retirée le {{ period.cancelled_on.format("%d/%m/%Y") }}</p>
-<dl class="data-list"><div><dt>Date d’exigibilité au retrait</dt><dd>{{ period.due_on.format("%d/%m/%Y") }}</dd></div><div><dt>Loyer au retrait</dt><dd>{{ self.money(period.rent_cents) }}</dd></div><div><dt>Charges au retrait</dt><dd>{{ self.money(period.charges_cents) }}</dd></div></dl>
+<p>Échéance n° {{ period.id }} · Retirée le {{ period.cancelled_on.format("%d/%m/%Y") }}</p>
+<dl class="data-list"><div><dt>Date d’exigibilité au retrait</dt><dd>{{ period.due_on.format("%d/%m/%Y") }}</dd></div><div><dt>Loyer au retrait</dt><dd>{{ self.money(period.rent_cents) }}</dd></div><div><dt>Charges au retrait</dt><dd>{{ self.money(period.charges_cents) }}</dd></div><div><dt>Mode des charges au retrait</dt><dd>{% if period.charge_type.as_deref()==Some("flat") %}Forfait{% else if period.charge_type.as_deref()==Some("provisions") %}Provisions{% else %}Mode historique non renseigné{% endif %}</dd></div></dl>
+<h3>Coordonnées au retrait</h3>
+<p class="muted">Informations conservées dans cette échéance, indépendamment des coordonnées actuelles.</p>
+<dl class="data-list">
+<div><dt>Confirmation enregistrée</dt><dd>{% if period.identity_confirmed %}Coordonnées confirmées{% else %}Coordonnées non confirmées{% endif %}</dd></div>
+<div><dt>Détention</dt><dd>{% if period.ownership=="sci" %}SCI{% else if period.ownership=="personal" %}En propre{% else %}Non renseigné{% endif %}</dd></div>
+<div><dt>Bailleur</dt><dd>{{ self.recorded(period.owner_name.as_deref().unwrap_or("")) }}</dd></div>
+<div><dt>Adresse du bailleur</dt><dd>{{ self.recorded(period.owner_address.as_deref().unwrap_or("")) }}</dd></div>
+<div><dt>Locataire</dt><dd>{{ self.recorded(period.tenant_name.as_str()) }}</dd></div>
+<div><dt>Adresse postale du locataire</dt><dd>{{ self.recorded(period.tenant_address.as_str()) }}</dd></div>
+<div><dt>Logement loué</dt><dd>{{ self.recorded(period.rental_address.as_str()) }}</dd></div>
+</dl>
 {% if period.issued %}<a class="btn" href="/receipts/{{ period.id }}">Télécharger la quittance historique</a>{% endif %}
 {% for c in self.amendments_for(period.id) %}
 <article class="pending-period"><h3>Rectification de l’échéance · {{ c.changed_on.format("%d/%m/%Y") }}</h3><p>Motif : {{ c.reason }}</p><dl class="data-list"><div><dt>Avant</dt><dd>{{ c.before() }}</dd></div><div><dt>Après</dt><dd>{{ c.after() }}</dd></div></dl></article>
