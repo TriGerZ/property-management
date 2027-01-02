@@ -10,7 +10,7 @@ use property_management::rent::RentDue;
 use serde::Deserialize;
 use sqlx::{FromRow, PgPool};
 
-use crate::receipt;
+use crate::{ledger::postgres::lock_due, receipt};
 
 mod corrections;
 pub use corrections::{confirm_identity, correct_payment};
@@ -26,6 +26,8 @@ mod forms;
 mod http;
 mod lease_terms;
 mod navigation;
+mod payments;
+pub use payments::create_payment;
 mod properties;
 mod settings;
 mod system;
@@ -979,15 +981,6 @@ macro_rules! partial_refund_prefix_sql {
 const MANUAL_PARTIAL_RECEIPT: &str = "Un remboursement est enregistré sur ce versement ou un versement antérieur de cette échéance. Le décompte affiche les affectations actuelles, pas le cumul historique à la date du versement. Établissez et transmettez le reçu manuellement à partir des justificatifs, hors application.";
 
 #[derive(Deserialize)]
-pub struct PaymentForm {
-    due_id: i64,
-    #[serde(default)]
-    due_version: String,
-    external_reference: String,
-    received_on: NaiveDate,
-    amount: String,
-}
-#[derive(Deserialize)]
 pub struct ReconciliationForm {
     resolved_on: NaiveDate,
     note: String,
@@ -1020,81 +1013,6 @@ pub async fn confirm_reconciliation(
     }
     tx.commit().await?;
     Ok(Redirect::to(&format!("/rent/{id}#reconciliation")))
-}
-
-pub async fn create_payment(
-    State(pool): State<PgPool>,
-    Form(f): Form<PaymentForm>,
-) -> Result<Redirect> {
-    let amount = cents(&f.amount)?;
-    if amount == 0 {
-        return Err(AppError::Invalid("Montant ou date de crédit invalide"));
-    }
-    let reference = required(&f.external_reference)?;
-    if f.due_id <= 0 {
-        return Err(AppError::Invalid("Échéance invalide"));
-    }
-    let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
-        .fetch_one(&pool)
-        .await?;
-    if f.received_on > today {
-        return Err(AppError::Invalid("Montant ou date de crédit invalide"));
-    }
-    let mut tx = pool.begin().await?;
-    let issued = lock_due(&mut tx, f.due_id).await?;
-    // A replayed form remains a duplicate after a payment or receipt changed
-    // the observed snapshot. The unique constraint also covers cross-route races.
-    let duplicate: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payments WHERE external_reference=$1)")
-            .bind(reference)
-            .fetch_one(&mut *tx)
-            .await?;
-    if duplicate {
-        return Err(AppError::DuplicatePaymentReference);
-    }
-    if issued {
-        return Err(AppError::Invalid(
-            "Quittance déjà émise ; paiement supplémentaire à rapprocher séparément",
-        ));
-    }
-    due_amendments::verify_payment_version(&mut tx, f.due_id, &f.due_version).await?;
-    let payment_id = sqlx::query_scalar::<_,i64>(
-        "INSERT INTO payments(due_id,external_reference,received_on,amount_cents) VALUES($1,$2,$3,$4)
-         ON CONFLICT (external_reference) DO NOTHING RETURNING id",
-    )
-    .bind(f.due_id)
-    .bind(reference)
-    .bind(f.received_on)
-    .bind(amount)
-    .fetch_optional(&mut *tx)
-    .await?.ok_or(AppError::DuplicatePaymentReference)?;
-    corrections::protect_history(&mut tx, f.due_id, f.received_on, payment_id).await?;
-    tx.commit().await?;
-    Ok(Redirect::to(&format!("/rent/{}", f.due_id)))
-}
-
-// Serialize both operations before reading the settlement or archived receipt.
-async fn lock_due(db: &mut sqlx::PgConnection, id: i64) -> Result<bool> {
-    let reconciliation_required: bool = sqlx::query_scalar(
-        "SELECT reconciliation_required FROM rent_dues WHERE id=$1 AND cancelled_at IS NULL FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(AppError::Missing)?;
-    // Read under the same row lock as the departure confirmation. External
-    // completion closes the task only; this initial due remains historical.
-    if reconciliation_required {
-        return Err(AppError::Invalid(
-            "Décompte initial protégé : aucune nouvelle opération autorisée.",
-        ));
-    }
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM receipts WHERE due_id=$1)")
-            .bind(id)
-            .fetch_one(db)
-            .await?,
-    )
 }
 
 // Shared schedule and refund macros above are visible to both issuance and pages.
