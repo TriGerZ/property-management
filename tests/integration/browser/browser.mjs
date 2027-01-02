@@ -442,7 +442,20 @@ async function exerciseListNavigation(browser) {
       const payment = detailPage.locator("#payment-form form");
       const version = await payment.locator('[name="due_version"]').inputValue();
       const reference = `NAV-${property}-${id}`;
-      await payment.locator('[name="amount"]').fill("invalid");
+      const preview = payment.getByRole("status");
+      assert.match(await payment.innerText(), /Paiement intégral prévu/);
+      const amount = payment.locator('[name="amount"]');
+      await amount.fill("119,99");
+      assert.match(await preview.innerText(), /Paiement partiel.*0,01\s€/);
+      await amount.fill("");
+      await amount.pressSequentially("120.01");
+      assert(await hasNoHorizontalOverflow(detailPage));
+      await checkAccessibility(detailPage, `${label} overpayment preview`);
+      assert.match(await preview.innerText(), /Trop-perçu.*0,01\s€/);
+      for (const value of ["", "0", "1.001", "1000000000.01", "invalid"]) {
+        await amount.fill(value);
+        assert.equal(await preview.textContent(), "");
+      }
       await payment.locator('[name="external_reference"]').fill(reference);
       await payment.locator('[name="received_on"]').fill("2024-12-31");
       const [rejected] = await Promise.all([detailPage.waitForNavigation(), payment.getByRole("button", { name: "Confirmer le paiement" }).click()]);
@@ -450,6 +463,7 @@ async function exerciseListNavigation(browser) {
       await detailPage.locator("#form-error").waitFor();
       checkContext(detailPage, from);
       assert.equal(await payment.locator('[name="amount"]').inputValue(), "invalid");
+      assert.equal(await preview.textContent(), "");
       const back = detailPage.getByRole("link", { name: "← Retour aux loyers" });
       assert.equal(new URL(await back.getAttribute("href"), base).searchParams.get("page"), "2");
       await checkAccessibility(detailPage, `${label} payment validation recovery`);
