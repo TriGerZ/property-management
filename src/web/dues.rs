@@ -78,15 +78,20 @@ impl Due {
         }
     }
 
+    pub(super) fn needs_delivery(&self) -> bool {
+        self.issued
+            && !self.reconciliation_required
+            && self.delivery_tracked
+            && self.delivered.is_empty()
+    }
+
     pub(super) fn needs_action(&self, today: &NaiveDate) -> bool {
         if self.reconciliation_required {
             return self.reconciliation_resolved_on.is_none();
         }
         match self.settlement() {
             Settlement::Overpaid { .. } => true,
-            Settlement::Paid => {
-                !self.issued || (self.delivery_tracked && self.delivered.is_empty())
-            }
+            Settlement::Paid => !self.issued || self.needs_delivery(),
             Settlement::Unpaid | Settlement::Partial { .. } => self.due_on < *today,
         }
     }

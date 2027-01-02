@@ -476,7 +476,7 @@ async function exerciseListNavigation(browser) {
       await post("/payments", { due_id: id, due_version: await page.locator("#payment-form [name=due_version]").inputValue(), amount: "120", received_on: "2024-12-31", external_reference: `NAV-${property}-${id}` });
       await post(`/receipts/${id}`, {});
     }
-    await page.goto(new URL(`/documents?property=${property}&document_type=quittance&search=${encodeURIComponent("Érable & Cie")}`, base).href);
+    await page.goto(new URL(`/documents?property=${property}&document_type=quittance&delivery=pending&search=${encodeURIComponent("Érable & Cie")}`, base).href);
     assert.equal(await page.locator(".document-row").count(), 10);
     assert.match(await page.locator(".pagination").textContent(), /sur 12/);
     await checkAccessibility(page, "320px document pagination");
@@ -485,6 +485,7 @@ async function exerciseListNavigation(browser) {
     assert.equal(await page.locator(".document-row").count(), 2);
     assert.equal(await page.locator('[name="search"]').inputValue(), "Érable & Cie");
     assert.equal(await page.locator('[name="document_type"]').inputValue(), "quittance");
+    assert.equal(await page.locator('[name="delivery"]').inputValue(), "pending");
     const noJs = await browser.newContext({ javaScriptEnabled: false });
     try {
       const fallback = await noJs.newPage();

@@ -190,6 +190,14 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await history.getByText("Reçu généré", { exact: true }).waitFor();
   await checkReflow(page, "generated partial receipt");
   const partialBytes = await pdfFrom(page, partialLink, partialFilename);
+  const archiveTab = await page.context().newPage();
+  await archiveTab.goto(new URL("/", base).href);
+  const pendingLink = archiveTab.getByRole("link", { name: "Documents à remettre" });
+  assert.equal(await pendingLink.count(), 1);
+  await pendingLink.click();
+  const pendingRows = archiveTab.locator(".document-row").filter({ hasText: tenant });
+  assert.equal(await pendingRows.count(), 1, "Downloading the partial receipt preserves pending delivery");
+  await checkAccessibility(archiveTab, "320px pending document deliveries");
   const partialDelivery = history.locator("details[id^=payment-delivery-]");
   const partialDate = await partialDelivery.locator('[name="delivered_on"]').getAttribute("max");
   await partialDelivery.locator('[name="channel"]').selectOption("email");
@@ -245,6 +253,9 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await history.getByText("Remise enregistrée", { exact: true }).waitFor();
   if (!await partialDelivery.evaluate(element => element.open)) await partialDelivery.locator("summary").click();
   await partialDelivery.getByText(/sur papier/).waitFor();
+  await archiveTab.reload();
+  assert.equal(await pendingRows.count(), 0);
+  await archiveTab.close();
   // The actual demand and email consent are independent. Withdraw an
   // accidental demand before generating the final receipt, through the visible UI.
   const requestPanel = page.locator("#delivery");
@@ -304,6 +315,12 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   assert.equal(await archived.count(), 2, "Both documents must remain visible for this tenancy");
   assert.deepEqual(await pdfFrom(page, archived.filter({ has: page.getByRole("heading", { name: /^Quittance ·/ }) }).getByRole("link", { name: "Télécharger la quittance" }), finalFilename), finalBytes);
   assert.deepEqual(await pdfFrom(page, archived.getByRole("link", { name: "Télécharger le reçu" }), partialFilename), partialBytes);
+  const deliveryFilter = page.locator('[name="delivery"]');
+  for (const [status, count] of [["pending", 0], ["delivered", 2], ["superseded", 1], ["all", 2]]) {
+    await deliveryFilter.selectOption(status);
+    await page.getByRole("button", { name: "Appliquer les filtres" }).click();
+    assert.equal(await archived.count(), count);
+  }
   const fullArchive = archived.filter({ has: page.getByRole("heading", { name: /^Quittance ·/ }) });
   const partialArchive = archived.filter({ has: page.getByRole("heading", { name: /^Reçu de paiement ·/ }) });
   await checkDocumentTargets(page, archived, "archived documents");
@@ -383,6 +400,10 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await page.getByRole("button", { name: "Enregistrer la remise du rectificatif" }).click();
   await page.getByText(/Remise du rectificatif · déclaration/).waitFor();
   assert.deepEqual(await pdfFrom(page, page.getByRole("link", { name: "Télécharger le PDF original" }), finalFilename), finalBytes);
+  for (const [status, count] of [["pending", 0], ["rectified", 1]]) {
+    await page.goto(new URL(`/documents?delivery=${status}&search=${encodeURIComponent(tenant)}`, base).href);
+    assert.equal(await archived.count(), count);
+  }
   // Other integration journeys may have archived unrelated receipts already.
   await page.goto(new URL(`/documents?search=${encodeURIComponent(tenant)}`, base).href);
   await page.getByText("Original · rectification extérieure déclarée", { exact: true }).waitFor();

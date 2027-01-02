@@ -1,5 +1,8 @@
 <header class="header"><div><h1>Tableau de bord</h1><p class="muted">La situation de votre parc immobilier.</p></div></header>
-<section class="panel tasks" aria-labelledby="tasks-heading"><div class="panel-head"><div><h2 id="tasks-heading">À traiter</h2><p class="muted">Toutes les périodes · actions connues</p></div></div>
+<section class="panel tasks" aria-labelledby="tasks-heading"><div class="panel-head"><div><h2 id="tasks-heading">À traiter</h2><p class="muted">Toutes les périodes · actions connues</p></div>
+{% let deliveries=self.pending_deliveries() %}
+{% if deliveries>0 %}<a class="btn" href="/documents?delivery=pending">Documents à remettre ({{ deliveries }})</a>{% endif %}
+</div>
 {% if self.all_actions_resolved() %}<div class="empty compact"><strong>Tout est à jour</strong><p>Aucune action connue.</p></div>{% endif %}
 {% let actions=self.action_items() %}
 {% for task in actions.iter().take(3) %}{% include "dashboard-task.html" %}{% endfor %}

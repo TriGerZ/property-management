@@ -53,6 +53,7 @@ pub(super) struct Browse {
     pub(super) property_id: i64,
     pub(super) search: String,
     pub(super) document_type: String,
+    pub(super) delivery: &'static str,
     pub(super) pagination: Pagination,
     pub(super) identity_pending: BTreeSet<i64>,
     pub(super) back_url: String,
@@ -215,11 +216,69 @@ impl RentReturn {
     }
 }
 
-fn documents_query(month: &str, kind: &str, property: i64, search: &str, page: usize) -> String {
+pub(super) const DELIVERY_FILTERS: &[(&str, &str)] = &[
+    ("all", "Tous les suivis"),
+    ("pending", "À remettre"),
+    ("delivered", "Remise enregistrée"),
+    ("historical", "Documents historiques"),
+    ("rectified", "Originaux avec rectification"),
+    ("superseded", "Reçus remplacés"),
+];
+
+// A recorded handover remains searchable even after the receipt is superseded.
+pub(super) fn filter_deliveries(
+    dues: &mut Vec<Due>,
+    receipts: &mut Vec<Payment>,
+    delivery: &str,
+    reviews: &[super::document_review::ReviewState],
+) {
+    match delivery {
+        "pending" | "rectified" => {
+            let originals: BTreeSet<_> = reviews
+                .iter()
+                .filter(|r| !r.rectification.is_empty())
+                .map(|r| (r.partial, r.id))
+                .collect();
+            let matches = |partial, id, pending| {
+                let corrected = originals.contains(&(partial, id));
+                if delivery == "pending" {
+                    pending && !corrected
+                } else {
+                    corrected
+                }
+            };
+            dues.retain(|d| matches(false, d.id, d.needs_delivery()));
+            receipts.retain(|p| matches(true, p.payment_id, p.needs_delivery()));
+        }
+        "delivered" => {
+            dues.retain(|d| !d.delivered.is_empty());
+            receipts.retain(|p| !p.delivered.is_empty());
+        }
+        "historical" => {
+            dues.retain(|d| d.reconciliation_required || !d.delivery_tracked);
+            receipts.retain(|p| p.reconciliation_required || !p.delivery_tracked);
+        }
+        "superseded" => {
+            dues.clear();
+            receipts.retain(|p| p.final_receipt_issued);
+        }
+        _ => {}
+    }
+}
+
+fn documents_query(
+    month: &str,
+    kind: &str,
+    delivery: &str,
+    property: i64,
+    search: &str,
+    page: usize,
+) -> String {
     format!(
-        "month={}&document_type={}&property={}&search={}&page={}",
+        "month={}&document_type={}&delivery={}&property={}&search={}&page={}",
         encode(month),
         encode(kind),
+        encode(delivery),
         property,
         encode(search),
         page
@@ -321,6 +380,20 @@ impl Task {
 }
 
 impl Page {
+    pub(super) fn delivery_filters(&self) -> &'static [(&'static str, &'static str)] {
+        DELIVERY_FILTERS
+    }
+
+    // Dashboard task lists already exclude originals under rectification.
+    pub(super) fn pending_deliveries(&self) -> usize {
+        self.tasks.iter().filter(|d| d.needs_delivery()).count()
+            + self
+                .partial_receipt_tasks
+                .iter()
+                .filter(|p| p.needs_delivery())
+                .count()
+    }
+
     pub(super) fn document_reviewed(
         &self,
         partial: bool,
@@ -358,6 +431,7 @@ impl Page {
             documents_query(
                 &self.month_filter,
                 &self.browse.document_type,
+                self.browse.delivery,
                 self.browse.property_id,
                 &self.browse.search,
                 page,
