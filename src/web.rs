@@ -2223,6 +2223,9 @@ async fn lock_due(db: &mut sqlx::PgConnection, id: i64) -> Result<bool> {
             .await?,
     )
 }
+
+mod issuance;
+
 #[derive(FromRow)]
 struct ReceiptData {
     landlord_name: String,
@@ -2301,32 +2304,9 @@ impl ReceiptData {
 pub async fn issue_receipt(
     State(pool): State<PgPool>,
     Path(id): Path<i64>,
-    Query(issuance): Query<due_amendments::IssuanceVersion>,
+    Query(version): Query<due_amendments::IssuanceVersion>,
 ) -> Result<Redirect> {
-    let mut tx = pool.begin().await?;
-    if !lock_due(&mut tx, id).await? {
-        issuance.verify(&mut tx, id).await?;
-        let d = receipt_data(&mut tx, id).await?;
-        let last_payment = d.full_payment_date()?;
-        let now: NaiveDate = sqlx::query_scalar("SELECT current_date")
-            .fetch_one(&mut *tx)
-            .await?;
-        let pdf = d.pdf(last_payment, now, None)?;
-        sqlx::query(
-            "INSERT INTO receipts(due_id,issued_on,pdf,tenant_name_at_issue) VALUES($1,$2,$3,$4)",
-        )
-        .bind(id)
-        .bind(now)
-        .bind(pdf)
-        .bind(&d.tenant_name)
-        .execute(&mut *tx)
-        .await?;
-        // Preserve earlier request/consent. Historical and idempotent issuance
-        // retries must not create tracking by themselves.
-        sqlx::query("INSERT INTO receipt_requests(due_id,email_agreed) VALUES($1,false) ON CONFLICT(due_id) DO NOTHING")
-            .bind(id).execute(&mut *tx).await?;
-    }
-    tx.commit().await?;
+    issuance::issue_full(&pool, id, &version).await?;
     Ok(Redirect::to(&format!("/rent/{id}#receipt-action")))
 }
 pub async fn download_receipt(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Response> {
@@ -2365,55 +2345,9 @@ impl PartialCredit {
 pub async fn issue_payment_receipt(
     State(pool): State<PgPool>,
     Path(id): Path<i64>,
-    Query(issuance): Query<due_amendments::IssuanceVersion>,
+    Query(version): Query<due_amendments::IssuanceVersion>,
 ) -> Result<Redirect> {
-    let mut tx = pool.begin().await?;
-    let due_id: i64 = sqlx::query_scalar("SELECT due_id FROM allocated_payments WHERE id=$1")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::Missing)?;
-    // Serialize with both payment entry and final rent receipt issuance.
-    let final_issued = lock_due(&mut tx, due_id).await?;
-    let p = sqlx::query_as::<_, PartialCredit>(concat!(
-        "SELECT received_on,amount_cents,paid_to_date,receipt_eligible,receipt_issued,",
-        partial_refund_prefix_sql!(),
-        " FROM ",
-        partial_refund_history_sql!(),
-        " WHERE payment_id=$1 AND ledger.due_id=$2"
-    ))
-    .bind(id)
-    .bind(due_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !p.receipt_issued {
-        issuance.verify(&mut tx, due_id).await?;
-        p.validate_new_receipt(final_issued)?;
-        let d = receipt_data(&mut tx, due_id).await?;
-        let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
-            .fetch_one(&mut *tx)
-            .await?;
-        let pdf = d.pdf(
-            p.received_on,
-            today,
-            Some(receipt::PartialSettlement {
-                payment_cents: p.amount_cents,
-                paid_to_date_cents: p.paid_to_date,
-            }),
-        )?;
-        sqlx::query("INSERT INTO payment_receipts(payment_id,issued_on,pdf,tenant_name_at_issue,paid_at_issue) VALUES($1,$2,$3,$4,$5)")
-            .bind(id)
-            .bind(today)
-            .bind(pdf)
-            .bind(&d.tenant_name).bind(p.paid_to_date)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("INSERT INTO payment_receipt_deliveries(payment_id) VALUES($1)")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await?;
+    let due_id = issuance::issue_partial(&pool, id, &version).await?;
     Ok(Redirect::to(&format!("/rent/{due_id}#payment-{id}")))
 }
 
