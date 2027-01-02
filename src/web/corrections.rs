@@ -3,6 +3,7 @@ use super::{
     AppError, Form, FromRow, NaiveDate, Path, PgPool, Redirect, Result, State, cents, lock_due,
     required,
 };
+use crate::ledger::{DueId, PaymentId};
 use serde::Deserialize;
 
 #[derive(Default, FromRow, Deserialize)]
@@ -156,7 +157,7 @@ pub async fn confirm_identity(
         return Err(AppError::Invalid("Vérifiez la détention du bien."));
     }
     let mut tx = pool.begin().await?;
-    if lock_due(&mut tx, id).await? {
+    if lock_due(&mut tx, DueId(id)).await? {
         return Err(AppError::Invalid("Quittance déjà émise."));
     }
     sqlx::query("UPDATE rent_dues SET tenant_name=$2,tenant_address=$3,rental_address=$4,
@@ -270,7 +271,7 @@ pub async fn correct_payment(
     ids.sort_unstable();
     ids.dedup();
     for due in ids {
-        if lock_due(&mut tx, due).await? {
+        if lock_due(&mut tx, DueId(due)).await? {
             return Err(AppError::Invalid("Quittance déjà émise."));
         }
     }
@@ -294,9 +295,10 @@ pub async fn correct_payment(
     .ok_or(AppError::Invalid(
         "Versement déjà modifié. Actualisez la page.",
     ))?;
-    protect_history(&mut tx, source, date, id).await?;
+    protect_history(&mut tx, DueId(source), date, PaymentId(id)).await?;
     if matches!(f.kind.as_str(), "transfer" | "unmatch") {
-        super::due_amendments::verify_payment_version(&mut tx, source, &f.source_version).await?;
+        super::due_amendments::verify_payment_version(&mut tx, DueId(source), &f.source_version)
+            .await?;
     }
     if target != source {
         let current: Target = sqlx::query_as(TARGETS)
@@ -328,7 +330,7 @@ pub async fn correct_payment(
     }
     let (amount, received) = f.allocation(old, date, today, surplus)?;
     let refund_cents = (f.kind == "refund").then_some(old - amount);
-    protect_history(&mut tx, target, received, id).await?;
+    protect_history(&mut tx, DueId(target), received, PaymentId(id)).await?;
     let allocation = (f.kind != "unmatch").then_some(target);
     sqlx::query("INSERT INTO payment_changes(payment_id,from_due,due_id,amount_cents,received_on,kind,reason,refund_on,refund_cents)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(source).bind(allocation).bind(amount).bind(received)

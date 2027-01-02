@@ -1,6 +1,6 @@
 //! Receipt issuance owns the transaction from the first ledger read through archival.
 use super::{
-    LedgerError, Result,
+    DueId, LedgerError, PaymentId, Result,
     postgres::{
         PartialCredit, ReceiptData, allocated_due_for_payment, archive_full, archive_partial,
         business_date, lock_due, partial_credit, receipt_data, verify_issuance_version,
@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 pub(crate) async fn issue_full(
     pool: &PgPool,
-    due_id: i64,
+    due_id: DueId,
     observed_version: Option<&str>,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
@@ -31,9 +31,9 @@ pub(crate) async fn issue_full(
 
 pub(crate) async fn issue_partial(
     pool: &PgPool,
-    payment_id: i64,
+    payment_id: PaymentId,
     observed_version: Option<&str>,
-) -> Result<i64> {
+) -> Result<DueId> {
     let mut tx = pool.begin().await?;
     let due_id = allocated_due_for_payment(&mut tx, payment_id).await?;
     // Serialize with both payment entry and final rent receipt issuance.

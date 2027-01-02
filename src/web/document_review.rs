@@ -3,6 +3,7 @@ use super::{
     AppError, Form, Html, NaiveDate, Path, PgPool, Redirect, Response, Result, State, Template,
     delivery::Handover, forms::Draft, lock_due, pdf_download, required,
 };
+use crate::ledger::DueId;
 use axum::{
     body::Bytes,
     extract::Query,
@@ -605,7 +606,7 @@ pub async fn save(
     let reason = required(&f.reason)?;
     let mut tx = pool.begin().await?;
     let first = document(&mut tx, partial, id).await?;
-    lock_due(&mut tx, first.due_id).await?;
+    lock_due(&mut tx, DueId(first.due_id)).await?;
     let doc = document(&mut tx, partial, id).await?;
     let events = events(&mut tx, partial, id).await?;
     if doc.due_id != first.due_id || f.revision != revision(&doc, &events) {
@@ -710,7 +711,7 @@ pub async fn upload(
     )?;
     let mut tx = pool.begin().await?;
     let first = document(&mut tx, partial, id).await?;
-    lock_due(&mut tx, first.due_id).await?;
+    lock_due(&mut tx, DueId(first.due_id)).await?;
     let doc = document(&mut tx, partial, id).await?;
     let events = events(&mut tx, partial, id).await?;
     if doc.due_id != first.due_id
