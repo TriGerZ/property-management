@@ -77,6 +77,7 @@ run_suite() (
   fi
 )
 if [[ "$suite" == backend || "$suite" == all ]]; then
+  bash tests/integration/startup-config.sh property-management:ci
   run_suite backend
 fi
 if [[ "$suite" == browser || "$suite" == all ]]; then

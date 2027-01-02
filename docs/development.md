@@ -185,7 +185,9 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | `src/ledger/issuance/tests.rs` | In-memory receipt eligibility and PDF adapter unit tests |
 | `src/web/tests.rs` | Web unit tests without a live database or server |
 | `src/receipt.rs` | French receipt PDF generation |
-| `src/main.rs` | Configuration, migrations, runtime and router |
+| `src/config.rs` | Startup environment parsing and redacted configuration errors |
+| `src/web/router.rs` | HTTP route and middleware assembly |
+| `src/main.rs` | Application composition, migrations, diagnostics and graceful shutdown |
 | `src/integration_guard.rs` | Token-protected disposable test verification |
 | `migrations/` | Versioned PostgreSQL schema |
 | `templates/`, `static/` | French user interface |

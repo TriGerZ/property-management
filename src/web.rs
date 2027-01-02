@@ -28,6 +28,7 @@ mod navigation;
 mod payments;
 pub use payments::create_payment;
 mod properties;
+pub(crate) mod router;
 mod settings;
 mod system;
 pub use forms::recover_forms;
