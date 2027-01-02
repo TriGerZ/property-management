@@ -86,7 +86,7 @@ docker compose stop app
 docker compose -p property-management-dev -f compose.yml -f compose.dev.yml up -d --wait db
 ```
 
-The development override publishes PostgreSQL on `127.0.0.1:5433` only. In VS Code, open **Run and Debug**, select **Debug Property Management**, and press F5. CodeLLDB builds the Rust binary, loads `DATABASE_URL` from `.env` and launches the app. Set breakpoints in `src/web.rs` or `src/rent.rs` and use the browser at <http://localhost:8080>. Stop the debugger before starting the packaged app again.
+The development override publishes PostgreSQL on `127.0.0.1:5433` only. In VS Code, open **Run and Debug**, select **Debug Property Management**, and press F5. CodeLLDB builds the Rust binary, loads `DATABASE_URL` from `.env` and launches the app. Set breakpoints in the relevant `src/web/` module, `src/web.rs` or `src/rent.rs` and use the browser at <http://localhost:8080>. Stop the debugger before starting the packaged app again.
 
 Alternatively run natively from a terminal; load the development environment first. Never run these commands against a real bank or tenant database.
 
@@ -177,7 +177,8 @@ The app's `/livez` and `/readyz` endpoints return status for process and DB read
 | Path | Purpose |
 | --- | --- |
 | `src/rent.rs` | Domain model and settlement rules, pure Rust |
-| `src/web.rs` | HTTP handlers, SQLx queries and page rendering |
+| `src/web.rs` | HTTP module entry point, lease scheduling, payment logic and receipt helpers |
+| `src/web/system.rs`, `src/web/properties.rs`, `src/web/settings.rs`, `src/web/pages.rs`, `src/web/receipts.rs` | Focused HTTP handlers and view models |
 | `src/web/tests.rs` | Web unit tests without a live database or server |
 | `src/receipt.rs` | French receipt PDF generation |
 | `src/main.rs` | Configuration, migrations, runtime and router |

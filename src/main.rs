@@ -78,7 +78,7 @@ fn router(pool: PgPool) -> Router {
         .route("/", get(web::page))
         .route("/style.css", get(web::style))
         .route("/identity-mark.svg", get(web::identity_mark))
-        .route("/livez", get(|| async { "OK" }))
+        .route("/livez", get(web::live))
         .route("/readyz", get(web::ready))
         .route("/integration-check", get(integration_guard::check))
         .route("/app.js", get(web::script))
