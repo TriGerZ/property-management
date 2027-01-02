@@ -85,10 +85,33 @@ pub(super) fn rent_query(month: &str, filter: &str, property: i64, page: usize) 
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Archive {
+    kind: &'static str,
+    search: String,
+}
+
+impl Archive {
+    fn from_query(q: &PageQuery) -> Option<Self> {
+        let kind = match q.document_type.as_deref() {
+            Some("quittance") => "quittance",
+            Some("receipt") => "receipt",
+            _ => "all",
+        };
+        let search = super::bounded_text(q.search.as_deref().unwrap_or_default(), 200).ok()?;
+        Some(Self {
+            kind,
+            search: search.into(),
+        })
+    }
+}
+
 /// Validated list context, never a caller-provided destination URL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RentReturn {
     property_list: bool,
+    archive: Option<Archive>,
+    row: Option<String>,
     month: String,
     filter: &'static str,
     property: i64,
@@ -97,11 +120,27 @@ pub(super) struct RentReturn {
 
 impl RentReturn {
     pub(super) fn from_query(q: &PageQuery) -> Option<Self> {
-        let property_list = match q.from.as_deref()? {
-            "rent" => false,
-            "property" => true,
+        let (property_list, archive) = match q.from.as_deref()? {
+            "rent" => (false, None),
+            "property" => (true, None),
+            "documents" => (false, Some(Archive::from_query(q)?)),
+            "property-documents" if q.property.is_some_and(|id| id > 0) => {
+                (true, Some(Archive::from_query(q)?))
+            }
             _ => return None,
         };
+        if let Some(row) = &q.row {
+            let (prefix, id) = row.split_once('-')?;
+            let number = id.parse::<i64>().ok()?;
+            let valid = if archive.is_some() {
+                matches!(prefix, "quittance" | "recu")
+            } else {
+                matches!(prefix, "due" | "card")
+            };
+            if !valid || number <= 0 || number.to_string() != id {
+                return None;
+            }
+        }
         let month = q.month.as_deref()?;
         if !month.is_empty() {
             let bytes = month.as_bytes();
@@ -128,6 +167,8 @@ impl RentReturn {
         };
         Some(Self {
             property_list,
+            archive,
+            row: q.row.clone(),
             month: month.into(),
             filter,
             property: q.property.unwrap_or(0).max(0),
@@ -151,7 +192,13 @@ impl RentReturn {
     }
 
     fn origin(&self) -> &'static str {
-        if self.property_list {
+        if self.archive.is_some() {
+            if self.property_list {
+                "property-documents"
+            } else {
+                "documents"
+            }
+        } else if self.property_list {
             "property"
         } else {
             "rent"
@@ -161,6 +208,9 @@ impl RentReturn {
     pub(super) fn page_query(&self) -> PageQuery {
         PageQuery {
             from: Some(self.origin().into()),
+            row: self.row.clone(),
+            search: self.archive.as_ref().map(|a| a.search.clone()),
+            document_type: self.archive.as_ref().map(|a| a.kind.into()),
             month: Some(self.month.clone()),
             filter: Some(self.filter.into()),
             property: Some(self.property),
@@ -169,27 +219,52 @@ impl RentReturn {
         }
     }
 
-    fn query(&self) -> String {
+    pub(super) fn archive_url(&self) -> Option<String> {
+        self.archive.as_ref().map(|_| self.list_url())
+    }
+
+    fn filters(&self, property: i64) -> String {
+        if let Some(archive) = &self.archive {
+            documents_query(
+                &self.month,
+                archive.kind,
+                property,
+                &archive.search,
+                self.page,
+            )
+        } else {
+            rent_query(&self.month, self.filter, property, self.page)
+        }
+    }
+
+    pub(super) fn query(&self) -> String {
+        let row = self
+            .row
+            .as_ref()
+            .map_or_else(String::new, |r| format!("&row={r}"));
         format!(
-            "from={}&{}",
+            "from={}&{}{row}",
             self.origin(),
-            rent_query(&self.month, self.filter, self.property, self.page)
+            self.filters(self.property)
         )
     }
 
     pub(super) fn list_url(&self) -> String {
-        if self.property_list && self.property > 0 {
-            format!(
-                "/properties/{}/rent?{}",
-                self.property,
-                rent_query(&self.month, self.filter, 0, self.page)
-            )
+        let list = if self.archive.is_some() {
+            "documents"
         } else {
-            format!(
-                "/rent?{}",
-                rent_query(&self.month, self.filter, self.property, self.page)
-            )
-        }
+            "rent"
+        };
+        let (path, property) = if self.property_list && self.property > 0 {
+            (format!("/properties/{}/{list}", self.property), 0)
+        } else {
+            (format!("/{list}"), self.property)
+        };
+        let anchor = self
+            .row
+            .as_ref()
+            .map_or_else(String::new, |r| format!("#{r}"));
+        format!("{path}?{}{anchor}", self.filters(property))
     }
 
     // Only decorate a server-generated due redirect, preserving the selected
@@ -419,7 +494,12 @@ impl Page {
         self.browse.identity_pending.contains(due.borrow())
     }
 
-    pub(super) fn due_url(&self, id: impl std::borrow::Borrow<i64>, anchor: &str) -> String {
+    pub(super) fn due_url(
+        &self,
+        id: impl std::borrow::Borrow<i64>,
+        anchor: &str,
+        row: &str,
+    ) -> String {
         let id = id.borrow();
         if self.section != "rent" {
             return format!("/rent/{id}{anchor}");
@@ -430,7 +510,7 @@ impl Page {
             "rent"
         };
         format!(
-            "/rent/{id}?from={from}&{}{anchor}",
+            "/rent/{id}?from={from}&{}&row={row}-{id}{anchor}",
             rent_query(
                 &self.month_filter,
                 &self.filter,
@@ -442,6 +522,46 @@ impl Page {
                 self.browse.pagination.current.max(1)
             )
         )
+    }
+
+    pub(super) fn document_suffix(
+        &self,
+        partial: bool,
+        id: impl std::borrow::Borrow<i64>,
+    ) -> String {
+        if self.section != "documents" {
+            return self.rent_context_suffix("?");
+        }
+        let scoped = self.property.id > 0;
+        let kind = if partial { "recu" } else { "quittance" };
+        let origin = if scoped {
+            "property-documents"
+        } else {
+            "documents"
+        };
+        let property = if scoped {
+            self.property.id
+        } else {
+            self.browse.property_id
+        };
+        format!(
+            "?from={origin}&row={kind}-{}&{}",
+            id.borrow(),
+            documents_query(
+                &self.month_filter,
+                &self.browse.document_type,
+                property,
+                &self.browse.search,
+                self.browse.pagination.current.max(1)
+            )
+        )
+    }
+
+    pub(super) fn returns_to_documents(&self) -> bool {
+        self.browse
+            .rent_return
+            .as_ref()
+            .is_some_and(|c| c.archive.is_some())
     }
 
     pub(super) fn rent_context_suffix(&self, separator: &str) -> String {
@@ -597,7 +717,7 @@ impl Page {
                 d.due_on,
                 title,
                 detail,
-                self.due_url(d.id, anchor),
+                self.due_url(d.id, anchor, "due"),
                 label,
                 symbol,
             ));
@@ -784,6 +904,35 @@ impl Page {
 #[cfg(test)]
 mod rent_return_tests {
     use super::*;
+
+    #[test]
+    fn archive_context_keeps_search_and_row_separate_from_the_write_target() {
+        let parse = |value: &str| RentReturn::from_uri(&value.parse::<Uri>().unwrap());
+        let ctx = parse("/rent/12?from=property-documents&month=&row=recu-7&property=42&document_type=receipt&search=%C3%89rable%20%26%20Cie%23test&page=2").unwrap();
+        assert_eq!(
+            ctx.list_url(),
+            "/properties/42/documents?month=&document_type=receipt&property=0&search=%C3%89rable%20%26%20Cie%23test&page=2#recu-7"
+        );
+        let redirected = ctx
+            .decorate_due_path("/rent/99#payment-delivery-7")
+            .unwrap();
+        assert!(redirected.starts_with("/rent/99?from=property-documents"));
+        assert!(redirected.ends_with("#payment-delivery-7"));
+        assert_eq!(parse(&redirected), Some(ctx.clone()));
+        assert_eq!(RentReturn::from_query(&ctx.page_query()), Some(ctx));
+        for row in [
+            "due-12",
+            "quittance-0",
+            "recu-01",
+            "recu-1%23bad",
+            "recu-2%26page=4",
+            "https://example.invalid",
+        ] {
+            assert!(parse(&format!("/rent/12?from=documents&month=&row={row}")).is_none());
+        }
+        assert!(parse("/rent/12?from=property-documents&month=&row=recu-7").is_none());
+        assert!(parse("/rent/12?from=documents&month=&search=%00").is_none());
+    }
 
     #[test]
     fn context_is_canonical_and_never_accepts_arbitrary_locations() {

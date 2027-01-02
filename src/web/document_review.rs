@@ -1,12 +1,12 @@
 //! Keep the original issued document and the complete correction evidence.
 use super::{
     AppError, Form, Html, NaiveDate, Path, PgPool, Redirect, Response, Result, State, Template,
-    delivery::Handover, forms::Draft, lock_due, pdf_download, required,
+    delivery::Handover, forms::Draft, lock_due, navigation::RentReturn, pdf_download, required,
 };
 use axum::{
     body::Bytes,
     extract::Query,
-    http::{HeaderMap, header},
+    http::{HeaderMap, Uri, header},
 };
 use serde::Deserialize;
 use sqlx::{FromRow, PgConnection};
@@ -276,8 +276,21 @@ struct ReviewPage {
     revision: String,
     rectification: String,
     draft: Draft,
+    context: Option<RentReturn>,
 }
+fn context_suffix(context: Option<&RentReturn>) -> String {
+    context.map_or_else(String::new, |c| format!("?{}", c.query()))
+}
+
 impl ReviewPage {
+    fn suffix(&self) -> String {
+        context_suffix(self.context.as_ref())
+    }
+
+    fn archive_url(&self) -> Option<String> {
+        self.context.as_ref().and_then(RentReturn::archive_url)
+    }
+
     fn path(&self) -> String {
         path(self.partial, self.id)
     }
@@ -404,10 +417,18 @@ impl ReviewPage {
     }
 }
 pub async fn review(
+    uri: Uri,
     State(pool): State<PgPool>,
     Path((kind, id)): Path<(String, i64)>,
 ) -> Result<Html<String>> {
-    review_with_draft(pool, partial_kind(&kind)?, id, Draft::default()).await
+    review_with_draft(
+        pool,
+        partial_kind(&kind)?,
+        id,
+        Draft::default(),
+        RentReturn::from_uri(&uri),
+    )
+    .await
 }
 
 pub(super) async fn review_with_draft(
@@ -415,6 +436,7 @@ pub(super) async fn review_with_draft(
     partial: bool,
     id: i64,
     draft: Draft,
+    context: Option<RentReturn>,
 ) -> Result<Html<String>> {
     let mut db = pool.acquire().await?;
     let doc = document(&mut db, partial, id).await?;
@@ -423,6 +445,7 @@ pub(super) async fn review_with_draft(
     let rectification = active_rectification(&events).to_owned();
     Ok(Html(
         ReviewPage {
+            context,
             partial,
             id,
             doc,
@@ -597,6 +620,7 @@ impl ReviewForm {
 }
 
 pub async fn save(
+    uri: Uri,
     State(pool): State<PgPool>,
     Path((kind, id)): Path<(String, i64)>,
     Form(f): Form<ReviewForm>,
@@ -662,7 +686,11 @@ pub async fn save(
         .execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    Ok(Redirect::to(&path(partial, id)))
+    Ok(Redirect::to(&format!(
+        "{}{}",
+        path(partial, id),
+        context_suffix(RentReturn::from_uri(&uri).as_ref())
+    )))
 }
 
 const MAX_PDF_BYTES: usize = 2 * 1024 * 1024;
@@ -690,6 +718,7 @@ pub struct UploadQuery {
 }
 
 pub async fn upload(
+    uri: Uri,
     State(pool): State<PgPool>,
     Path((kind, id, event_id)): Path<(String, i64, i64)>,
     Query(query): Query<UploadQuery>,
@@ -731,7 +760,11 @@ pub async fn upload(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Redirect::to(&path(partial, id)))
+    Ok(Redirect::to(&format!(
+        "{}{}",
+        path(partial, id),
+        context_suffix(RentReturn::from_uri(&uri).as_ref())
+    )))
 }
 
 pub async fn download(State(pool): State<PgPool>, Path(id): Path<i64>) -> Result<Response> {
@@ -816,6 +849,7 @@ mod tests {
         let revision = revision(&doc, &events);
         let rectification = active_rectification(&events).to_owned();
         ReviewPage {
+            context: None,
             partial,
             id: 1,
             doc,

@@ -409,6 +409,7 @@ pub struct PageQuery {
     pub(super) document_type: Option<String>,
     pub(super) page: Option<usize>,
     pub(super) from: Option<String>,
+    pub(super) row: Option<String>,
     pub(super) pending: Option<u8>,
 }
 pub async fn detail(

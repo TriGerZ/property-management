@@ -418,6 +418,9 @@ async function exerciseListNavigation(browser) {
     const second = await rows.evaluateAll(items => items.map(item => item.id.replace("due-", "")));
     assert.equal(new Set([...first, ...second]).size, 12);
     await page.locator(".mobile-records").getByRole("link", { name: "Détail des paiements" }).first().click();
+    await page.locator("#payment-form").getByRole("link", { name: "Annuler" }).click();
+    assert.equal(new URL(page.url()).hash, "#card-" + second[0]);
+    await page.locator(".rent-record:target").getByRole("link", { name: "Détail des paiements" }).click();
     const checkContext = (detailPage, from) => {
       const params = new URL(detailPage.url()).searchParams;
       assert.equal(params.get("from"), from);
@@ -504,6 +507,12 @@ async function exerciseListNavigation(browser) {
     assert(await hasNoHorizontalOverflow(page));
     await page.getByRole("link", { name: "Suivant" }).click();
     assert.equal(await page.locator(".document-row").count(), 2);
+    const archivePage = new URL(page.url());
+    const rowId = await page.locator(".document-row").last().getAttribute("id");
+    await page.locator(".document-row").last().getByRole("link", { name: "Suivi de la remise" }).press("Enter");
+    await page.getByRole("link", { name: "Retour aux documents" }).click();
+    archivePage.hash = rowId;
+    assert.equal(page.url(), archivePage.href);
     assert.equal(await page.locator('[name="search"]').inputValue(), "Érable & Cie");
     assert.equal(await page.locator('[name="document_type"]').inputValue(), "quittance");
     const noJs = await browser.newContext({ javaScriptEnabled: false });
@@ -512,6 +521,12 @@ async function exerciseListNavigation(browser) {
       await fallback.goto(new URL(`/documents?property=${property}&document_type=quittance`, base).href);
       await fallback.getByRole("link", { name: "Suivant" }).click();
       assert.equal(await fallback.locator(".document-row").count(), 2);
+      await fallback.goto(new URL(`/properties/${property}/documents?month=2024-12&document_type=quittance`, base).href);
+      await fallback.getByRole("link", { name: "Corrections de la quittance" }).click();
+      await fallback.getByRole("link", { name: "Retour aux documents" }).click();
+      assert.equal(new URL(fallback.url()).pathname, `/properties/${property}/documents`);
+      assert.equal(new URL(fallback.url()).searchParams.get("month"), "2024-12");
+      assert.equal(await fallback.locator(".document-row:target").count(), 1);
     } finally { await noJs.close(); }
     await post("/leases", { id: "0", property_id: property, tenant_name: "Reprise partielle navigation", tenant_email: "",
       kind: "empty", start_on: "2025-01-15", end_on: "2025-01-31", tracking_mode: "start", rent: "100", charges: "20", charge_type: "provisions", due_day: "5", deposit: "100" });

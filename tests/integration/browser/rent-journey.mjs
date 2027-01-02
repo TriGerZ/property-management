@@ -308,7 +308,7 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   const partialArchive = archived.filter({ has: page.getByRole("heading", { name: /^Reçu de paiement ·/ }) });
   await checkDocumentTargets(page, archived, "archived documents");
   assert.deepEqual(await pdfFrom(page, partialArchive.getByRole("link", { name: "Télécharger la quittance" }), finalFilename), finalBytes);
-  const archiveUrl = page.url();
+
   for (const [row, name, hash] of [
     [fullArchive, "Suivi de la remise", /^#delivery$/],
     [partialArchive, "Suivi de la remise du reçu", /^#payment-delivery-\d+$/],
@@ -324,9 +324,15 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
     } else {
       await page.getByRole("heading", { name: "Reçu · corrections" }).waitFor();
     }
-    await page.goto(archiveUrl);
+    const back = page.getByRole("link", { name: "Retour aux documents" });
+    assert.equal(await back.count(), 1);
+    await back.click();
+    assert.equal(new URL(page.url()).hash, "#" + await row.getAttribute("id"));
+    assert(await row.evaluate(el => el.matches(":target")));
   }
   await fullArchive.getByRole("link", { name: "Corrections de la quittance" }).click();
+  const returnToArchive = page.getByRole("link", { name: "Retour aux documents" });
+  const originalReturn = await returnToArchive.getAttribute("href");
   await checkReflow(page, "document correction controls");
   await checkAccessibility(page, "320px document correction");
   const correctionForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Enregistrer la déclaration corrigée" }) });
@@ -339,6 +345,7 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await correctionForm.getByRole("button", { name: "Enregistrer la déclaration corrigée" }).click();
   assert.equal((await rejected).status(), 400);
   await page.locator("#form-error").waitFor();
+  assert.equal(await returnToArchive.getAttribute("href"), originalReturn);
   assert.equal(await correctionForm.getByLabel("Motif de la correction").inputValue(), "Remise saisie par erreur");
   await correctionForm.getByLabel("Remise effective").selectOption("");
   await correctionForm.getByLabel("Date de remise réelle").fill("");
@@ -346,6 +353,7 @@ export async function checkNarrowRentJourney(page, base, propertyLabel, tenant, 
   await correctionForm.getByRole("button", { name: "Enregistrer la déclaration corrigée" }).click();
   await page.getByText(/^Avant : Remise signée/).waitFor();
   await page.getByText(/^Après : Remise non déclarée/).waitFor();
+  assert.equal(await returnToArchive.getAttribute("href"), originalReturn);
   assert.deepEqual(await pdfFrom(page, page.getByRole("link", { name: "Télécharger le PDF original" }), finalFilename), finalBytes);
   await page.getByLabel("Erreur à rectifier").fill("Nom à vérifier");
   await page.getByRole("button", { name: "Signaler une rectification nécessaire" }).click();
