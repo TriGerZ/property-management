@@ -172,9 +172,16 @@ discard_fixture
 # True early releases differed in schema as well as owner rights. Also test
 # the latest pre-document schema as an exact prefix. Populate the migration
 # files and SQLx SHA-384 ledger, then run the packaged app to migrate the restore.
-for version in 1 2 3 15 16 17 18; do
+check_schema() {
+  local version=$1
+  sandbox="$sandbox/schema-$version"
+  BACKUP_DIR="$sandbox/archives"
+  mkdir -p "$BACKUP_DIR"
+  trap cleanup EXIT
+  POSTGRES_PASSWORD=$(openssl rand -hex 32)
+  POSTGRES_ADMIN_PASSWORD=$(openssl rand -hex 32)
   legacy_project="pm-test-legacy-$(openssl rand -hex 12)"
-  start_legacy "$3"
+  start_legacy "$2"
   legacy_sql <<'SQL'
 CREATE TABLE _sqlx_migrations (
     version bigint PRIMARY KEY,
@@ -305,7 +312,7 @@ SQL
   recovery_app=$(docker run --pull=never --detach \
     --network "${recovered}_default" --publish 127.0.0.1::8080 \
     --env "DATABASE_URL=postgresql://property_manager:$POSTGRES_PASSWORD@db:5432/property_management" \
-    --env BIND_ADDR=0.0.0.0:8080 "$4")
+    --env BIND_ADDR=0.0.0.0:8080 "$3")
   base="http://$(docker port "$recovery_app" 8080/tcp)"
   [[ "$base" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
   for _ in {1..60}; do
@@ -390,4 +397,23 @@ SQL
   cmp "$sandbox/early-before" "$sandbox/early-source-final"
   discard_fixture
   echo "Encrypted schema $version backup, verified restore and packaged app migration passed."
+}
+
+# Bound concurrent PostgreSQL pairs and drain every worker before removing
+# the shared disposable GPG key, even when one schema fails.
+workers=()
+wait_for_schemas() {
+  local pid failed=0
+  for pid in "${workers[@]}"; do
+    wait "$pid" || failed=1
+  done
+  workers=()
+  return "$failed"
+}
+
+for version in 1 2 3 15 16 17 18; do
+  check_schema "$version" "$3" "$4" &
+  workers+=("$!")
+  if (( ${#workers[@]} == 3 )); then wait_for_schemas; fi
 done
+if (( ${#workers[@]} )); then wait_for_schemas; fi
