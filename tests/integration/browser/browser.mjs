@@ -1,11 +1,13 @@
 // Run against its own empty disposable packaged integration database.
 import assert from "node:assert/strict";
+import { hasNoHorizontalOverflow } from "./reflow.mjs";
 import { chromium, webkit } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
 import { checkNarrowRentJourney, checkPartialProposalJourney } from "./rent-journey.mjs";
 import { checkFormRecovery } from "./form-recovery.mjs";
 import { checkContextualForms } from "./contextual-forms.mjs";
 import { checkTargetVerification } from "./target-verification.mjs";
+import { checkMobileNavigation } from "./mobile-nav.mjs";
 
 const rawBase = process.env.TEST_BASE_URL;
 const token = process.env.INTEGRATION_TEST_TOKEN;
@@ -170,7 +172,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     assert.equal(reviewed.match(/Total mensuel · 992,05 €/g)?.length, 1);
     await checkAccessibility(page, name + " lease review");
     assert(!reviewed.includes("991,05 €"), "Review must reflect the edited amount");
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+    assert(await hasNoHorizontalOverflow(page),
       "Wizard must not overflow the viewport horizontally");
 
     const destination = new URL(`/properties/${property}/leases`, base).href;
@@ -238,7 +240,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     assert.equal(await input("end_on").evaluate(element => element.required), false);
     if (isMobile) {
       await page.setViewportSize({ width: 320, height: 740 });
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+      assert(await hasNoHorizontalOverflow(page));
       await checkAccessibility(page, name + " narrow available periods");
       await page.setViewportSize(viewport);
     }
@@ -263,7 +265,7 @@ async function exerciseWizard(browser, name, viewport, isMobile) {
     assert.equal(await input("tenant_name").inputValue(), "Fictional overlap");
     assert.equal(await input("rent").inputValue(), "123,45");
     assert.equal(await input("start_on").inputValue(), "2024-05-31");
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+    assert(await hasNoHorizontalOverflow(page));
     await checkAccessibility(page, name + " styled conflict");
     await page.goto(destination);
     assert.equal(await page.locator(".lease-card").count(), 1);
@@ -386,7 +388,7 @@ async function exerciseListNavigation(browser) {
     assert.match(await page.locator(".pagination").textContent(), /sur 12/);
     const first = await rows.evaluateAll(items => items.map(item => item.id.replace("due-", "")));
     await checkAccessibility(page, "320px rent pagination");
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+    assert(await hasNoHorizontalOverflow(page));
     await page.getByRole("link", { name: "Suivant" }).click();
     assert.equal(await rows.count(), 2);
     assert.equal(new URL(page.url()).searchParams.get("property"), property);
@@ -430,7 +432,7 @@ async function exerciseListNavigation(browser) {
       const back = detailPage.getByRole("link", { name: "← Retour aux loyers" });
       assert.equal(new URL(await back.getAttribute("href"), base).searchParams.get("page"), "2");
       await checkAccessibility(detailPage, `${label} payment validation recovery`);
-      assert(await detailPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+      assert(await hasNoHorizontalOverflow(detailPage));
       await payment.locator('[name="amount"]').fill("120");
       await Promise.all([detailPage.waitForNavigation(), payment.getByRole("button", { name: "Confirmer le paiement" }).click()]);
       await detailPage.getByRole("heading", { name: "Générer la quittance" }).waitFor();
@@ -478,7 +480,7 @@ async function exerciseListNavigation(browser) {
     assert.equal(await page.locator(".document-row").count(), 10);
     assert.match(await page.locator(".pagination").textContent(), /sur 12/);
     await checkAccessibility(page, "320px document pagination");
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+    assert(await hasNoHorizontalOverflow(page));
     await page.getByRole("link", { name: "Suivant" }).click();
     assert.equal(await page.locator(".document-row").count(), 2);
     assert.equal(await page.locator('[name="search"]').inputValue(), "Érable & Cie");
@@ -710,7 +712,7 @@ async function exerciseBankCredits(browser) {
     await checkAccessibility(page, "mobile standalone bank credit");
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+      assert(await hasNoHorizontalOverflow(page, 1),
         "Standalone credit page must not overflow");
     }
     await page.goto(new URL('/?month=2023-01', base).href);
@@ -738,7 +740,7 @@ async function exerciseBankCredits(browser) {
     await credit.getByText("À rapprocher", { exact: true }).waitFor();
     await credit.getByText(/Compte vérifié lors du rapprochement/).waitFor();
     await checkAccessibility(page, "mobile released credit");
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+    assert(await hasNoHorizontalOverflow(page, 1),
       "Released credit page must not overflow");
     await target.selectOption(await option.getAttribute("value"));
     await credit.locator('input[name=confirm_owner]').check();
@@ -826,13 +828,13 @@ async function exercisePartialDateCorrection(browser) {
             `Archived fact must be visible at ${width}px: ${fact}`);
         }
         assert.equal(await history.locator("form").count(), 0);
-        assert(await history.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+        assert(await hasNoHorizontalOverflow(history, 1),
           `Archived evidence must not overflow at ${width}px`);
         await checkAccessibility(history, `Retired financial history ${width}px`);
       }
     } finally { await history.close(); }
     await page.setViewportSize({ width: 320, height: 844 });
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+    assert(await hasNoHorizontalOverflow(page, 1),
       "Rebuilt-period form must not overflow on a narrow phone");
     await pending.getByLabel("Loyer (€)").fill("275");
     await pending.getByLabel("Charges (€)").fill("21");
@@ -882,7 +884,7 @@ async function exerciseDepositBasis(browser) {
     assert.match(await wizard.locator("#deposit-help").textContent(), /Plafond ordinaire d’origine : 900,00 €/);
     assert(await wizard.locator('[name="deposit"]').evaluate(field => field.checkValidity()));
     await checkAccessibility(page, "deposit original basis after prospective rent decrease");
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+    assert(await hasNoHorizontalOverflow(page, 1));
     await next.click();
     const saved = page.waitForResponse(response => response.request().method() === "POST");
     await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
@@ -906,7 +908,7 @@ async function exerciseDepositBasis(browser) {
     await evidence.locator('[name="correct_deposit_basis"]').check();
     await evidence.locator('[name="deposit_basis_correction_reason"]').fill("Contrat fictif vérifié");
     await checkAccessibility(page, "reasoned deposit correction on narrow phone");
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+    assert(await hasNoHorizontalOverflow(page, 1));
     await next.click();
     const corrected = page.waitForResponse(response => response.request().method() === "POST");
     await wizard.getByRole("button", { name: "Enregistrer le bail" }).click();
@@ -950,14 +952,14 @@ async function exerciseEffectiveLeaseTerms(browser) {
         await page.goto(new URL(`/properties/${property}/leases`, base).href);
         assert.match(await card.locator("dl").textContent(), /900,00 €.*100,00 €/s);
         assert.match(await card.getByText("Conditions programmées au", { exact: false }).textContent(), /970,00 €.*110,00 €.*forfait/s);
-        assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+        assert(await hasNoHorizontalOverflow(page));
         await checkAccessibility(page, `effective lease card ${width}px`);
         await card.getByRole("link", { name: "Obligations du bail" }).click();
         await page.locator("summary").filter({ hasText: "Charges et informations" }).click();
         assert.match(await page.locator(".review-context").textContent(), /900,00 €/);
         assert.equal(await page.locator('[name="paid"]').count(), 1);
         assert.equal(await page.getByText("Forfait : aucune régularisation ultérieure", { exact: false }).count(), 0);
-        assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+        assert(await hasNoHorizontalOverflow(page));
         await checkAccessibility(page, `effective charge review ${width}px`);
         await page.goto(new URL(`/properties/${property}/lease?edit=${id}`, base).href);
         assert.equal(await page.locator('[name="rent"]').inputValue(), "970,00");
@@ -1003,7 +1005,7 @@ async function exerciseTrackingDateChoice(browser) {
       await choice.focus();
       assert(await choice.evaluate(field => field === document.activeElement));
       await checkAccessibility(page, `${width}px explicit tracking date choice`);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+      assert(await hasNoHorizontalOverflow(page, 1));
       const hit = await choice.boundingBox();
       assert(hit && hit.height >= 44 && hit.width >= 44, `${width}px tracking choice touch target`);
       await choice.selectOption("keep");
@@ -1070,7 +1072,7 @@ async function exerciseRefundedReceiptPrefix(browser) {
       assert.match(await task.textContent(), /remboursement dans l’historique/);
       assert.doesNotMatch(await task.textContent(), /€ reçus/);
       await checkAccessibility(page, `${width}px manual refund receipt task`);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+      assert(await hasNoHorizontalOverflow(page, 1));
       const action = task.getByRole("link", { name: "Vérifier le versement" });
       const hit = await action.boundingBox();
       assert(hit && hit.height >= 44 && hit.width >= 44);
@@ -1081,7 +1083,7 @@ async function exerciseRefundedReceiptPrefix(browser) {
       assert.equal(await credit.getByRole("button", { name: "Générer le reçu" }).count(), 0);
       await page.getByRole("button", { name: "Générer la quittance" }).waitFor();
       await checkAccessibility(page, `${width}px manual refund receipt detail`);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+      assert(await hasNoHorizontalOverflow(page, 1));
       console.log(`Manual refunded receipt prefix passed: ${width}px`);
     } finally { await context.close(); }
   }
@@ -1103,7 +1105,7 @@ async function exerciseObservedOwnerForms(browser) {
       await page.locator("#form-error").waitFor();
       await page.waitForFunction(() => document.activeElement?.id === "form-error");
       assert.match(await page.locator("#form-error").textContent(), pattern);
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1));
+      assert(await hasNoHorizontalOverflow(page, 1));
       await checkAccessibility(page, `${width}px stale ${label} form`);
     };
     try {
@@ -1181,13 +1183,14 @@ async function exerciseWebKitSmoke() {
     await page.getByRole("heading", { name: "Détail des paiements", exact: true }).waitFor();
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1),
+      assert(await hasNoHorizontalOverflow(page, 1),
         "Mobile WebKit payment detail must not overflow");
     }
     await page.getByRole("link", { name: "Retour aux loyers" }).click();
     await page.getByRole("heading", { name: "Loyers", exact: true }).waitFor();
     assert.deepEqual(errors, [], "WebKit navigation must not throw script errors");
     console.log("Mobile WebKit navigation smoke passed (390/320 px)");
+    await checkMobileNavigation(safariEngine, base, createProperty, checkAccessibility);
   } finally {
     await safariEngine.close();
   }

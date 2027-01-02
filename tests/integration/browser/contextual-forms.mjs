@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
+import { hasNoHorizontalOverflow } from "./reflow.mjs";
 
 /** Contextual forms keep declarations separate from known lease facts. */
 export async function checkContextualForms(browser, base, checkAccessibility) {
   const post = (page, path) => page.waitForResponse(response =>
     response.request().method() === "POST" && new URL(response.url()).pathname === path);
-  const noOverflow = page => page.evaluate(() =>
-    document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+  const noOverflow = hasNoHorizontalOverflow;
   for (const width of [320, 390]) {
     const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true });
     try {
