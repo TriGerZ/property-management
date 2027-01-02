@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { hasNoHorizontalOverflow } from "./reflow.mjs";
 
 // Read rendered text, not the native select's DOM option labels (which may
 // contain facts that the collapsed control no longer visibly presents).
@@ -105,7 +106,7 @@ export async function checkTargetVerification(browser, base, createProperty, che
         console.log(`${width}px ${kind}: distinct tokens ${destination.map(due => due.id).join("/")}; collapsed screenshots identical=${images[0].equals(images[1])}`);
         if (width === 320 && images[0].equals(images[1])) failures.push(`${width}px ${kind}: distinct target selections visually identical`);
         await checkAccessibility(page, `${width}px selected ${kind} destination`);
-        assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), `${width}px ${kind} reflow`);
+        assert(await hasNoHorizontalOverflow(page, 1), `${width}px ${kind} reflow`);
         if (width === 1280) {
           await select.focus();
           await select.press("Home"); // keyboard navigation to the empty option
@@ -138,7 +139,7 @@ export async function checkTargetVerification(browser, base, createProperty, che
       for (const fact of [propertyLabel, tenant, ownerName, ownerAddress, "SCI", "565,00", ...destination.flatMap(due => [`n° ${due.id}`, due.start, due.end])]) {
         if (!text.includes(fact)) failures.push(`no-script ${kind}: readable destination evidence missing ${fact}`);
       }
-      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), `no-script ${kind} reflow`);
+      assert(await hasNoHorizontalOverflow(page, 1), `no-script ${kind} reflow`);
       await page.close();
     }
   } finally { await fallback.close(); }

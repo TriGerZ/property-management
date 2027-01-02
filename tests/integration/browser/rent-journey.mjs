@@ -1,5 +1,6 @@
 // Browser regression for the packaged app, using the existing disposable lease.
 import assert from "node:assert/strict";
+import { hasNoHorizontalOverflow } from "./reflow.mjs";
 
 async function checkReflow(page, label, width = 320) {
   const layout = await page.evaluate(() => {
@@ -17,7 +18,7 @@ async function checkReflow(page, label, width = 320) {
     return { viewport: root.clientWidth, page: root.scrollWidth, outside };
   });
   assert.equal(layout.viewport, width, label + ": use the requested CSS pixels, not a scaled desktop page");
-  assert(layout.page <= layout.viewport + 1, label + ": page overflow " + JSON.stringify(layout));
+  assert(await hasNoHorizontalOverflow(page, 1), label + ": page or content scrollport overflow " + JSON.stringify(layout));
   assert.deepEqual(layout.outside, [], label + ": controls outside the viewport");
 }
 
