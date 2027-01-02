@@ -27,7 +27,7 @@ The checked first-stage items were completed in [PR #67](https://github.com/TriG
 
 ## P2 — Reduce mistakes in frequently changed code
 
-- [ ] **6. Isolate one compliance rule.** [Issue #65](https://github.com/TriGerZ/property-management/issues/65). Start with deposit validation in [compliance.rs](../src/web/compliance.rs). Keep form decoding and French messages in the web layer. Test the pure rule at the cap, just above it and with missing terms. Verify the same browser outcomes. Apply this pattern elsewhere only where it simplifies testing.
+- [ ] **6. Isolate one compliance rule.** [Issue #65](https://github.com/TriGerZ/property-management/issues/65). Start with deposit validation in [compliance/deposit.rs](../src/web/compliance/deposit.rs). Keep form decoding and French messages in the web layer. Test the pure rule at the cap, just above it and with missing terms. Verify the same browser outcomes. Apply this pattern elsewhere only where it simplifies testing.
 - [ ] **7. Strengthen Rust guardrails.** [Issue #66](https://github.com/TriGerZ/property-management/issues/66). Check the existing build against `unsafe_code = "forbid"` and Clippy restrictions for `dbg!` and `todo!`. Adopt clean checks without sweeping exceptions. Where a call accepts interchangeable integer IDs, pilot distinct due and payment ID types. Confirm swapped arguments fail to compile and valid database round trips still pass.
 
 ## Verification for each change

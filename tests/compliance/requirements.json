@@ -193,7 +193,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/compliance.rs",
+          "file": "src/web/compliance/deposit.rs",
           "anchor": "fn deposit_validation_uses_original_terms_not_amended_rent()"
         },
         {
@@ -203,7 +203,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/compliance.rs",
+          "file": "src/web/compliance/deposit.rs",
           "anchor": "fn deposit_correction_requires_explicit_verified_facts_and_reason()"
         },
         {
@@ -218,7 +218,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/compliance.rs",
+          "file": "src/web/compliance/deposit.rs",
           "anchor": "fn signing_rejects_later_rent_and_mismatched_regime_or_frequency_as_original_basis()"
         }
       ],
@@ -383,7 +383,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/compliance.rs",
+          "file": "src/web/compliance/presentation.rs",
           "anchor": "fn historical_lessor_declaration_is_independent_of_current_property_ownership()"
         }
       ]
@@ -442,7 +442,7 @@
         },
         {
           "suite": "unit",
-          "file": "src/web/compliance.rs",
+          "file": "src/web/compliance/presentation.rs",
           "anchor": "fn charge_review_preserves_declarations_without_inventing_a_mixed_period_balance()"
         },
         {
